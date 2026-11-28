@@ -160,7 +160,7 @@ from season_clock import season_shift, season_starting
 
 router = APIRouter()
 
-MODEL = "fv8"
+MODEL = "fv9"
 
 # ── The model's constants. Every figure is NB¥. ──────────────────────────────
 
@@ -200,8 +200,11 @@ SALE_PROFIT_MULTIPLE = 6.37
 # A team losing money sells for less, not just for nothing extra (until fv7 a
 # loss counted as zero profit). The profit part can take the sale down to this
 # share of what the revenue part alone would fetch: a buyer still gets the
-# crowds, and can cut the payroll.
-SALE_LOSS_FLOOR = 0.5
+# crowds, and can cut the payroll. 0.5 until fv9 (2026-11-28): CLE, deep in
+# the tax, sat just above it, so a ¥3M rise in projected payroll became ¥21M
+# of tax, ¥38M a season of loss and a 27% fall in a day (2026-11-06). At 0.75
+# only CLE is at the floor and the spread is unchanged.
+SALE_LOSS_FLOOR = 0.75
 
 PRIOR_FLOOR = 0.5               # the roster's least weight in this season's rating
 REVERT = 0.75                   # a later season keeps this much of its rating, per season out
