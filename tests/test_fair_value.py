@@ -534,6 +534,13 @@ both = fv.gate_as_of("26-27", "2026-11-03", {"AAA": 1.2, "BBB": 1.0}, {("26-27",
 check("market, buzz going in and the money level, as the ledger books it",
       abs(both["AAA"] - 2.0 * (19000 * 120 * 1.2 + 9500 * 120 * 1.2 * 1.1) / 2 * 41) < 1e-6)
 
+led = [{"SEASON": "25-26", "TEAM": "AAA", "AVG_ATTENDANCE": "19000"}, {"SEASON": "25-26", "TEAM": "BBB", "AVG_ATTENDANCE": "15000"},
+       {"SEASON": "26-27", "TEAM": "AAA", "MARKET": "1.5"}, {"SEASON": "26-27", "TEAM": "BBB", "MARKET": "1.0"}]
+mult = fv.ticket_multipliers(led, "26-27")
+check("the ticket is market times last season's demand, as the ledger sets it",
+      abs(mult["AAA"] - 1.5 * fin_mod.ticket_demand(1.0, 34000 / 2 / 19000)) < 1e-9 and mult["BBB"] < 1.0)
+check("a dearer seat fills fewer", fv.game_fill(0.6, 1, 0.5, 0.0, 1.1) < fv.game_fill(0.6, 1, 0.5, 0.0, 1.0))
+
 if FAILS:
     print(f"\n{len(FAILS)} FAILED")
     sys.exit(1)

@@ -90,11 +90,15 @@ m = [f.value_multiple(s_, 100.0) for s_ in ("25-26", "26-27", "27-28", "30-31")]
 check("the multiple grows to PRICE_BASE, then holds",
       abs(m[1] / m[0] - 1 - f.VALUE_GROWTH) < 1e-9 and m[1] == m[2] == m[3])
 
-check("national TV moves local after PRICE_BASE, the same at an average market",
-      f.media_revenue("26-27", 1.0) == f.media_revenue("27-28", 1.0)
-      and f.media_revenue("26-27", 0.5) == f.MEDIA_SHARE + f.LOCAL_MEDIA * 0.5
-      and f.media_revenue("27-28", 2.0) - f.media_revenue("27-28", 0.5)
-      > f.media_revenue("26-27", 2.0) - f.media_revenue("26-27", 0.5))
+check("national TV is shared equally in every season",
+      f.media_revenue("26-27", 0.5) == f.media_revenue("30-31", 0.5) == f.MEDIA_SHARE + f.LOCAL_MEDIA * 0.5)
+
+print("ticket prices follow demand")
+check("no last season: list price", f.ticket_demand(None, 0.88) == 1.0)
+check("a fuller arena than the league's charges more", f.ticket_demand(0.98, 0.88) > 1.0 > f.ticket_demand(0.78, 0.88))
+check("within PRICE_MIN..PRICE_MAX", f.ticket_demand(2.0, 0.5) == f.PRICE_MAX and f.ticket_demand(0.0, 1.0) == f.PRICE_MIN)
+check("a dearer seat sells fewer", f.priced_fill(0.9, 1.1) < 0.9 < f.priced_fill(0.9, 0.9))
+check("a sellout raw fill stays a sellout at a small rise", f.priced_fill(1.2, 1.1) == f.FILL_MAX)
 
 print("jersey patches")
 teams30 = [f"T{i:02d}" for i in range(30)]

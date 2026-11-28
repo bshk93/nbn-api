@@ -40,7 +40,7 @@ from pathlib import Path
 from stats_build import csvio, pipeline
 from stats_build.buildargs import DATA_DIR, OUT_DIR, BuildArgs
 
-MODEL = "v4"
+MODEL = "v5"
 
 # ── The model's constants. Every figure is NB¥. ──────────────────────────────
 
@@ -61,6 +61,15 @@ FILL_CHAMP_VISIT = 0.04        # last season's champion is the visiting team
 FILL_MIN, FILL_MAX = 0.45, 1.00
 FORM_WINDOW = 10
 
+# Ticket prices follow demand. Each season a team prices off last season's
+# crowds: PRICE_DEMAND × how far its average fill was above or below the
+# league's, within PRICE_MIN..PRICE_MAX of TICKET. A dearer seat sells fewer of
+# them (FILL_PRICE × the change, off the fill), so a team that sold out raises
+# prices until it nearly doesn't, and one in a rebuild cuts them to fill seats.
+PRICE_DEMAND = 1.0
+PRICE_MIN, PRICE_MAX = 0.85, 1.20
+FILL_PRICE = 0.5
+
 # Last season's finish raises this season's fill, fading over three seasons.
 BANDWAGON = {"Champion": 0.10, "Runner-Up": 0.07, "Conf Finals": 0.04, "Second Round": 0.02}
 BANDWAGON_FADE = (1.0, 0.5, 0.25)
@@ -76,13 +85,11 @@ MERCH_TITLE = 30_000_000
 
 MEDIA_SHARE = 150_000_000      # national TV, the same for everyone
 LOCAL_MEDIA = 80_000_000       # local TV and sponsors at a market of 1.0
-# From 27-28 (after PRICE_BASE), ¥100M of the national deal goes local, where
-# it scales with market. The same at an average market; it widens the spread
-# between big and small markets, which the flat national share had squeezed
-# (2026-10-29, asked for by the user). Seasons through 26-27 keep the old
-# split, so no history changes.
-MEDIA_SHARE_LATER = 50_000_000
-LOCAL_MEDIA_LATER = 180_000_000
+# From 2026-10-29 to 2026-11-28 most of the national deal went local from
+# 27-28 on, to widen the spread. The NBA shares its national deal equally, and
+# it is what keeps a small market afloat, so it is back to one split for every
+# season. The spread now comes from TEAM_OPS: fixed costs make profit, and so
+# the sale's profit part, swing harder than revenue.
 
 # Market: how much a city spends on its team. Everyone starts at 1.0 in 20-21;
 # each finished season moves it by how far the team went and how often it won,
@@ -113,6 +120,11 @@ TITLE_BONUS = 100_000_000
 
 CONCESSIONS_PER_FAN = 40       # food, parking and the team store, per head
 ARENA_OPS_PER_GAME = 800_000
+# Everything else it costs to run a team: coaches and front office, travel,
+# scouting, the G League affiliate, the practice facility. The same for every
+# team, so a small market feels it most. Before it (model v4) the league's
+# mean margin was 38%, against an NBA team's 10-15%.
+TEAM_OPS = 100_000_000
 
 # The tax, NBA-style: charged in brackets over the first apron (NBN has no
 # separate tax line), each steeper than the last. A bracket is a share of the
@@ -144,7 +156,8 @@ FINANCE_COLS = [
     "TEAM", "SEASON", "MODEL", "IN_PROGRESS", "W", "L", "PLAYOFF_RESULT", "STARS", "MARKET", "BUZZ", "BUZZ_AVG",
     "HOME_GAMES", "AVG_ATTENDANCE", "SELLOUTS", "GATE",
     "PLAYOFF_HOME_GAMES", "PLAYOFF_GATE", "CONCESSIONS", "MERCH", "MEDIA", "NBNTV",
-    "TITLE_BONUS", "TAX_SHARE", "REVENUE", "PAYROLL", "DEAD_MONEY", "LUXURY_TAX", "ARENA_OPS", "EXPENSES", "PROFIT",
+    "TITLE_BONUS", "TAX_SHARE", "REVENUE", "PAYROLL", "DEAD_MONEY", "LUXURY_TAX", "ARENA_OPS", "TEAM_OPS",
+    "EXPENSES", "PROFIT", "TICKET_PRICE",
     "TITLES_6Y", "VALUE", "VALUE_CHANGE", "JERSEY_PATCH",
 ]
 ATTENDANCE_COLS = [
@@ -526,11 +539,22 @@ def price_level(season: str, cap: float | None, base_cap: float | None) -> float
 
 
 def media_revenue(season: str, market: float) -> float:
-    """National TV plus local media, in PRICE_BASE money: the split moves
-    toward local after PRICE_BASE (MEDIA_SHARE_LATER)."""
-    if season_index(season) <= season_index(PRICE_BASE):
-        return MEDIA_SHARE + LOCAL_MEDIA * market
-    return MEDIA_SHARE_LATER + LOCAL_MEDIA_LATER * market
+    """National TV plus local media, in PRICE_BASE money. `season` is kept
+    so a later split by season has one place to go."""
+    return MEDIA_SHARE + LOCAL_MEDIA * market
+
+
+def ticket_demand(fill: float | None, league_fill: float | None) -> float:
+    """This season's ticket price over TICKET, from last season's average fill
+    against the league's (PRICE_DEMAND)."""
+    if fill is None or league_fill is None:
+        return 1.0
+    return min(PRICE_MAX, max(PRICE_MIN, 1 + PRICE_DEMAND * (fill - league_fill)))
+
+
+def priced_fill(fill: float, demand: float) -> float:
+    """A game's fill once the ticket price is set: a dearer seat sells fewer."""
+    return min(FILL_MAX, max(FILL_MIN, fill - FILL_PRICE * (demand - 1)))
 
 
 def value_multiple(season: str, league0: float) -> float:
@@ -619,16 +643,23 @@ def ledger(data_dir: Path, season: str):
     buzz_before, buzz_avg, buzz_last = buzz_series(reg)
     market = markets(seasons, teams, results, finished, buzz_avg)
 
+    demand: dict[tuple[str, str], float] = {}
     for i, s in enumerate(seasons):
+        # Prices are set off last season's crowds (ticket_demand).
+        prev = {t: tally[(seasons[i - 1], t)] for t in teams} if i else {}
+        fills = {t: tt["crowd"] / tt["home_games"] / SEATS for t, tt in prev.items() if tt["home_games"]}
+        league_fill = sum(fills.values()) / len(fills) if fills else None
+        for t in teams:
+            demand[(s, t)] = ticket_demand(fills.get(t), league_fill)
         for g in (x for x in reg if x["season"] == s):
             h, a = g["home"], g["away"]
             fill = (FILL_BASE + FILL_FORM * form(s, h)
                     + FILL_HOME_STAR * stars(s, h) + FILL_AWAY_STAR * stars(s, a)
                     + bandwagon(results, seasons, s, h) + rivalry(s, h, a)
                     + champ_visiting(s, a) + _noise(g))
-            fill = min(FILL_MAX, max(FILL_MIN, fill))
+            fill = priced_fill(fill, demand[(s, h)])
             crowd = round(SEATS * fill)
-            gate = crowd * TICKET * market[(s, h)] * (1 + buzz_before.get((s, g["date"], h), 0.0))
+            gate = crowd * TICKET * demand[(s, h)] * market[(s, h)] * (1 + buzz_before.get((s, g["date"], h), 0.0))
             shares = [(h, 1.0)] if g["home_known"] else [(h, 0.5), (a, 0.5)]
             for t, share in shares:
                 tt = tally[(s, t)]
@@ -685,7 +716,8 @@ def ledger(data_dir: Path, season: str):
             if in_progress:
                 per_game = gate / tt["home_games"] if tt["home_games"] else league_gate_per_game
                 gate = per_game * REG_HOME_GAMES
-                crowd = tt["crowd"] / tt["home_games"] * REG_HOME_GAMES if tt["home_games"] else gate / (TICKET * market[(s, t)])
+                crowd = (tt["crowd"] / tt["home_games"] * REG_HOME_GAMES if tt["home_games"]
+                         else gate / (TICKET * demand[(s, t)] * market[(s, t)]))
             concessions = CONCESSIONS_PER_FAN * (crowd + tt["po_crowd"])
             aw = awards.get((s, t), {})
             champ = results.get((s, t)) == "Champion"
@@ -750,7 +782,7 @@ def ledger(data_dir: Path, season: str):
         for t in teams:
             tt, ln = tally[(s, t)], lines[(s, t)]
             book = books.get((s, t))
-            payroll = dead = tax = ops = expenses = profit = None
+            payroll = dead = tax = ops = team_ops = expenses = profit = None
             share = tax_share.get((s, t))
             revenue = ln["revenue"] + (share or 0)
             if (s, t) in taxes:
@@ -758,7 +790,8 @@ def ledger(data_dir: Path, season: str):
                 dead = book["dead"]
                 tax = taxes[(s, t)]
                 ops = level[s] * ARENA_OPS_PER_GAME * (REG_HOME_GAMES if ln["in_progress"] else tt["home_games"])
-                expenses = payroll + tax + ops
+                team_ops = level[s] * TEAM_OPS
+                expenses = payroll + tax + ops + team_ops
                 profit = revenue - expenses
             prev = values[(seasons[i - 1], t)] if i else START_VALUE
             fin_rows.append([
@@ -772,7 +805,8 @@ def ledger(data_dir: Path, season: str):
                 _int(tt["po_home"]), _int(ln["po_gate"]), _int(ln["concessions"]),
                 _int(ln["merch"]), _int(ln["media"]), _int(ln["nbntv"]), _int(ln["title"]), _int(share),
                 _int(revenue),
-                _int(payroll), _int(dead), _int(tax), _int(ops), _int(expenses), _int(profit),
+                _int(payroll), _int(dead), _int(tax), _int(ops), _int(team_ops), _int(expenses), _int(profit),
+                round(TICKET * demand[(s, t)] * market[(s, t)] * level[s], 2),
                 ln["titles"], _int(values[(s, t)]), _int(values[(s, t)] - prev),
                 patches[(s, t)],
             ])
