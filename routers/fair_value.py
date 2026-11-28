@@ -75,11 +75,14 @@ The model, in full:
     paid none, as the ledger does; it counts as profit but not as revenue for
     the sale's revenue multiple, as in the ledger's valuation. Every figure
     grows with the cap past 26-27 (`fin.price_level`), as the ledger's does,
-    so revenue keeps pace with the payroll it pays, and from 27-28 most of
-    the national TV deal is local media, scaled by market (`fin.media_revenue`).
+    so revenue keeps pace with the payroll it pays. The ticket price follows
+    demand (`fin.ticket_demand`): this season's is the ledger's, set off last
+    season's crowds; a later season's is set off the season before's
+    projected fill, and a dearer seat fills fewer of them.
   * **Costs.** Payroll is money, not cap (`cap_history._payroll`: contracts and
     dead cap, no holds), plus re-signings and replacement salaries for empty
-    roster spots in later seasons; the ledger's tax on it; arena ops.
+    roster spots in later seasons; the ledger's tax on it; arena ops and
+    the ledger's flat team operating cost (`fin.TEAM_OPS`).
   * **Sale price.** The ledger's valuation, run on the three projected
     seasons and the outlook: league multiple for that season × their mean
     revenue × brand (titles in the last six seasons, expected ones counted by
@@ -157,7 +160,7 @@ from season_clock import season_shift, season_starting
 
 router = APIRouter()
 
-MODEL = "fv7"
+MODEL = "fv8"
 
 # ── The model's constants. Every figure is NB¥. ──────────────────────────────
 
@@ -183,14 +186,17 @@ DRAFT_SAMPLES = 400             # simulated draft orders each contingent pick is
 # is a multiple of the projected profit instead, scaled so the league's average
 # team sells for the same either way. Without it the sale, ~94% of the value,
 # never saw payroll: a team deep in the tax sold like one under the cap.
-# 0.25 in fv5; raised to 0.35 in fv6 to widen the spread (the user asked).
-SALE_PROFIT_WEIGHT = 0.35
+# 0.25 in fv5; raised to 0.35 in fv6 to widen the spread (the user asked);
+# 0.2 in fv8, when team operating costs (fin.TEAM_OPS) cut the league's profit
+# to a third and made it swing far harder: 0.2 keeps the spread about where
+# fv7 had it (2026-11-28: 4.3x against 3.8x; 0.35 would have been 8.1x).
+SALE_PROFIT_WEIGHT = 0.2
 # The profit share's multiple, as a multiple of revenue's: the league's mean
-# revenue over its mean profit, measured 2026-11-27 (fv7; 3.04 in fv6, before
-# the tax share was profit and the tax simply vanished). Fixed, not measured
-# each run: as the league's profit thins, a measured ratio blows up and prices
-# the teams that still earn at many times the rest.
-SALE_PROFIT_MULTIPLE = 2.55
+# revenue over its mean profit, measured 2026-11-28 (fv8, with team operating
+# costs; 2.55 in fv7, 3.04 in fv6). Fixed, not measured each run: as the
+# league's profit thins, a measured ratio blows up and prices the teams that
+# still earn at many times the rest.
+SALE_PROFIT_MULTIPLE = 6.37
 # A team losing money sells for less, not just for nothing extra (until fv7 a
 # loss counted as zero profit). The profit part can take the sale down to this
 # share of what the revenue part alone would fetch: a buyer still gets the
@@ -708,10 +714,17 @@ def all_finishes(row: dict) -> dict[str, float]:
             "Missed": max(0.0, 1 - row["playoffs"])}
 
 
-def gate_per_game(win_pct: float, stars: int, away_stars: float, bandwagon: float, market: float = 1.0) -> float:
+def game_fill(win_pct: float, stars: int, away_stars: float, bandwagon: float, demand: float = 1.0) -> float:
+    """A home game's expected fill, at the ticket price `demand` sets (fin.priced_fill)."""
     fill = (fin.FILL_BASE + fin.FILL_FORM * win_pct + fin.FILL_HOME_STAR * min(fin.STAR_CAP, stars)
             + fin.FILL_AWAY_STAR * away_stars + bandwagon)
-    return fin.SEATS * fin.TICKET * market * min(fin.FILL_MAX, max(fin.FILL_MIN, fill))
+    return fin.priced_fill(fill, demand)
+
+
+def gate_per_game(win_pct: float, stars: int, away_stars: float, bandwagon: float, market: float = 1.0,
+                  demand: float = 1.0) -> float:
+    return (fin.SEATS * fin.TICKET * demand * market
+            * game_fill(win_pct, stars, away_stars, bandwagon, demand))
 
 
 def playoff_gate(row: dict, market: float = 1.0) -> float:
@@ -720,11 +733,11 @@ def playoff_gate(row: dict, market: float = 1.0) -> float:
 
 
 def season_revenue(gate: float, row: dict, stars: int, market: float = 1.0, buzz: float = 0.0,
-                   season: str = fin.PRICE_BASE) -> dict:
+                   season: str = fin.PRICE_BASE, demand: float = 1.0) -> dict:
     merch = fin.MERCH_BASE * market * (1 + buzz) + fin.MERCH_STAR * stars + fin.MERCH_TITLE * row["title"]
     title = fin.TITLE_BONUS * row["title"]
     pog = playoff_gate(row, market)
-    conc = concessions(gate, row, market * (1 + buzz))
+    conc = concessions(gate, row, demand * market * (1 + buzz))
     media = fin.media_revenue(season, market)
     return {"gate": gate, "playoff_gate": pog, "concessions": conc, "merch": merch,
             "media": media, "title_bonus": title,
@@ -739,7 +752,7 @@ def playoff_crowd(row: dict) -> float:
 def concessions(gate: float, row: dict, price: float = 1.0) -> float:
     """Spend per head, on the regular-season crowd the gate implies plus a
     sold-out playoff crowd, as the ledger counts it. `price` is the ticket's
-    multiplier (market × buzz), to turn the gate back into a crowd."""
+    multiplier (demand × market × buzz), to turn the gate back into a crowd."""
     return fin.CONCESSIONS_PER_FAN * (gate / (fin.TICKET * price) + playoff_crowd(row))
 
 
@@ -903,6 +916,17 @@ def price_level_of(season: str, levels: dict) -> float:
 
 
 ATTENDANCE_CSV = DERIVED_DIR / fin.ATTENDANCE_FILE
+
+
+def ticket_multipliers(ledger: list[dict], season: str) -> dict[str, float]:
+    """team -> its ticket price over fin.TICKET in `season`, before buzz: its
+    market times the demand last season's crowds set (fin.ticket_demand)."""
+    prev = season_after(season, -1)
+    fills = {r["TEAM"]: _num(r.get("AVG_ATTENDANCE")) / fin.SEATS for r in ledger
+             if r["SEASON"] == prev and _num(r.get("AVG_ATTENDANCE"))}
+    lf = sum(fills.values()) / len(fills) if fills else None
+    return {r["TEAM"]: (_num(r.get("MARKET")) or 1.0) * fin.ticket_demand(fills.get(r["TEAM"]), lf)
+            for r in ledger if r["SEASON"] == season}
 
 
 def gate_as_of(season: str, day: str, market: dict[str, float], buzz_before: dict, level: float,
@@ -1486,24 +1510,44 @@ def compute(season: str, today: str, inputs: Optional[dict] = None) -> dict:
         pool = sum(v[2] for v in pay[k].values())
         tax_share[k] = {t: (pool / len(clean) if clean and t in clean else 0.0) for t in teams}
 
+    # Bandwagon finishes: actual results before this season, simulated after.
+    past_of = {t: [{(led.get((season_after(season, -b), t)) or {}).get("PLAYOFF_RESULT", ""): 1.0}
+                   for b in (1, 2, 3)] for t in teams}
+    finish_of = {t: [finish_probs(rows[k][t]) for k in range(total)] for t in teams}
+    bws = [{t: expected_bandwagon((finish_of[t][:k][::-1] + past_of[t])[:3]) for t in teams} for k in range(total)]
+
+    # Ticket prices (fin.ticket_demand): this season's off last season's
+    # crowds in the ledger, as the ledger set them; a later season's off the
+    # season before's projected fill. The outlook's off the last projected one.
+    def wp(row: dict) -> float:
+        return row["proj_w"] / (row["games"] or 82)
+    fills = {}
+    for t in teams:
+        att = _num((led.get((season_after(season, -1), t)) or {}).get("AVG_ATTENDANCE"))
+        if att:
+            fills[t] = att / fin.SEATS
+    demand = []
+    for k in range(total + 1):
+        lf = sum(fills.values()) / len(fills) if fills else None
+        demand.append({t: fin.ticket_demand(fills.get(t), lf) for t in teams})
+        if k < total:
+            fills = {t: game_fill(wp(rows[k][t]), stars[k][t], away[k], bws[k][t], demand[k][t]) for t in teams}
+    demand_out = demand.pop()
+
     out_teams = []
     for t in teams:
         r0 = rows[0][t]
         games = r0["games"] or 82
         left = games - r0["w"] - r0["l"]
         f = left / games if games else 1.0
-
-        # Bandwagon finishes: actual results before this season, simulated after.
-        past = [{(led.get((season_after(season, -b), t)) or {}).get("PLAYOFF_RESULT", ""): 1.0}
-                for b in (1, 2, 3)]
-        expected_finish = [finish_probs(rows[k][t]) for k in range(total)]
+        past, expected_finish = past_of[t], finish_of[t]
 
         years = []
         for k, s in enumerate(seasons):
             r = rows[k][t]
             p = level(s)
-            finishes = (expected_finish[:k][::-1] + past)[:3]
-            bw = expected_bandwagon(finishes)
+            bw = bws[k][t]
+            dm = demand[k][t]
             if k == 0:
                 rest_wp = (r["proj_w"] - r["w"]) / left if left else 0.5
                 ledger_row = led.get((s, t)) or {}
@@ -1512,18 +1556,18 @@ def compute(season: str, today: str, inputs: Optional[dict] = None) -> dict:
                                if ledger_row else 0.0)
                 home_left = max(0, sched_home[t] - played_home[t])
                 gate_left = home_left * gate_per_game(rest_wp, stars[0][t], away[0], bw,
-                                                      mkt[0][t] * (1 + buzz[0][t]["rest"]))
+                                                      mkt[0][t] * (1 + buzz[0][t]["rest"]), dm)
                 gate = gate_so_far + gate_left
             else:
-                gate = fin.REG_HOME_GAMES * gate_per_game(r["proj_w"] / (r["games"] or 82), stars[k][t], away[k], bw,
-                                                          mkt[k][t] * (1 + buzz[k][t]["rest"]))
+                gate = fin.REG_HOME_GAMES * gate_per_game(wp(r), stars[k][t], away[k], bw,
+                                                          mkt[k][t] * (1 + buzz[k][t]["rest"]), dm)
             rev = {key: v * p for key, v in season_revenue(gate, r, stars[k][t], mkt[k][t],
-                                                            buzz[k][t]["season"], s).items()}
+                                                            buzz[k][t]["season"], s, dm).items()}
             # The tax share is profit, not revenue the sale's multiple prices (the ledger's valuation).
             share = tax_share[k][t]
 
             payroll, dead, tax = pay[k][t]
-            ops = p * fin.ARENA_OPS_PER_GAME * fin.REG_HOME_GAMES
+            ops = p * (fin.ARENA_OPS_PER_GAME * fin.REG_HOME_GAMES + fin.TEAM_OPS)
             costs = payroll + tax + ops
 
             # Valued as of opening night (the docstring's Discounting): this season counts
@@ -1536,6 +1580,7 @@ def compute(season: str, today: str, inputs: Optional[dict] = None) -> dict:
                 "proj_w": r["proj_w"], "games": r["games"],
                 **{key: r[key] for key in ("playoffs", "second_round", "conf_finals", "finals", "title")},
                 "stars": stars[k][t], "bandwagon": round(bw, 4), "market": round(mkt[k][t], 3),
+                "ticket_demand": round(dm, 4),
                 "buzz": round(buzz[k][t]["season"], 4),
                 **{key: round(v) for key, v in rev.items()},
                 "tax_share": round(share),
@@ -1564,10 +1609,11 @@ def compute(season: str, today: str, inputs: Optional[dict] = None) -> dict:
         ro = outlook_rows[t]
         b_out = rating_buzz(ro["rating"])
         bw_out = expected_bandwagon((expected_finish[::-1] + past)[:3])
-        gate_out = fin.REG_HOME_GAMES * gate_per_game(ro["proj_w"] / (ro["games"] or 82), stars[-1][t], away[-1],
-                                                      bw_out, mkt_out[t] * (1 + b_out))
+        gate_out = fin.REG_HOME_GAMES * gate_per_game(wp(ro), stars[-1][t], away[-1],
+                                                      bw_out, mkt_out[t] * (1 + b_out), demand_out[t])
         rev_out = level(season_after(season, k_out)) * season_revenue(gate_out, ro, stars[-1][t], mkt_out[t],
-                                                                      b_out, season_after(season, k_out))["revenue"]
+                                                                      b_out, season_after(season, k_out),
+                                                                      demand_out[t])["revenue"]
         trailing = (sum(y["revenue"] for y in held) + rev_out) / (len(held) + 1)
         multiple = fin.value_multiple(end, league0) if league0 else 0.0
         book = _num((led.get((season, t)) or {}).get("VALUE")) or None
@@ -1795,7 +1841,8 @@ def rebuild_history(season: str, days: list[str], results: Optional[list[dict]] 
         results = po.season_results(index, season)
     ledger = load_ledger()
     attendance = read_csv(ATTENDANCE_CSV)[1] if ATTENDANCE_CSV.exists() else []
-    market = {r["TEAM"]: _num(r.get("MARKET")) or 1.0 for r in ledger if r["SEASON"] == season}
+    # The ticket's multiplier on TICKET for each home team: market × demand.
+    market = ticket_multipliers(ledger, season)
     ctx = RebuildContext(season)
     old = {r["date"]: r for r in read_history(season)}
     new = {}
