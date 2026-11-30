@@ -199,7 +199,7 @@ def _article_view(a: dict, viewer: Optional[str] = None) -> dict:
     List views never carry ballots — they would be dead weight on every card and,
     while voting is blind, a leak. A ranking card gets its phase and a progress
     count instead; the ballots live on the detail endpoint."""
-    out = {k: v for k, v in a.items() if k not in ("comments", "ballots", "blurbs")}
+    out = {k: v for k, v in a.items() if k not in ("comments", "ballots", "blurbs", "revisions")}
     out["comment_count"] = len(a.get("comments", []))
     # Same gate as _article_detail: before publish this would say who has voted.
     out["credited"] = _credited(a) if a.get("status") == "published" else []
@@ -290,6 +290,10 @@ class PhaseIn(BaseModel):
 
 class BallotIn(BaseModel):
     order: list[str]
+
+
+class RevisionIn(BaseModel):
+    voter: str
 
 
 class BaselineIn(BaseModel):
@@ -810,6 +814,54 @@ def put_ranking_ballot(article_id: str, body: BallotIn,
 
     out = _mutate_ranking(article_id, info, False, go)
     log_write(info, f"PUT news/{article_id}/rankings/ballot — {info['name']}")
+    return out
+
+
+@router.post("/api/news/{article_id}/rankings/revisions")
+def grant_ranking_revision(article_id: str, body: RevisionIn,
+                           info: dict = Depends(get_token_info)):
+    """Unlock one voter's ballot on a published edition (author or editor).
+
+    The voter is told in their inbox, with a link straight to the ballot. The
+    rules, and why this is a grant rather than an open door, are with
+    `pr.grant_revision`."""
+    ctx: dict = {}
+
+    def go(a, editor):
+        pr.grant_revision(a, body.voter, info["name"], load_articles())
+        ctx["title"] = a.get("title") or "Untitled"
+
+    out = _mutate_ranking(article_id, info, True, go)
+    log_write(info, f"POST news/{article_id}/rankings/revisions — {body.voter}")
+    if body.voter != info["name"]:
+        inbox.notify_member(
+            body.voter,
+            f"{info['name']} unlocked your ballot for \"{ctx['title']}\" — "
+            "re-rank and submit, and the published rankings update",
+            link=f"/news/rankings/?id={article_id}")
+    return out
+
+
+@router.delete("/api/news/{article_id}/rankings/revisions/{voter}")
+def revoke_ranking_revision(article_id: str, voter: str,
+                            info: dict = Depends(get_token_info)):
+    """Take back an unlock the voter has not used yet."""
+    out = _mutate_ranking(article_id, info, True,
+                          lambda a, editor: pr.revoke_revision(a, voter))
+    log_write(info, f"DELETE news/{article_id}/rankings/revisions/{voter}")
+    return out
+
+
+@router.put("/api/news/{article_id}/rankings/ballot/revise")
+def revise_ranking_ballot(article_id: str, body: BallotIn,
+                          info: dict = Depends(get_token_info)):
+    """Resubmit your own ballot on a published edition you were unlocked for.
+    The published table is recomputed in place; nothing is re-announced."""
+    def go(a, editor):
+        pr.revise_ballot(a, info["name"], body.order, load_articles())
+
+    out = _mutate_ranking(article_id, info, False, go)
+    log_write(info, f"PUT news/{article_id}/rankings/ballot/revise — {info['name']}")
     return out
 
 

@@ -58,6 +58,7 @@ news._announce_published = lambda a: None
 # live inbox file from a test run.
 INBOX = []
 news.inbox.notify_member = lambda name, text, link=None, **_: INBOX.append((name, text, link))
+def STORE_ARTICLE(i): return _load_one(i)
 def inbox_since(mark): return INBOX[mark:]
 def recipients(mark): return sorted(n for n, _t, _l in INBOX[mark:])
 
@@ -287,6 +288,53 @@ first = {r["team"]: r for r in b["final"]}
 check("a first edition with a baseline still moves", first["BOS"]["prev"] == SHEET["BOS"])
 check("and the climb is measured against it",
       first["BOS"]["move"] == SHEET["BOS"] - first["BOS"]["rank"] > 0)
+
+print("\nrevising a ballot after publish")
+# Edition 1 already has a published edition 2 measuring from it.
+http("unlocking an edition a later one measures from", 422,
+     lambda: news.grant_ranking_revision(aid, news.RevisionIn(voter="bob"), ALICE))
+r = news.create_article(news.ArticleCreate(
+    title="Revisable", type="power_rankings", series_id="rev"), ALICE)
+rid = r["id"]
+news.set_ranking_voters(rid, news.VotersIn(voters=["alice", "bob"]), ALICE)
+news.set_ranking_phase(rid, news.PhaseIn(phase="voting"), ALICE)
+news.put_ranking_ballot(rid, news.BallotIn(order=ballot(["BOS", "OKC"])), ALICE)
+news.put_ranking_ballot(rid, news.BallotIn(order=ballot(["BOS", "OKC"])), BOB)
+http("unlocking before publish", 422,
+     lambda: news.grant_ranking_revision(rid, news.RevisionIn(voter="bob"), ALICE))
+news.set_ranking_phase(rid, news.PhaseIn(phase="blurbs"), ALICE)
+r = news.publish_article(rid, news.PublishIn(), ALICE)
+okc_roster = [x for x in r["final"] if x["team"] == "OKC"][0]["roster"]
+http("revising without an unlock", 422,
+     lambda: news.revise_ranking_ballot(rid, news.BallotIn(order=ballot(["OKC", "BOS"])), BOB))
+http("a voter unlocking themselves", 403,
+     lambda: news.grant_ranking_revision(rid, news.RevisionIn(voter="bob"), BOB))
+http("unlocking someone who didn't vote", 422,
+     lambda: news.grant_ranking_revision(rid, news.RevisionIn(voter="dave"), ALICE))
+mark = len(INBOX)
+r = news.grant_ranking_revision(rid, news.RevisionIn(voter="bob"), ALICE)
+check("the author unlocks a voter", "bob" in r["revisions"])
+check("the voter is told, with a link to the ballot",
+      recipients(mark) == ["bob"] and inbox_since(mark)[0][2] == f"/news/rankings/?id={rid}")
+check("the voter sees the unlock", news.get_article(rid, "Bearer bob")["viewer_can_revise"])
+check("the public doesn't see who holds one", "revisions" not in news.get_article(rid, None))
+check("nor does another voter get one", not news.get_article(rid, "Bearer alice")["viewer_can_revise"])
+http("someone else using bob's unlock", 422,
+     lambda: news.revise_ranking_ballot(rid, news.BallotIn(order=ballot(["OKC"])), ALICE))
+mark = len(INBOX)
+r = news.revise_ranking_ballot(rid, news.BallotIn(order=ballot(["OKC", "BOS"])), BOB)
+top = {x["team"]: x for x in r["final"]}
+check("the published table is recomputed", top["OKC"]["avg"] == 1.5 and top["BOS"]["avg"] == 1.5)
+check("and stays published", r["status"] == "published")
+check("rows keep the roster publish stamped", top["OKC"]["roster"] == okc_roster)
+check("the unlock is spent", not news.get_article(rid, "Bearer bob")["viewer_can_revise"])
+check("the change is logged", [e["voter"] for e in STORE_ARTICLE(rid)["revision_log"]] == ["bob"])
+check("nobody else is messaged", inbox_since(mark) == [])
+http("a second revision on a spent unlock", 422,
+     lambda: news.revise_ranking_ballot(rid, news.BallotIn(order=ballot(["WAS"])), BOB))
+news.grant_ranking_revision(rid, news.RevisionIn(voter="bob"), CURATOR)
+r = news.revoke_ranking_revision(rid, "bob", ALICE)
+check("an unused unlock can be taken back", "bob" not in (r.get("revisions") or {}))
 
 print("\nnon-ranking articles unaffected")
 plain = news.create_article(news.ArticleCreate(title="A column", body="Words."), ALICE)
