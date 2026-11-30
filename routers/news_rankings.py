@@ -423,6 +423,77 @@ def freeze(a: dict, articles: list[dict]) -> list[dict]:
     return rows
 
 
+# ── Revising a ballot after publish ──────────────────────────────────────────
+#
+# Publishing freezes the order (see `freeze`), and that stays the rule. The one
+# way round it is a grant: the author or an editor unlocks one voter's ballot on
+# a published edition, that voter resubmits once, and the stored table is
+# recomputed in place. Asked for 2026-11-30, when a voter wanted to change a
+# ballot the morning after an edition went out. It is a grant and not an open
+# door so that a published ranking cannot drift on its own after people have
+# read it; the Discord post is not re-sent, and nobody but the voter is told.
+
+def later_edition(a: dict, articles: list[dict]) -> Optional[dict]:
+    """A published edition that measures its movement against this one."""
+    return next((x for x in articles
+                 if x.get("prev_id") == a.get("id") and x.get("status") == "published"),
+                None)
+
+
+def grant_revision(a: dict, name: str, by: str, articles: list[dict]) -> dict:
+    if a.get("status") != "published" or not a.get("final"):
+        raise ValueError("only a published edition can be revised — before that, reopen voting")
+    if not is_voter(a, name):
+        raise ValueError(f"{name} is not on this ranking's voter list")
+    if later_edition(a, articles):
+        # The next edition's arrows were stamped against this table, so moving
+        # it now would quietly make them wrong.
+        raise ValueError("a later edition already measures its movement from this one")
+    grant = {"by": by, "at": _now()}
+    a.setdefault("revisions", {})[name] = grant
+    return grant
+
+
+def revoke_revision(a: dict, name: str) -> None:
+    if name not in (a.get("revisions") or {}):
+        raise ValueError(f"{name} has no open revision on this edition")
+    del a["revisions"][name]
+
+
+def revise_ballot(a: dict, name: str, order, articles: list[dict]) -> list[dict]:
+    """Replace a granted voter's ballot and restate the published table.
+
+    The rows keep the roster and season line publish stamped on them: the
+    revision changes the voting, not what the teams looked like that night.
+    The grant is spent by the submit, and the change is logged on the article.
+    """
+    grant = (a.get("revisions") or {}).get(name)
+    if a.get("status") != "published" or not grant:
+        raise ValueError("your ballot on this edition is not open for revision")
+    if later_edition(a, articles):
+        raise ValueError("a later edition already measures its movement from this one")
+    clean = validate_order(order)
+    old = (a.get("ballots") or {}).get(name) or {}
+    now = _now()
+    a.setdefault("ballots", {})[name] = {
+        "order": clean, "submitted_at": old.get("submitted_at") or now, "saved_at": now,
+        "revised_at": now,
+    }
+    snap = {r["team"]: r for r in (a.get("final") or [])}
+    rows = consensus(a)
+    prev = next((p for p in articles if p.get("id") == a.get("prev_id")), None)
+    apply_movement(rows, (prev or {}).get("final"), a.get("baseline"))
+    for r in rows:
+        for k in ("roster", "season_line"):
+            if k in snap.get(r["team"], {}):
+                r[k] = snap[r["team"]][k]
+    a["final"] = rows
+    del a["revisions"][name]
+    a.setdefault("revision_log", []).append(
+        {"voter": name, "granted_by": grant.get("by"), "at": now})
+    return rows
+
+
 # ── Read-side redaction ───────────────────────────────────────────────────────
 
 def redact(a: dict, viewer: Optional[str], is_editor: bool,
@@ -499,4 +570,9 @@ def redact(a: dict, viewer: Optional[str], is_editor: bool,
     }
     out["blurb_progress"] = blurb_progress(a)
     out["viewer_is_voter"] = is_voter(a, viewer)
+    out["viewer_can_revise"] = bool(viewer) and viewer in (a.get("revisions") or {})
+    # Who holds an open grant is the author's business; the voter only needs
+    # to know about their own, which `viewer_can_revise` says.
+    if not is_editor:
+        out.pop("revisions", None)
     return out
