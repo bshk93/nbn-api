@@ -1559,6 +1559,19 @@ def _final_guaranteed_year(bio: dict) -> Optional[str]:
     return None
 
 
+def _extension_in_final_year(frame: dict, season: str) -> bool:
+    """Whether `season` is the final year of the deal, for § 6.2 rule 2 and
+    § 6.3's expiring-veteran bucket. Option years don't count: the final
+    guaranteed year is the final year (league ruling 2026-12-03, Markkanen),
+    matching rule 10, where the extension replaces the option. A player
+    already in his last contract year, an option he picked up included, is
+    in his final year too. A rookie-scale deal is the exception: § 6.3
+    names its fourth year, so its team options still count."""
+    if frame.get("rookie_scale"):
+        return season == frame.get("contract_end")
+    return season in (frame.get("contract_end"), frame.get("final_gtd_year"))
+
+
 def _extension_eligibility_check(player: str, frame: dict, cur_season: str,
                                  attested_contract_start: Optional[str] = None) -> CheckResult:
     """§ 6.2 rules 1-2, split out of `_validate_extension` so `GET
@@ -1585,7 +1598,7 @@ def _extension_eligibility_check(player: str, frame: dict, cur_season: str,
             ),
         )
     length_ok = frame["contract_length"] is not None and frame["contract_length"] >= 3
-    is_final_year = cur_season == frame["contract_end"]
+    is_final_year = _extension_in_final_year(frame, cur_season)
     is_year4_of_5 = frame["contract_length"] == 5 and frame["position_in_deal"] == 4
     position_ok = is_final_year or is_year4_of_5
     definite = frame["start_basis"] in ("ledger", "draft")

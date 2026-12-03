@@ -62,7 +62,7 @@ from .txn.rules import (  # noqa: F401
     _check_declared_experience, _min_salary_for, _check_max_salary, _release_contract_years,
     _released_counts, _is_exempt_minimum_contract, _trade_flows, _add_months,
     _option_window_check, _extension_contract_years, _extension_year1_ceiling, _extension_is_rookie_scale,
-    _final_guaranteed_year, _extension_eligibility_check, _check_rookie_scale_terms, _qo_contract,
+    _final_guaranteed_year, _extension_eligibility_check, _extension_in_final_year, _check_rookie_scale_terms, _qo_contract,
     _current_two_way_deal, _self_convert_twoway_contract, SELF_CONVERT_YEAR2_TERMS, _self_convert_twoway_holds,
     _self_convert_twoway_guarantee_dates,
 )
@@ -2175,8 +2175,9 @@ def _player_acquisition_index() -> dict[str, list[tuple]]:
     """Per-player acquisition timeline built from the transaction ledger, as
     ``{slug: [(date, kind, team), ...]}`` sorted by date, where `kind` is
     "sign" (starts a new tenure clock), "trade" (carries the clock to a new
-    team), "release" (breaks it) or "extension" (§ 4.5 trade-freeze lookup
-    only — see below).
+    team), "release" (breaks it), "convert" (a two-way conversion: starts a
+    new contract for `_contract_start`, never a Bird clock) or "extension"
+    (§ 4.5 trade-freeze lookup only — see below).
 
     Cached against the ledger file's (mtime, size): the simulator revalidates
     on a 250ms debounce while the user types, and re-parsing a ~2MB
@@ -2231,6 +2232,12 @@ def _player_acquisition_index() -> dict[str, list[tuple]]:
         elif ttype == "release":
             if details.get("player"):
                 index.setdefault(details["player"], []).append((date, "release", (details.get("team") or "").upper()))
+        elif ttype == "convert_twoway":
+            # A new standard contract, so it starts `_contract_start`'s clock.
+            # Never a "sign": the player doesn't change teams or reach free
+            # agency, so § 3.8 tenure runs on and `_bird_tenure` skips it.
+            if details.get("player") and details.get("team"):
+                index.setdefault(details["player"], []).append((date, "convert", details["team"].upper()))
         elif ttype in ("offer_sheet", "offer_sheet_decision"):
             # A RESOLVED offer sheet is a signing, and § 3.8 has to see it. It
             # didn't until 2026-08-08, which silently stranded every player who
@@ -2372,6 +2379,53 @@ def _bird_tenure(slug: str, team: str, season: str, bio: dict) -> dict:
     tier = "QVFA" if seasons >= 3 else "EQVFA" if seasons >= 2 else "Non-QVFA"
     return {"tier": tier, "seasons": seasons, "basis": basis,
             "evidence": evidence, "terminal_team": terminal}
+
+
+def _contract_start(slug: str, team: str, bio: dict) -> dict:
+    """League year the player's current contract began, for § 6.2 rules 1-2
+    (poext-extension-pipeline.md § 2.3): the latest signing, two-way
+    conversion or draft, carried through trades. Same ledger index and draft
+    seed as `_bird_tenure`, one difference: every signing starts a new
+    contract, a re-signing with the same team included. An extension is not
+    a signing; it extends the contract it sits on.
+
+    Returns ``{season, basis, evidence}``; `basis` is "ledger", "draft",
+    "trade_floor" (traded with no earlier record, so the start is a lower
+    bound) or "unknown". `season` is None unless the walk ends on `team`.
+    """
+    team = team.upper()
+    events = list(_player_acquisition_index().get(slug, []))
+    d_team, d_year = bio.get("draft_team"), bio.get("draft_year")
+    if d_team and d_year:
+        events.append((f"{int(d_year)}-07-01", "draft", str(d_team).upper()))
+    events.sort(key=lambda e: e[0])
+
+    start_season: Optional[str] = None
+    terminal: Optional[str] = None
+    basis = "unknown"
+    evidence = ""
+    for date, kind, ev_team in events:
+        if kind in ("sign", "convert", "draft"):
+            start_season, terminal = _season_start_of(date), ev_team
+            basis = "draft" if kind == "draft" else "ledger"
+            evidence = {"sign": f"signed with {ev_team} on {date}",
+                        "convert": f"converted to a standard deal by {ev_team} on {date}",
+                        "draft": f"drafted by {ev_team} in {date[:4]}"}[kind]
+        elif kind == "trade":
+            if terminal is None:
+                start_season, basis = _season_start_of(date), "trade_floor"
+                evidence = f"acquired by trade on {date}; no earlier record on file"
+            else:
+                evidence += f", traded to {ev_team} on {date}"
+            terminal = ev_team
+        elif kind == "release":
+            start_season, terminal, basis = None, None, "unknown"
+            evidence = f"released on {date}"
+
+    if start_season is None or terminal != team:
+        return {"season": None, "basis": basis,
+                "evidence": evidence or "no signing, trade or draft record on file"}
+    return {"season": start_season, "basis": basis, "evidence": evidence}
 
 
 _BIRD_TIER_RANK = {"Non-QVFA": 0, "EQVFA": 1, "QVFA": 2}
@@ -5595,22 +5649,19 @@ def _extension_frame(slug: str, team: str, bio: dict, cur_season: str,
 
     Returns {contract_start, start_basis, start_evidence, contract_end,
     contract_length, position_in_deal, final_gtd_year, first_extended_season,
-    prior_salary, attestation_contradicted}.
+    prior_salary, attestation_contradicted, rookie_scale}.
 
-    Contract start reuses `_bird_tenure`'s ledger walk verbatim, including its
-    synthetic draft-event seed — the same mechanism that already resolves
-    § 3.8 Bird tenure for a player with no signing record but a known draft
-    year (poext-extension-pipeline.md § 2.3a: this is what makes the planned
-    ledger backfill unnecessary rather than a prerequisite).
+    Contract start comes from `_contract_start`, not `_bird_tenure`: the two
+    walk the same ledger but disagree on a re-signing, which continues a
+    Bird clock and starts a new contract. Reading the Bird clock here dated
+    Markkanen's 23-24 re-signing with SAC back to 20-21 and called Year 4 of
+    5 "Year 7 of 8" (2026-12-03).
     """
     team = team.upper()
-    tenure = _bird_tenure(slug, team, cur_season, bio)
-    start_basis = tenure["basis"]
-    start_evidence = tenure["evidence"]
-    # _bird_tenure only returns a `seasons` count when terminal == team (i.e.
-    # the ledger resolves this player to this team right now); re-derive the
-    # season string it was counting back from, the same arithmetic it used.
-    start_season = _season_shift(cur_season, -tenure["seasons"]) if tenure["seasons"] is not None else None
+    start = _contract_start(slug, team, bio)
+    start_season = start["season"]
+    start_basis = start["basis"]
+    start_evidence = start["evidence"]
     attestation_contradicted = False
     if start_season is None and attested_contract_start:
         # D15: an attestation is never trusted as a definite basis, but it IS
@@ -5640,7 +5691,7 @@ def _extension_frame(slug: str, team: str, bio: dict, cur_season: str,
     first_extended_season = _season_shift(final_gtd_year, 1) if final_gtd_year else None
     prior_salary = _parse_dollar((bio.get("salaries") or {}).get(contract_end, "")) if contract_end else 0
 
-    return {
+    frame = {
         "contract_start": start_season,
         "start_basis": start_basis,
         "start_evidence": start_evidence,
@@ -5652,6 +5703,8 @@ def _extension_frame(slug: str, team: str, bio: dict, cur_season: str,
         "first_extended_season": first_extended_season,
         "prior_salary": prior_salary,
     }
+    frame["rookie_scale"] = _extension_is_rookie_scale(bio, frame)
+    return frame
 
 
 def _extension_season(details: ExtensionDetails, ctx: dict) -> str:
@@ -5959,7 +6012,7 @@ def _validate_extension(details: ExtensionDetails, ctx: dict) -> list[CheckResul
 
     # ── extension_window (§ 6.3) ────────────────────────────────────────────
     if (details.kind != "rookie_scale" and not rookie_scale
-            and frame["contract_end"] and cur_season == frame["contract_end"]):
+            and _extension_in_final_year(frame, cur_season)):
         # Expiring veteran: hard June 30 deadline, a real calendar date.
         as_of = details.submitted_date or details.announced_date or ctx.get("txn_date") or ""
         deadline_year = _season_start(cur_season) + 2000 + 1
