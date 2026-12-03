@@ -50,7 +50,7 @@ from .storage import _current_league_year, _load_json, _save_json, _season_for_d
 from .transactions import (ContractIn, ExtensionDetails, _refuse_unlock_over_txn,
                            _bird_tenure, _extension_eligibility_check,
                            _extension_fact_sheet, _extension_frame,
-                           _extension_is_rookie_scale,
+                           _extension_in_final_year, _extension_is_rookie_scale,
                            _require_validatable, _validate_extension,
                            _validation_ctx, apply_extension,
                            apply_with_warning_confirm)
@@ -242,8 +242,8 @@ def _require_team_role(info: dict, team: str):
 def _negotiation(slug: str, proposal: Optional[dict] = None) -> tuple[str, str]:
     """(league year, bucket) of the player's extension negotiation. The
     bucket is § 6.3's: "rookie_scale", "expiring" (a veteran in his final
-    contract year) or "veteran" (not expiring). Read off the bio, never the
-    proposal's declared kind.
+    guaranteed year, `_extension_in_final_year`) or "veteran" (not
+    expiring). Read off the bio, never the proposal's declared kind.
 
     Given a submitted proposal, it is the negotiation that proposal was
     submitted in: one decided after the July 1 rollover still counts
@@ -257,7 +257,7 @@ def _negotiation(slug: str, proposal: Optional[dict] = None) -> tuple[str, str]:
     frame = _extension_frame(slug, team, bio, season)
     if _extension_is_rookie_scale(bio, frame):
         return season, "rookie_scale"
-    return season, ("expiring" if frame["contract_end"] == season else "veteran")
+    return season, ("expiring" if _extension_in_final_year(frame, season) else "veteran")
 
 
 def _rejections_in(state: dict, slug: str, season: str, bucket: str) -> int:

@@ -165,6 +165,24 @@ def main():
     c = named(checks, "extension_eligibility")
     check("5-year deal, Year 4 of 5 -> accepted", c and c.passed)
 
+    print("\na re-signing starts a new contract (regression: Markkanen's 23-24 "
+          "re-signing read as Year 7 of 8 off the Bird clock, 2026-12-03)")
+    bio, cur = deal("23-24", "27-28", "26-27")
+    checks, _ = extend(bio, {"type": "player", "salaries": {"28-29": "$6,000,000", "29-30": "$6,300,000"},
+                             "cap_holds": {}}, cur_season=cur,
+                       events=(("2021-08-01", "sign", "XXX"), ("2023-07-04", "sign", "XXX")))
+    c = named(checks, "extension_eligibility")
+    check("re-signed in 23-24 -> Year 4 of 5, accepted", c and c.passed and "23-24" in c.message)
+
+    print("\nan option year doesn't count toward the final year (ruling 2026-12-03)")
+    frame = {"contract_end": "27-28", "final_gtd_year": "26-27", "rookie_scale": False}
+    check("final guaranteed year before a PO is the final year",
+          T._extension_in_final_year(frame, "26-27"))
+    check("the option year itself still is", T._extension_in_final_year(frame, "27-28"))
+    check("an earlier year is not", not T._extension_in_final_year(frame, "25-26"))
+    check("a rookie-scale deal's team option still counts (§ 6.3 names Year 4)",
+          not T._extension_in_final_year({**frame, "rookie_scale": True}, "26-27"))
+
     print("\ntrade_floor basis must warn-and-allow, never confirm ineligibility "
           "(regression: Tyler Herro + 31 others read as ineligible off a 2-year "
           "floor whose real start was invisible, caught 2026-08-21)")

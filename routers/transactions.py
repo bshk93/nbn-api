@@ -62,7 +62,7 @@ from .txn.rules import (  # noqa: F401
     _check_declared_experience, _min_salary_for, _check_max_salary, _release_contract_years,
     _released_counts, _is_exempt_minimum_contract, _trade_flows, _add_months,
     _option_window_check, _extension_contract_years, _extension_year1_ceiling, _extension_is_rookie_scale,
-    _final_guaranteed_year, _extension_eligibility_check, _check_rookie_scale_terms, _qo_contract,
+    _final_guaranteed_year, _extension_eligibility_check, _extension_in_final_year, _check_rookie_scale_terms, _qo_contract,
     _current_two_way_deal, _self_convert_twoway_contract, SELF_CONVERT_YEAR2_TERMS, _self_convert_twoway_holds,
     _self_convert_twoway_guarantee_dates,
 )
@@ -5649,7 +5649,7 @@ def _extension_frame(slug: str, team: str, bio: dict, cur_season: str,
 
     Returns {contract_start, start_basis, start_evidence, contract_end,
     contract_length, position_in_deal, final_gtd_year, first_extended_season,
-    prior_salary, attestation_contradicted}.
+    prior_salary, attestation_contradicted, rookie_scale}.
 
     Contract start comes from `_contract_start`, not `_bird_tenure`: the two
     walk the same ledger but disagree on a re-signing, which continues a
@@ -5691,7 +5691,7 @@ def _extension_frame(slug: str, team: str, bio: dict, cur_season: str,
     first_extended_season = _season_shift(final_gtd_year, 1) if final_gtd_year else None
     prior_salary = _parse_dollar((bio.get("salaries") or {}).get(contract_end, "")) if contract_end else 0
 
-    return {
+    frame = {
         "contract_start": start_season,
         "start_basis": start_basis,
         "start_evidence": start_evidence,
@@ -5703,6 +5703,8 @@ def _extension_frame(slug: str, team: str, bio: dict, cur_season: str,
         "first_extended_season": first_extended_season,
         "prior_salary": prior_salary,
     }
+    frame["rookie_scale"] = _extension_is_rookie_scale(bio, frame)
+    return frame
 
 
 def _extension_season(details: ExtensionDetails, ctx: dict) -> str:
@@ -6010,7 +6012,7 @@ def _validate_extension(details: ExtensionDetails, ctx: dict) -> list[CheckResul
 
     # ── extension_window (§ 6.3) ────────────────────────────────────────────
     if (details.kind != "rookie_scale" and not rookie_scale
-            and frame["contract_end"] and cur_season == frame["contract_end"]):
+            and _extension_in_final_year(frame, cur_season)):
         # Expiring veteran: hard June 30 deadline, a real calendar date.
         as_of = details.submitted_date or details.announced_date or ctx.get("txn_date") or ""
         deadline_year = _season_start(cur_season) + 2000 + 1
