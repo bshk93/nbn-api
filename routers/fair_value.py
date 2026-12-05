@@ -1921,3 +1921,20 @@ def get_fair_value_history(season: Optional[str] = None, since: Optional[str] = 
     if since:
         days = [d for d in days if d["date"] >= since]
     return {"season": season, "days": days}
+
+
+@router.get("/api/fair-value/series")
+def get_fair_value_series():
+    """Every recorded day's fair-value share price per team, every season, and
+    nothing else: what /stats/team-records ranks its franchise value records
+    on. A few KB where `/history` is a few hundred, since it carries no PV
+    pieces. `days[i]` is the day `teams[T][i]` was priced on; a team missing
+    from a day reads null there. Value = price × `shares`."""
+    rows = read_history()
+    teams = sorted({t for r in rows for t in r["teams"]})
+    return {
+        "shares": SHARES,
+        "days": [{"date": r["date"], "season": r["season"]} for r in rows],
+        "teams": {t: [round(r["teams"][t]["price"], 4) if t in r["teams"] else None for r in rows]
+                  for t in teams},
+    }

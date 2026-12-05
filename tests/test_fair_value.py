@@ -222,6 +222,17 @@ with mock.patch.object(fv, "read_history", lambda season=None: [_row("2026-10-20
     check("since keeps that day and later", [d["date"] for d in got["days"]] == ["2026-10-21", "2026-10-23"])
     check("no since is the whole season", len(fv.get_fair_value_history(season="26-27")["days"]) == 3)
 
+print("\nthe price series")
+def _priced(d, season, **prices):
+    return {"date": d, "season": season, "teams": {t: {"price": p, "w": 0} for t, p in prices.items()}}
+with mock.patch.object(fv, "read_history", lambda season=None: [
+        _priced("2026-10-20", "26-27", AAA=100.123456, BBB=90), _priced("2027-10-19", "27-28", AAA=110)]):
+    got = fv.get_fair_value_series()
+check("every season's days, in order", got["days"] == [{"date": "2026-10-20", "season": "26-27"}, {"date": "2027-10-19", "season": "27-28"}])
+check("one price per day per team, rounded", got["teams"]["AAA"] == [100.1235, 110])
+check("a team missing from a day is null there", got["teams"]["BBB"] == [90, None])
+check("shares come along, for the value", got["shares"] == fv.SHARES)
+
 print("\ninjuries")
 check("a range is its middle", fv.injury_days("6-8 weeks") == 49)
 check("day-to-day is short", fv.injury_days("Day-To-Day") == fv.INJURY_DAYS_SHORT)
