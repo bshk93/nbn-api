@@ -165,12 +165,13 @@ def _check_two_way_terms(contract: "ContractIn", player: str, team: Optional[str
     passing checks return nothing, so a two-way validated to an empty list: a
     5-year two-way for a veteran at $3M would have gone straight through.
 
-    Salary and length are exact and are errors. Experience is **not** enforced:
-    the only proxy on file is the draft-year one § 3.12 prices minimums with,
-    and years since the draft is not NBA service. 10 of the 71 two-ways on the
-    books when this was written read over 3 on it (Duop Reath reads 8) — real
-    two-way deals the league mirrors, for players who spent those years overseas
-    or in the G League. So it reports, and a human decides (§ 2.2 is 👁 for it).
+    Salary and length are exact and are errors. So is experience, since
+    2026-12-05. It was only reported while the measure was years since the
+    draft, which read 10 of 71 two-ways over 3; on NBN years (the 2026-11-10
+    ruling, `years_of_service`) no deal on the books reads over at signing.
+    Bryce McGowens' MIA two-way, which declared 4, won a PDC ballot on the
+    report alone. A count that is wrong is fixed by declaring the right figure
+    on the contract, which beats the count, not by forcing past it.
     """
     checks = []
     holds = contract.cap_holds or {}
@@ -200,15 +201,23 @@ def _check_two_way_terms(contract: "ContractIn", player: str, team: Optional[str
         exp = years_of_service.years_of_service(bio, season, player)
         basis = "NBN years of service" if exp is not None else None
     if exp is None:
-        msg = (f"{name}'s experience isn't on file — confirm by hand that it's "
-               f"{TWO_WAY_MAX_EXPERIENCE} years or fewer (§ 2.2).")
+        checks.append(CheckResult(
+            check="two_way_experience", passed=True, level="info",
+            message=(f"{name}'s experience isn't on file — confirm by hand that it's "
+                     f"{TWO_WAY_MAX_EXPERIENCE} years or fewer (§ 2.2)."),
+        ))
     elif exp > TWO_WAY_MAX_EXPERIENCE:
-        msg = (f"{name} reads {exp} years of experience ({basis}), over § 2.2's "
-               f"{TWO_WAY_MAX_EXPERIENCE}. Confirm by hand: a season he was rostered "
-               f"without playing may be missing, or one may be counted that shouldn't be.")
+        checks.append(CheckResult(
+            check="two_way_experience", passed=False, level="error",
+            message=(f"{name} has {exp} years of experience ({basis}). A two-way is only for "
+                     f"players with {TWO_WAY_MAX_EXPERIENCE} or fewer (§ 2.2). Sign a standard "
+                     f"contract instead."),
+        ))
     else:
-        msg = f"{name} reads {exp} years of experience ({basis}), within § 2.2's {TWO_WAY_MAX_EXPERIENCE}."
-    checks.append(CheckResult(check="two_way_experience", passed=True, level="info", message=msg))
+        checks.append(CheckResult(
+            check="two_way_experience", passed=True, level="info",
+            message=f"{name} reads {exp} years of experience ({basis}), within § 2.2's {TWO_WAY_MAX_EXPERIENCE}.",
+        ))
 
     # § 2.2: "the same player in a Two-Way spot for up to 2 consecutive years".
     # Built from `contracts`, which only exists for signings since the write
