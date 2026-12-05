@@ -232,6 +232,9 @@ check("every season's days, in order", got["days"] == [{"date": "2026-10-20", "s
 check("one price per day per team, rounded", got["teams"]["AAA"] == [100.1235, 110])
 check("a team missing from a day is null there", got["teams"]["BBB"] == [90, None])
 check("shares come along, for the value", got["shares"] == fv.SHARES)
+with mock.patch.object(fv, "read_history", lambda season=None: [
+        {"date": "2026-10-20", "season": "26-27", "teams": {"AAA": {"price": 100, "market": 104.5, "w": 0}}}]):
+    check("the market price, not fair value, when the day has one", fv.get_fair_value_series()["teams"]["AAA"] == [104.5])
 
 print("\ninjuries")
 check("a range is its middle", fv.injury_days("6-8 weeks") == 49)
