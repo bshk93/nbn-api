@@ -204,8 +204,8 @@ SECTION_REVIEW: dict[str, str] = {
             "standing restrictions are read off the team page",
     "1.6":  "only TMLE availability is checked; the aggregation and cash "
             "restrictions are read by hand",
-    "2.2":  "experience is reported off the draft-year proxy, which is not NBA "
-            "service, so eligibility is confirmed by hand; the 50-game limit is "
+    "2.2":  "experience is enforced on NBN years, but a player with no draft "
+            "year or ledger history is confirmed by hand; the 50-game limit is "
             "not tracked",
     "3.1":  "eligibility and the declared method are checked, and a Bird "
             "method against ledger tenure, but where the ledger has no answer "

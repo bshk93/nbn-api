@@ -78,11 +78,13 @@ def main():
     check("...and an over-long deal with no history isn't also called consecutive",
           "two_way_consecutive" not in f)
 
-    print("\nexperience — reported, never blocking")
-    out = terms(contract(CLEAN, CLEAN_HOLDS), {"draft_year": 2018, "name": "REATH, DUOP"})
-    exp = [r for r in out if r.check == "two_way_experience"][0]
-    check("over 3 years of service is flagged for a human", "Confirm by hand" in exp.message and "8 years" in exp.message)
-    check("...without blocking the signing", exp.passed and not failed(out))
+    print("\nexperience")
+    f = failed(terms(contract(CLEAN, CLEAN_HOLDS, years_experience=4), {"name": "MCGOWENS, BRYCE"}))
+    check("4 years declared is refused (McGowens, 2026-12-05)", "two_way_experience" in f)
+    check("...as a blocking error naming the count", "two_way_experience" in f
+          and f["two_way_experience"].level == "error" and "4 years" in f["two_way_experience"].message)
+    check("3 years declared is fine",
+          not failed(terms(contract(CLEAN, CLEAN_HOLDS, years_experience=3))))
     exp = [r for r in terms(contract(CLEAN, CLEAN_HOLDS), {"draft_year": None})
            if r.check == "two_way_experience"][0]
     check("no draft year asks for a manual check", exp.passed and "isn't on file" in exp.message)
