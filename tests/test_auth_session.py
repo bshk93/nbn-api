@@ -7,7 +7,9 @@ That convenience is only safe because of a handful of properties, and those are
 what this suite pins rather than the plumbing around them:
 
   * **The allowlist is narrow.** Cookie auth is what makes CSRF possible at all,
-    so the cookie authenticates `/api/auth/me` and `/api/fa/*` and nothing else.
+    so the cookie authenticates `/api/auth/me` and `/api/fa/*` and nothing else,
+    and a cookie *write* must carry an nbn.today `Origin` (every subdomain is
+    the same site, so SameSite=Lax alone doesn't stop one we don't run).
     Every real roster/transaction write path still demands the header, so their
     blast radius is zero. A test asserts a non-allowlisted path refuses it.
   * **A session cannot mint its successor.** `POST /api/auth/session` is off the
@@ -76,6 +78,11 @@ app.include_router(auth.router)
 
 @app.get("/api/fa/_probe")
 def _fa_probe(info: dict = Depends(auth.require_role("fac"))):
+    return {"name": info["name"]}
+
+
+@app.post("/api/fa/_probe")
+def _fa_write_probe(info: dict = Depends(auth.require_role("fac"))):
     return {"name": info["name"]}
 
 
@@ -169,6 +176,38 @@ check("a bad Authorization header is not rescued by the cookie → 401",
       r.status_code == 401)
 
 check("minting did not create a second row for the same request", len(sessions_file()) == 1)
+
+
+# ── cookie writes only from our own hosts ─────────────────────────────────────
+
+print("\n-- a cookie write must come from an nbn.today origin --")
+
+# Every *.nbn.today host is the same site as nbn.today, so SameSite=Lax lets a
+# subdomain's page send the cookie on a write. The origin check is what stops a
+# page on a subdomain we don't run (the sister league's) from writing as you.
+r = c.post("/api/fa/_probe", headers={"Origin": "https://nbn.today"})
+check("cookie write from nbn.today → 200", r.status_code == 200)
+r = c.post("/api/fa/_probe", headers={"Origin": "https://pdc.nbn.today"})
+check("cookie write from pdc.nbn.today → 200", r.status_code == 200)
+r = c.post("/api/fa/_probe", headers={"Origin": "https://dev.nbn.today"})
+check("cookie write from dev.nbn.today → 200", r.status_code == 200)
+r = c.post("/api/fa/_probe", headers={"Origin": "https://nfl.nbn.today"})
+check("cookie write from another nbn.today subdomain → 401", r.status_code == 401)
+r = c.post("/api/fa/_probe", headers={"Origin": "https://evil.example"})
+check("cookie write from another site → 401", r.status_code == 401)
+r = c.post("/api/fa/_probe", headers={"Origin": "https://nbn.today.evil.example"})
+check("an origin that merely starts with nbn.today → 401", r.status_code == 401)
+r = c.post("/api/fa/_probe")
+check("cookie write with no Origin or Referer → 401", r.status_code == 401)
+r = c.post("/api/fa/_probe", headers={"Referer": "https://pdc.nbn.today/committees/pdc/"})
+check("no Origin, but a Referer from our host → 200", r.status_code == 200)
+r = c.post("/api/fa/_probe", headers={"Origin": "null",
+                                       "Referer": "https://nfl.nbn.today/"})
+check("Origin null with a foreign Referer → 401", r.status_code == 401)
+r = c.get("/api/fa/_probe", headers={"Origin": "https://nfl.nbn.today"})
+check("cookie reads are not origin-checked", r.status_code == 200)
+r = c.post("/api/fa/_probe", headers={**bearer(FAC_TOKEN), "Origin": "https://nfl.nbn.today"})
+check("a header-authenticated write ignores Origin", r.status_code == 200)
 
 
 # ── roles are live ────────────────────────────────────────────────────────────
