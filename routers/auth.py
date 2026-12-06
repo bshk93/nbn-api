@@ -124,6 +124,36 @@ def _cookie_accepted(path: str) -> bool:
     return path == "/api/auth/me" or path.startswith("/api/fa/") or path.startswith("/api/inbox")
 
 
+# The hosts whose pages may write with the cookie. `SameSite=Lax` stops other
+# sites, but every `*.nbn.today` host is the *same site* as nbn.today, so it
+# does nothing against a subdomain. That was fine while we wrote every page on
+# every subdomain; it stops being fine the day a subdomain serves code we don't
+# (the sister league's site). So a cookie-authenticated write must also come
+# from one of these origins. Reads are left alone: a cross-origin page can't
+# read the response without CORS, which the API doesn't grant.
+COOKIE_WRITE_ORIGINS = frozenset({
+    "https://nbn.today",
+    "https://www.nbn.today",
+    "https://pdc.nbn.today",
+    "https://dev.nbn.today",
+})
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def _cookie_origin_ok(request: Request) -> bool:
+    """Browsers send `Origin` on every non-GET fetch and form post, same-origin
+    included. `Referer` is the fallback for the rare one that strips it; a write
+    carrying neither is refused, since only a non-browser client sends that and a
+    non-browser client has a token to put in the header."""
+    if request.method in _SAFE_METHODS:
+        return True
+    origin = request.headers.get("origin")
+    if not origin or origin == "null":
+        m = re.match(r"^(https://[^/]+)", request.headers.get("referer") or "")
+        origin = m.group(1) if m else ""
+    return origin in COOKIE_WRITE_ORIGINS
+
+
 def _load_sessions() -> dict:
     return _load_json(SESSIONS_FILE, {})
 
@@ -197,7 +227,7 @@ def get_token_info(request: Request,
     if not authorization or not authorization.startswith("Bearer "):
         # Only reachable where the header path would have 401'd anyway, and only
         # on the `_cookie_accepted` allowlist.
-        if _cookie_accepted(request.url.path):
+        if _cookie_accepted(request.url.path) and _cookie_origin_ok(request):
             info = _resolve_session(nbn_session)
             if info is not None:
                 audit.set_actor(info.get("name", ""))
