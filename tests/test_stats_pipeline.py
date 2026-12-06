@@ -103,6 +103,13 @@ check("Python's own round disagrees on 0.05 — that is the whole point",
 check("mean makes R's second compensating pass",
       r_mean([1.0, 2.0, 3.0]) == 2.0 and repr(r_mean([10.19, 10.18] * 3)) != "")
 
+print("\na season's Game Score total")
+from stats_build.csvio import format_double
+check("games that cancel out total 0, not -5.55e-17 (stopped every build, 2026-12-05)",
+      format_double(pipeline._gmsc_total([0.1, 0.2, -0.3])) == "0")
+check("any other total keeps fsum's exact value",
+      pipeline._gmsc_total([0.1, 0.2]) == 0.30000000000000004)
+
 print("\nper-team career lines")
 games = [
     {"TEAM": "ATL", "PLAYER": "B", "SEASON": "24-25", "P": "10", "R": "5", "A": "1", "S": "1",
