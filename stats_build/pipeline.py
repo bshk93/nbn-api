@@ -352,6 +352,18 @@ def game_score(row: dict) -> float | None:
     )
 
 
+def _gmsc_total(gmsc: list[float]) -> float:
+    """A season's summed Game Score, with a cancelled-out total written as 0.
+
+    Each game is rounded to 2 places, but 0.3 and -0.3 are not exact in
+    binary, so a season whose games cancel sums to about -5.55e-17. The CSV
+    writer refuses exponent form, and that one cell stopped every build on
+    2026-12-05. Anything else keeps fsum's exact value, byte for byte.
+    """
+    total = math.fsum(gmsc)
+    return 0.0 if abs(total) < 1e-9 else total
+
+
 def _mean(values: list[float], digits: int) -> float | None:
     """R's `round(mean(x, na.rm = TRUE), digits)`: blanks leave the denominator.
 
@@ -550,7 +562,7 @@ def player_seasons(rows: list[dict], data_dir: Path, playoff_rows: list[dict] | 
                + [high(src) for _c, src in SEASON_HIGHS]
                + [max(gmsc) if gmsc else None]
                + [total(src) for _c, src in SEASON_TAIL_SUMS]
-               + [math.fsum(gmsc), max(g["DATE"] for g in games)]
+               + [_gmsc_total(gmsc), max(g["DATE"] for g in games)]
                + [bio.get(c) for c in BIO_COLS])
         out.append(row + ([rings.get(player, 0), None] if regular else [None]))
 
