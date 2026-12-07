@@ -22,10 +22,13 @@ Everything is derived and deterministic. Randomness is seeded on the game, so a
 rebuild never changes history. A formula change does rewrite history, which is
 fine for flavor; `MODEL` says which formula a file came from.
 
-Valuation only reads inputs that exist for every season (games, playoff
-results, awards). Payroll only exists from 2026-08-25 (`cap-history.jsonl`)
-and the stream flag only from 26-27, so both feed profit and never valuation.
-That is what keeps the valuation series free of a step where a source begins.
+Valuation is the sale price fair value uses (`sale_price`): mostly a multiple
+of trailing revenue, partly a multiple of trailing profit. Payroll only exists
+from 2026-08-25 (`cap-history.jsonl`), so a season before 26-27 has no profit
+and is valued on revenue alone, which prices it as an average earner. That
+leaves a step at 26-27 for a team far from the league's margin, and it is
+wanted (model v6, 2026-12-07): before it the books valued a team deep in the
+tax as one of the league's richest while the market priced it near the bottom.
 """
 
 from __future__ import annotations
@@ -40,7 +43,7 @@ from pathlib import Path
 from stats_build import csvio, pipeline
 from stats_build.buildargs import DATA_DIR, OUT_DIR, BuildArgs
 
-MODEL = "v5"
+MODEL = "v6"
 
 # ── The model's constants. Every figure is NB¥. ──────────────────────────────
 
@@ -135,6 +138,31 @@ TAX_STEP = 0.5
 
 START_VALUE = 3_000_000_000    # every franchise, opening night 20-21
 VALUE_GROWTH = 0.06            # the league-wide multiple, per season, up to PRICE_BASE
+
+# The sale price, shared by the ledger's valuation and fair value's sale. A
+# buyer pays for revenue (a league multiple of it) and for what the team keeps
+# of it: this share of the price is a multiple of profit instead, scaled so
+# the league's average team sells for the same either way. Without it a team
+# deep in the tax sold like one under the cap.
+# 0.25 in fv5; raised to 0.35 in fv6 to widen the spread (the user asked);
+# 0.2 in fv8, when team operating costs (TEAM_OPS) cut the league's profit
+# to a third and made it swing far harder: 0.2 keeps the spread about where
+# fv7 had it (2026-11-28: 4.3x against 3.8x; 0.35 would have been 8.1x).
+SALE_PROFIT_WEIGHT = 0.2
+# The profit share's multiple, as a multiple of revenue's: the league's mean
+# revenue over its mean profit, measured 2026-11-28 (fv8, with team operating
+# costs; 2.55 in fv7, 3.04 in fv6). Fixed, not measured each run: as the
+# league's profit thins, a measured ratio blows up and prices the teams that
+# still earn at many times the rest.
+SALE_PROFIT_MULTIPLE = 6.37
+# A team losing money sells for less, not just for nothing extra (until fv7 a
+# loss counted as zero profit). The profit part can take the sale down to this
+# share of what the revenue part alone would fetch: a buyer still gets the
+# crowds, and can cut the payroll. 0.5 until fv9 (2026-11-28): CLE, deep in
+# the tax, sat just above it, so a ¥3M rise in projected payroll became ¥21M
+# of tax, ¥38M a season of loss and a 27% fall in a day (2026-11-06). At 0.75
+# only CLE is at the floor and the spread is unchanged.
+SALE_LOSS_FLOOR = 0.75
 
 # Prices grow with the cap after PRICE_BASE. Every NB¥ figure above is in
 # PRICE_BASE money; a later season's revenue and arena costs are scaled by its
@@ -563,6 +591,18 @@ def value_multiple(season: str, league0: float) -> float:
     return START_VALUE / league0 * (1 + VALUE_GROWTH) ** (min(season_index(season), season_index(PRICE_BASE)) + 1)
 
 
+def sale_price(multiple: float, brand: float, revenue: float, profit: float | None) -> float:
+    """What a buyer pays: `multiple` × `brand` on revenue, SALE_PROFIT_WEIGHT
+    of it priced on profit instead, a loss floored at SALE_LOSS_FLOOR of the
+    revenue part. No profit (a season before payroll is known) prices revenue
+    alone, which is what an average earner sells for."""
+    if profit is None:
+        return multiple * brand * revenue
+    rev_part = (1 - SALE_PROFIT_WEIGHT) * revenue
+    earns = max((SALE_LOSS_FLOOR - 1) * rev_part, SALE_PROFIT_WEIGHT * profit * SALE_PROFIT_MULTIPLE)
+    return multiple * brand * (rev_part + earns)
+
+
 def luxury_tax(payroll: float, apron1: float | None, cap: float | None) -> float:
     """The bill on payroll over the first apron, bracket by bracket."""
     if not apron1 or not cap:
@@ -748,20 +788,6 @@ def ledger(data_dir: Path, season: str):
             for t in teams:
                 revenue_ex_tv[(s, t)] += postseason * p / level[done]
 
-    # Valuation: a league-wide multiple on trailing revenue, times a brand
-    # premium for recent titles. Seeded so 20-21 opens level at START_VALUE.
-    league0 = sum(revenue_ex_tv[(seasons[0], t)] for t in teams) / len(teams)
-    values: dict[tuple[str, str], float] = {}
-    for i, s in enumerate(seasons):
-        multiple = value_multiple(s, league0)
-        for t in teams:
-            window = [revenue_ex_tv[(seasons[j], t)] if j >= 0 else league0
-                      for j in range(i - TRAILING + 1, i + 1)]
-            titles = sum(lines[(seasons[j], t)]["champ"]
-                         for j in range(max(0, i - BRAND_WINDOW + 1), i + 1))
-            values[(s, t)] = multiple * (sum(window) / len(window)) * (1 + BRAND_PER_TITLE * titles)
-            lines[(s, t)]["titles"] = titles
-
     # The tax is paid out in equal shares to every team that didn't pay any,
     # as the NBA does. Only for a season every team has books for, so the
     # pool is never split on a partial count.
@@ -776,6 +802,42 @@ def ledger(data_dir: Path, season: str):
             for t in teams:
                 tax_share[(s, t)] = pool / len(clean) if clean and t in clean else 0.0
 
+    # Each season's costs, and the profit the valuation sees: the P&L's,
+    # except that a season in progress counts the postseason credit its
+    # valuation revenue carries. NBNTV is out, as from valuation revenue;
+    # the tax share is in.
+    costs: dict[tuple[str, str], tuple] = {}
+    value_profit: dict[tuple[str, str], float] = {}
+    for s in seasons:
+        for t in teams:
+            if (s, t) not in taxes:
+                continue
+            book, tt = books[(s, t)], tally[(s, t)]
+            tax = taxes[(s, t)]
+            ops = level[s] * ARENA_OPS_PER_GAME * (REG_HOME_GAMES if lines[(s, t)]["in_progress"] else tt["home_games"])
+            team_ops = level[s] * TEAM_OPS
+            expenses = book["payroll"] + tax + ops + team_ops
+            costs[(s, t)] = (book["payroll"], book["dead"], tax, ops, team_ops, expenses)
+            value_profit[(s, t)] = revenue_ex_tv[(s, t)] + (tax_share.get((s, t)) or 0) - expenses
+
+    # Valuation: the sale price (`sale_price`) on the trailing seasons' mean
+    # revenue and mean profit, times a brand premium for recent titles. Profit
+    # averages only the window's seasons that have it. Seeded so 20-21 opens
+    # level at START_VALUE.
+    league0 = sum(revenue_ex_tv[(seasons[0], t)] for t in teams) / len(teams)
+    values: dict[tuple[str, str], float] = {}
+    for i, s in enumerate(seasons):
+        multiple = value_multiple(s, league0)
+        for t in teams:
+            span = range(i - TRAILING + 1, i + 1)
+            window = [revenue_ex_tv[(seasons[j], t)] if j >= 0 else league0 for j in span]
+            earned = [value_profit[(seasons[j], t)] for j in span if j >= 0 and (seasons[j], t) in value_profit]
+            titles = sum(lines[(seasons[j], t)]["champ"]
+                         for j in range(max(0, i - BRAND_WINDOW + 1), i + 1))
+            values[(s, t)] = sale_price(multiple, 1 + BRAND_PER_TITLE * titles, sum(window) / len(window),
+                                        sum(earned) / len(earned) if earned else None)
+            lines[(s, t)]["titles"] = titles
+
     patches = jersey_patches(teams, seasons)
     fin_rows = []
     for i, s in enumerate(seasons):
@@ -785,13 +847,8 @@ def ledger(data_dir: Path, season: str):
             payroll = dead = tax = ops = team_ops = expenses = profit = None
             share = tax_share.get((s, t))
             revenue = ln["revenue"] + (share or 0)
-            if (s, t) in taxes:
-                payroll = book["payroll"]
-                dead = book["dead"]
-                tax = taxes[(s, t)]
-                ops = level[s] * ARENA_OPS_PER_GAME * (REG_HOME_GAMES if ln["in_progress"] else tt["home_games"])
-                team_ops = level[s] * TEAM_OPS
-                expenses = payroll + tax + ops + team_ops
+            if (s, t) in costs:
+                payroll, dead, tax, ops, team_ops, expenses = costs[(s, t)]
                 profit = revenue - expenses
             prev = values[(seasons[i - 1], t)] if i else START_VALUE
             fin_rows.append([
