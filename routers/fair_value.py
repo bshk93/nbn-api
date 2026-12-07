@@ -87,11 +87,11 @@ The model, in full:
     seasons and the outlook: league multiple for that season × their mean
     revenue × brand (titles in the last six seasons, expected ones counted by
     probability). The multiple stops growing at 26-27; from there revenue
-    carries the growth. `SALE_PROFIT_WEIGHT` of it is priced on the three
-    seasons' mean profit instead, at `SALE_PROFIT_MULTIPLE` times the revenue
+    carries the growth. `fin.SALE_PROFIT_WEIGHT` of it is priced on the three
+    seasons' mean profit instead, at `fin.SALE_PROFIT_MULTIPLE` times the revenue
     multiple (set so the average team sells for about the same), so payroll
     reaches the sale and not only the three seasons' profit. A loss takes
-    the sale down, to at most `SALE_LOSS_FLOOR` of the revenue part.
+    the sale down, to at most `fin.SALE_LOSS_FLOOR` of the revenue part.
   * **Discounting** at `DISCOUNT_RATE` per season, mid-season convention, to
     opening night: this season counts whole (what is played at what the
     ledger booked, the rest projected), and the sale is three seasons out.
@@ -181,30 +181,8 @@ ROOKIE_AGE = {1: 20.2, 2: 22.4}
 
 DRAFT_SAMPLES = 400             # simulated draft orders each contingent pick is resolved on
 
-# The sale price. A buyer pays for revenue (the ledger's valuation, a league
-# multiple of it) and for what the team keeps of it: this share of the price
-# is a multiple of the projected profit instead, scaled so the league's average
-# team sells for the same either way. Without it the sale, ~94% of the value,
-# never saw payroll: a team deep in the tax sold like one under the cap.
-# 0.25 in fv5; raised to 0.35 in fv6 to widen the spread (the user asked);
-# 0.2 in fv8, when team operating costs (fin.TEAM_OPS) cut the league's profit
-# to a third and made it swing far harder: 0.2 keeps the spread about where
-# fv7 had it (2026-11-28: 4.3x against 3.8x; 0.35 would have been 8.1x).
-SALE_PROFIT_WEIGHT = 0.2
-# The profit share's multiple, as a multiple of revenue's: the league's mean
-# revenue over its mean profit, measured 2026-11-28 (fv8, with team operating
-# costs; 2.55 in fv7, 3.04 in fv6). Fixed, not measured each run: as the
-# league's profit thins, a measured ratio blows up and prices the teams that
-# still earn at many times the rest.
-SALE_PROFIT_MULTIPLE = 6.37
-# A team losing money sells for less, not just for nothing extra (until fv7 a
-# loss counted as zero profit). The profit part can take the sale down to this
-# share of what the revenue part alone would fetch: a buyer still gets the
-# crowds, and can cut the payroll. 0.5 until fv9 (2026-11-28): CLE, deep in
-# the tax, sat just above it, so a ¥3M rise in projected payroll became ¥21M
-# of tax, ¥38M a season of loss and a 27% fall in a day (2026-11-06). At 0.75
-# only CLE is at the floor and the spread is unchanged.
-SALE_LOSS_FLOOR = 0.75
+# The sale price: `fin.sale_price`, the ledger's valuation, so the books and
+# the market price a sale the same way. Its constants live there.
 
 PRIOR_FLOOR = 0.5               # the roster's least weight in this season's rating
 REVERT = 0.75                   # a later season keeps this much of its rating, per season out
@@ -1636,16 +1614,13 @@ def compute(season: str, today: str, inputs: Optional[dict] = None) -> dict:
                         "proj_w": ro["proj_w"], "revenue": round(rev_out)},
         })
 
-    # The sale (SALE_PROFIT_WEIGHT): part revenue multiple, part profit
-    # multiple (SALE_PROFIT_MULTIPLE times revenue's). A loss sells for less,
-    # down to SALE_LOSS_FLOOR of what the revenue part alone would fetch.
+    # The sale (`fin.sale_price`): part revenue multiple, part profit
+    # multiple. A loss sells for less, down to a floor.
     lg_rev = sum(x["trailing_revenue"] for x in out_teams) / len(out_teams)
     lg_profit = sum(x["trailing_profit"] for x in out_teams) / len(out_teams)
-    w = SALE_PROFIT_WEIGHT
+    w = fin.SALE_PROFIT_WEIGHT
     for x in out_teams:
-        rev_part = (1 - w) * x["trailing_revenue"]
-        earns = max((SALE_LOSS_FLOOR - 1) * rev_part, w * x["trailing_profit"] * SALE_PROFIT_MULTIPLE)
-        sale = x.pop("_multiple") * x.pop("_brand") * (rev_part + earns)
+        sale = fin.sale_price(x.pop("_multiple"), x.pop("_brand"), x["trailing_revenue"], x["trailing_profit"])
         pv_sale = sale * discount(HORIZON)
         value = x["pv_in"] - x["pv_out"] + pv_sale
         x.update({"price": round(value / SHARES, 4), "value": round(value),
@@ -1658,7 +1633,7 @@ def compute(season: str, today: str, inputs: Optional[dict] = None) -> dict:
         "computed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "league": {"mean_price": round(mean_price, 4), "replacement_ovr": round(rep_ovr, 1),
                    "replacement_salary": rep_pay, "discount_rate": DISCOUNT_RATE, "shares": SHARES,
-                   "sale_profit_weight": w, "sale_profit_multiple": SALE_PROFIT_MULTIPLE,
+                   "sale_profit_weight": w, "sale_profit_multiple": fin.SALE_PROFIT_MULTIPLE,
                    "trailing_revenue": round(lg_rev), "trailing_profit": round(lg_profit)},
         "teams": out_teams,
     }
