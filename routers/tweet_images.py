@@ -11,6 +11,9 @@ file of the tweet's own under TWEET_IMAGES_DIR, named by a random key:
                    `days` priced days, today's move marked (`@NBNTicker`).
       - `statline` {slug}: the player's line in the tweet's game, on his
                    team's colours, with the final score.
+      - `chart`    {series, shape, ...}: any named series drawn in a generic
+                   shape (line, columns, hbar, donut, compare); the series
+                   and their arguments are in tweet_charts.py.
   * **A real picture we already have** (`media`): the tweet's game's box score
     screenshot for one team (`boxscore` {team}), or a player's headshot
     (`headshot` {slug}). Copied, because box score screenshots are deleted 14
@@ -311,6 +314,23 @@ def statline_card(slug: str, date: str, teams: list[str], games: Optional[list] 
 
 # ── One tweet's picture ──────────────────────────────────────────────────────
 
+def chart_data(tweet, date: str, cache: dict) -> dict:
+    """A `chart` card's resolved series (tweet_charts.py). A player series
+    falls back to the tweet's own `slug`, a team series to its `team`; a
+    ranked chart highlights the tweet's `slug` and the card's `slug`/`slugs`."""
+    from . import tweet_charts
+    card = tweet.card
+    if not card.slug and card.series in ("player.games", "player.seasons", "player.scoring"):
+        card.slug = getattr(tweet, "slug", None)
+    if not card.team and card.series in ("team.games", "team.price", "team.scoring"):
+        card.team = getattr(tweet, "team", None)
+    about = [s for s in [getattr(tweet, "slug", None), card.slug, *card.slugs] if s]
+    try:
+        return tweet_charts.resolve(card, tweet_charts.make_ctx(date, tweet.teams, about, cache))
+    except tweet_charts.ChartError as exc:
+        raise ImageError(str(exc))
+
+
 def for_tweet(tweet, date: str, cache: dict) -> Optional[str]:
     """Make the picture a box-score-run tweet asked for (`card` or `media`) and
     return its stored name, or None if it asked for none. `cache` holds data
@@ -332,6 +352,9 @@ def for_tweet(tweet, date: str, cache: dict) -> Optional[str]:
                 from .boxscores import get_boxscores
                 cache["games"] = get_boxscores(date=date, season=None)
             return _save(statline_card(slug, date, teams, cache["games"]), "png")
+        if card.kind == "chart":
+            from . import tweet_charts
+            return _save(tweet_charts.draw(chart_data(tweet, date, cache)), "png")
     if media is not None:
         if media.kind == "boxscore":
             return boxscore_photo(date, teams, media.team or "")

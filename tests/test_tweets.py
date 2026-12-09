@@ -23,6 +23,9 @@ What's worth pinning:
     A card that can't be drawn refuses the batch and leaves no file behind.
     Only the uploader can put a photo on a tweet, and the file goes with the
     tweet. The Discord post shows it.
+  * **A chart is a shape and a named series**, every number read from the
+    API's data (tweet_charts.py). A series refuses a shape its data can't
+    take, and `POST /api/tweets/charts/check` says so before posting.
 
 The store is patched into memory, and endpoints are called directly, so
 nothing touches tweets.json in NBS_DATA_DIR.
@@ -319,6 +322,69 @@ import routers.fair_value as fv  # noqa: E402
 fv.read_history = lambda season=None: HIST
 import routers.boxscores as bx  # noqa: E402
 bx.get_boxscores = lambda date, season=None: GAMES
+
+print("charts")
+import routers.tweet_charts as tc  # noqa: E402
+SGA = {"player": "GILGEOUS-ALEXANDER, SHAI", "slug": "sga", "pts": 32, "reb": 5, "ast": 5,
+       "stl": 2, "blk": 1, "tpm": 1, "fgm": 12, "fga": 22, "ftm": 7, "tov": 3, "min": 36}
+LINE.update({"ftm": 10, "tov": 2})
+GAMES[0]["home_players"] = [SGA]
+CHART_HIST = history("TOR", [101.0, 103.5, 102.2, 99.4, 97.63])
+
+
+def chart(card, teams=("BOS", "WAS"), slug=None):
+    t = tw.TweetIn(handle="a", name="A", text="t", teams=list(teams), slug=slug, card={"kind": "chart", **card})
+    return ti.chart_data(t, "2026-12-05", {"games": GAMES, "history": CHART_HIST})
+
+
+def chart_refused(name, card, **kw):
+    try:
+        chart(card, **kw)
+        check(name, False)
+    except ti.ImageError:
+        check(name, True)
+
+
+d = chart({"series": "player.scoring", "shape": "donut", "slug": "banchero-paolo"})
+check("a scoring donut splits his points into 2s, 3s and free throws",
+      [p["value"] for p in d["points"]] == [24, 9, 10] and d["center"] == "43")
+check("and is drawn", tc.draw(d).size == (tc.CARD_W, tc.CARD_H))
+d = chart({"series": "player.scoring", "shape": "donut"}, slug="banchero-paolo")
+check("a player series falls back to the tweet's own slug", d["slug"] == "banchero-paolo")
+d = chart({"series": "game.teams", "shape": "compare"})
+check("a game's team totals put away on the left", [s["team"] for s in d["sides"]] == ["BOS", "WAS"]
+      and d["sides"][0]["vals"][0] == 120)
+check("and are drawn", tc.draw(d).size == (tc.CARD_W, tc.CARD_H))
+d = chart({"series": "players.compare", "shape": "compare", "slugs": ["banchero-paolo", "sga"]})
+check("two players' lines in the game, side by side", [s["vals"][0] for s in d["sides"]] == [43, 32])
+check("and are drawn", tc.draw(d).size == (tc.CARD_W, tc.CARD_H))
+d = chart({"series": "team.price", "shape": "columns", "team": "TOR", "last": 10})
+check("a price series is the team's fair value, today marked",
+      [p["value"] for p in d["points"]] == [101.0, 103.5, 102.2, 99.4, 97.63] and d["points"][-1]["hi"])
+check("and is drawn as columns", tc.draw(d).size == (tc.CARD_W, tc.CARD_H))
+d = chart({"series": "team.scoring", "shape": "donut", "team": "WAS"})
+check("a team's scoring split names who scored", [p["label"] for p in d["points"]] == ["Gilgeous-Alexander"])
+chart_refused("a series refuses a shape its data can't take",
+              {"series": "game.teams", "shape": "line"})
+chart_refused("an unknown series is refused", {"series": "player.vibes", "shape": "line"})
+chart_refused("a game series needs the tweet's game", {"series": "game.teams", "shape": "compare"}, teams=())
+chart_refused("a player not in the game gets no scoring donut",
+              {"series": "player.scoring", "shape": "donut", "slug": "nobody"})
+chart_refused("a team not in the game gets no scoring split",
+              {"series": "team.scoring", "shape": "donut", "team": "TOR"})
+chart_refused("compare needs two different players",
+              {"series": "players.compare", "shape": "compare", "slugs": ["sga", "sga"]})
+chart_refused("no price that day, no price chart", {"series": "team.price", "shape": "line", "team": "BOS"})
+invalid("a chart without a series", card={"kind": "chart", "shape": "line"})
+invalid("an unknown chart shape", card={"kind": "chart", "series": "leaders", "shape": "pie"})
+res = tw.check_charts(tw.ChartCheckBody(date="2026-12-05", tweets=[
+    {"handle": "a", "name": "A", "text": "t", "teams": ["BOS", "WAS"],
+     "card": {"kind": "chart", "series": "game.teams", "shape": "compare"}},
+    {"handle": "b", "name": "B", "text": "no picture"},
+    {"handle": "c", "name": "C", "text": "t", "card": {"kind": "chart", "series": "game.teams", "shape": "compare"}}]))
+check("the chart check reports each chart by tweet number, without drawing",
+      [(c["tweet"], c["ok"]) for c in res["charts"]] == [(1, True), (3, False)] and "teams" in res["charts"][1]["error"])
+check("and lists every series", set(res["series"]) == set(tc.SERIES))
 n_sent = len(SENT)
 posted = tw.post_tweets(batch("2026-12-05",
                               {"handle": "NBNTicker", "name": "NBN Ticker", "text": "TOR ▼1.8%",

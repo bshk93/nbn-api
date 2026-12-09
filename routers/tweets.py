@@ -122,11 +122,27 @@ def _upper_team(v):
 
 class CardSpec(BaseModel):
     """A card drawn from the API's data (tweet_images.py): `ticker` charts a
-    team's price, `statline` shows a player's line in the tweet's game."""
-    kind: str = Field(..., pattern="^(ticker|statline)$")
+    team's price, `statline` shows a player's line in the tweet's game, and
+    `chart` draws a named series in a shape (tweet_charts.py: `series`,
+    `shape`, and the series' own arguments)."""
+    kind: str = Field(..., pattern="^(ticker|statline|chart)$")
     team: Optional[str] = None
     slug: Optional[str] = Field(None, max_length=80)
     days: int = Field(14, ge=5, le=60)
+    series: Optional[str] = Field(None, max_length=40)
+    shape: Optional[str] = Field(None, pattern="^(line|columns|hbar|donut|compare)$")
+    stat: Optional[str] = Field(None, max_length=12)
+    last: int = Field(10, ge=3, le=60)
+    n: int = Field(5, ge=3, le=10)
+    award: Optional[str] = Field(None, max_length=8)
+    slugs: list[str] = Field(default_factory=list, max_length=2)
+    scope: Optional[str] = Field(None, pattern="^(game|season)$")
+
+    @model_validator(mode="after")
+    def _chart_named(self):
+        if self.kind == "chart" and not (self.series and self.shape):
+            raise ValueError("a chart needs `series` and `shape`")
+        return self
 
     _team = field_validator("team")(_upper_team)
 
@@ -329,6 +345,31 @@ def list_tweets(limit: int = Query(20, ge=1, le=MAX_LIMIT),
         me = (_resolve_token(authorization) or {}).get("name")
     avatars = _avatars()
     return [_public(t, me, avatars) for t in items[:limit]]
+
+
+class ChartCheckBody(BaseModel):
+    date: str
+    tweets: list[TweetIn] = Field(..., min_length=1, max_length=MAX_BATCH)
+
+
+@router.post("/api/tweets/charts/check")
+def check_charts(body: ChartCheckBody):
+    """Resolve every `chart` card in a batch without drawing or storing it:
+    what the POST would refuse the batch over, for build/check_tweets.py.
+    Public, like the /api/validate endpoints: it reads, never writes."""
+    from . import tweet_charts
+    if not DATE_RE.match(body.date):
+        raise HTTPException(status_code=422, detail="date is YYYY-MM-DD")
+    cache, out = {}, []
+    for i, t in enumerate(body.tweets, 1):
+        if not (t.card and t.card.kind == "chart"):
+            continue
+        try:
+            data = tweet_images.chart_data(t, body.date, cache)
+            out.append({"tweet": i, "ok": True, "title": data["title"], "subtitle": data["subtitle"]})
+        except tweet_images.ImageError as exc:
+            out.append({"tweet": i, "ok": False, "error": str(exc)})
+    return {"charts": out, "series": {k: v[1] for k, v in tweet_charts.SERIES.items()}}
 
 
 @router.post("/api/tweets")

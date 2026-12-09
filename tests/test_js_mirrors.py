@@ -9,6 +9,7 @@ teams/lineup.js ranks total OVR, then position fit.
   names.js            nbnPlayerName        <->  routers/names.py player_name
   teams/lineup.js     computeStartingFive  <->  discord._compute_starting_five
   award-race.js       6MOY filter          <->  game_starters.sixth_man_row
+  award-race.js       ladder (all five)    <->  award_race.ladder (tweet charts)
   frivolities/        QUAD_VARS keys       <->  quadrants.STAT_KEYS
 
 Needs node and the nbn-today checkout beside this one (as
@@ -153,6 +154,54 @@ def test_sixth_man():
 
 
 # ── quadrant stat keys ───────────────────────────────────────────────────────
+def _random_seasons(rng: random.Random) -> tuple[list, dict, dict]:
+    teams = ["ATL", "BOS", "CHI", "DAL", "MIA", "OKC"]
+    rows, pct = [], {}
+    for season in ("24-25", "25-26", "26-27"):
+        for t in teams:
+            pct[f"{season}|{t}"] = round(rng.random(), 3)
+    for i in range(60):
+        first = rng.choice(["24-25", "25-26", "26-27"])
+        for season in ("24-25", "25-26", "26-27"):
+            if season < first:
+                continue
+            for t in rng.sample(teams, rng.choice([1, 1, 1, 2])):
+                g = rng.randint(1, 40)
+                m = g * rng.randint(8, 38)
+                rows.append({"SLUG": f"p{i}", "PLAYER": f"P{i}", "SEASON": season, "TEAM": t,
+                             "G": str(g), "MIN": str(m), "PTS": str(rng.randint(0, 30) * g),
+                             "REB": str(rng.randint(0, 12) * g), "AST": str(rng.randint(0, 9) * g),
+                             "STL": str(rng.randint(0, 3) * g), "BLK": str(rng.randint(0, 3) * g),
+                             "GMSC": str(round(rng.uniform(-2, 25) * g, 2)),
+                             "LAST_DATE": f"2026-{rng.randint(10, 12)}-{rng.randint(10, 28)}",
+                             "NBN_DFT_YR": rng.choice(["2024", "2025", "2026", ""])})
+    starts = {"players": {f"p{i}": {"gs": rng.randint(0, 30)} for i in range(60)},
+              "team_games_known": {t: rng.randint(0, 40) for t in teams}}
+    return rows, pct, starts
+
+
+def test_award_race():
+    from routers import award_race
+    print("\naward-race.js ladder <-> award_race.ladder")
+    rng = random.Random(20261209)
+    bad = 0
+    for trial in range(20):
+        rows, pct, starts = _random_seasons(rng)
+        js = node([SITE / "award-race.js"],
+                  "return AwardRace.AWARDS.map(a => AwardRace.ladder(a.key, input.rows, input.season, input.pct,"
+                  " {starts: input.starts}).map(p => [p.slug, p.score]))",
+                  {"rows": rows, "pct": pct, "starts": starts, "season": "26-27"})
+        for key, j in zip(award_race.AWARDS, js):
+            py = [[p["slug"], p["score"]] for p in award_race.ladder(key, rows, "26-27", pct, starts)]
+            same = [a for a, _ in py] == [a for a, _ in j] and all(
+                abs(a - b) < 1e-9 for (_, a), (_, b) in zip(py, j))
+            if not same:
+                bad += 1
+                if bad <= 3:
+                    print(f"    trial {trial} {key}: js {j[:4]} py {py[:4]}")
+    check("same five ladders on 20 random leagues", bad == 0, f"{bad} differ")
+
+
 def test_quadrants():
     from routers.quadrants import STAT_KEYS
     print("\nfrivolities AXIS_VARS + ovr <-> quadrants.STAT_KEYS")
@@ -176,6 +225,7 @@ def main():
     test_names()
     test_lineup()
     test_sixth_man()
+    test_award_race()
     test_quadrants()
     print()
     if FAILS:
