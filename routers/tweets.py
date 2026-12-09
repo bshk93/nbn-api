@@ -31,6 +31,14 @@ again later:
     DELETE /api/tweets/profiles/{n}/avatar   the member who saved it, or admin
     GET    /api/tweets/avatars/{key}.jpg     public — a saved profile's picture
     GET    /api/tweets/{n}/poster      admin — who really posted a member tweet
+    POST   /api/tweets/images          member — upload a photo for a tweet (multipart `file`)
+    GET    /api/tweets/images/{name}   public — a tweet's picture
+
+A tweet can carry one picture (`image`, served as `image_url`): a card drawn
+from the API's data or a box score screenshot for the box score run's tweets
+(`card` / `media` on the batch), or a member's uploaded photo. How each is
+made is in routers/tweet_images.py. The picture is deleted with its tweet, and
+shows in the Discord post as the embed's image.
 
 Who really posted is stored on every member tweet (`poster`) and never leaves
 the API except through that admin route; the public list drops it. A handle
@@ -71,11 +79,12 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from . import discord_transport as transport
+from . import tweet_images
 from .auth import _resolve_token, get_token_info, has_role, load_members, require_admin, require_any_role
-from .constants import TWEET_AVATARS_DIR, TWEET_PROFILES_FILE, TWEETS_FILE
+from .constants import TWEET_AVATARS_DIR, TWEET_PROFILES_FILE, TWEET_UPLOADS_FILE, TWEETS_FILE
 from .league_time import league_today_str
 from .storage import _load_json, _save_json, log_write
 from .constants import VALID_TEAMS
@@ -98,7 +107,38 @@ TEAMS = VALID_TEAMS
 HANDLE_RE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 MAX_BATCH = 20
+MAX_BATCH_IMAGES = 4   # a picture on every tweet is noise, and each one is drawn on the box
 MAX_LIMIT = 100
+
+
+def _upper_team(v):
+    if v is None:
+        return v
+    v = v.upper()
+    if v not in TEAMS:
+        raise ValueError(f"unknown team {v!r}")
+    return v
+
+
+class CardSpec(BaseModel):
+    """A card drawn from the API's data (tweet_images.py): `ticker` charts a
+    team's price, `statline` shows a player's line in the tweet's game."""
+    kind: str = Field(..., pattern="^(ticker|statline)$")
+    team: Optional[str] = None
+    slug: Optional[str] = Field(None, max_length=80)
+    days: int = Field(14, ge=5, le=60)
+
+    _team = field_validator("team")(_upper_team)
+
+
+class MediaSpec(BaseModel):
+    """A real picture: one team's box score screenshot of the tweet's game, or
+    a player's headshot."""
+    kind: str = Field(..., pattern="^(boxscore|headshot)$")
+    team: Optional[str] = None
+    slug: Optional[str] = Field(None, max_length=80)
+
+    _team = field_validator("team")(_upper_team)
 
 
 class TweetIn(BaseModel):
@@ -113,6 +153,16 @@ class TweetIn(BaseModel):
     team: Optional[str] = None
     likes: int = Field(0, ge=0, le=10_000_000)
     retweets: int = Field(0, ge=0, le=10_000_000)
+    # At most one picture: a drawn card or a real one. Neither is stored; the
+    # file made from it is, as `image`.
+    card: Optional[CardSpec] = None
+    media: Optional[MediaSpec] = None
+
+    @model_validator(mode="after")
+    def _one_picture(self):
+        if self.card and self.media:
+            raise ValueError("a tweet has one picture: `card` or `media`, not both")
+        return self
 
     @field_validator("handle")
     @classmethod
@@ -154,6 +204,13 @@ class TweetBatch(BaseModel):
             raise ValueError("date is YYYY-MM-DD")
         return v
 
+    @model_validator(mode="after")
+    def _few_pictures(self):
+        n = sum(1 for t in self.tweets if t.card or t.media)
+        if n > MAX_BATCH_IMAGES:
+            raise ValueError(f"{n} pictures in one batch; at most {MAX_BATCH_IMAGES}")
+        return self
+
 
 def _load_store() -> dict:
     return _load_json(TWEETS_FILE, {"seq": 0, "items": []})
@@ -184,6 +241,8 @@ def _embed(item: dict) -> dict:
     }
     if len(teams) == 2:
         embed["footer"]["text"] += f" \u00b7 {teams[0]} @ {teams[1]}"
+    if item.get("image"):
+        embed["image"] = {"url": SITE + tweet_images.url_of(item["image"])}
     return embed
 
 
@@ -221,6 +280,9 @@ def delete_by_ref(ref: str) -> int:
         store = _load_store()
         keep = [t for t in store["items"] if t.get("ref") != ref]
         gone = len(store["items"]) - len(keep)
+        for t in store["items"]:
+            if t.get("ref") == ref:
+                tweet_images.drop(t.get("image"))
         if gone:
             store["items"] = keep
             _save_store(store)
@@ -239,6 +301,8 @@ def _avatars() -> dict[int, str]:
 
 def _public(item: dict, me: Optional[str], avatars: Optional[dict] = None) -> dict:
     out = {k: v for k, v in item.items() if k not in _PRIVATE}
+    if item.get("image"):
+        out["image_url"] = tweet_images.url_of(item["image"])
     if avatars and item.get("profile_id") in avatars:
         out["avatar"] = avatars[item["profile_id"]]
     if me and item.get("poster") == me:
@@ -270,13 +334,29 @@ def list_tweets(limit: int = Query(20, ge=1, le=MAX_LIMIT),
 @router.post("/api/tweets")
 def post_tweets(body: TweetBatch, info: dict = Depends(require_any_role("stats", "rosters"))):
     now = datetime.now(timezone.utc).isoformat()
+    # Pictures first, outside the lock: a card that can't be drawn refuses the
+    # whole batch (fix that tweet and post again) and leaves nothing behind.
+    images, cache = [], {}
+    try:
+        for i, t in enumerate(body.tweets, 1):
+            try:
+                images.append(tweet_images.for_tweet(t, body.date, cache))
+            except tweet_images.ImageError as exc:
+                raise HTTPException(status_code=422, detail=f"tweet {i} (@{t.handle}): {exc}")
+    except Exception:
+        for name in images:
+            tweet_images.drop(name)
+        raise
     with _tweets_lock:
         store = _load_store()
         out = []
-        for t in body.tweets:
+        for t, image in zip(body.tweets, images):
             store["seq"] += 1
-            out.append({"id": store["seq"], "date": body.date, "created_at": now,
-                        "author": info["name"], **t.model_dump()})
+            item = {"id": store["seq"], "date": body.date, "created_at": now,
+                    "author": info["name"], **t.model_dump(exclude={"card", "media"})}
+            if image:
+                item["image"] = image
+            out.append(item)
         store["items"].extend(out)
         _save_store(store)
     _notify(out)
@@ -294,8 +374,9 @@ def delete_tweet(tweet_id: int, info: dict = Depends(get_token_info)):
         mine = store["items"][idx].get("poster") == info["name"]
         if not mine and not any(has_role(info, r) for r in ("stats", "rosters", "admin")):
             raise HTTPException(status_code=403, detail="Only the poster, stats or rosters can delete a tweet")
-        store["items"].pop(idx)
+        gone = store["items"].pop(idx)
         _save_store(store)
+    tweet_images.drop(gone.get("image"))
     log_write(info, f"DELETE tweets/{tweet_id}")
     return {"ok": True}
 
@@ -381,6 +462,8 @@ class MemberTweet(BaseModel):
     name: Optional[str] = Field(None, max_length=50)
     team: Optional[str] = None
     save: bool = False
+    # A photo this member uploaded with POST /api/tweets/images.
+    image: Optional[str] = None
 
 
 def _claim(handle: str, member: str, tweets: list[dict], profiles: list[dict]):
@@ -540,12 +623,22 @@ def post_member_tweet(body: MemberTweet, info: dict = Depends(get_token_info)):
                 profile_id = _add_profile(ident, me, store["items"], profiles)["id"]
                 _save_profiles(profiles)
 
+        if body.image:
+            with _uploads_lock:
+                uploads = _load_uploads()
+                if (uploads.get(body.image) or {}).get("owner") != me or not tweet_images.path_of(body.image):
+                    raise HTTPException(status_code=404, detail="That picture isn't yours, or has expired. Add it again")
+                uploads.pop(body.image)
+                _save_uploads(uploads)
+
         store["seq"] += 1
         item = {"id": store["seq"], "date": league_today_str(), "created_at": now.isoformat(),
                 "poster": me, "source": "member", "identity": body.identity,
                 "profile_id": profile_id, "handle": ident.handle, "name": ident.name,
                 "text": body.text, "teams": [], "slug": None, "team": ident.team,
                 "likes": 0, "retweets": 0}
+        if body.image:
+            item["image"] = body.image
         store["items"].append(item)
         _save_store(store)
     out = _public(item, me, _avatars())
@@ -561,3 +654,61 @@ def tweet_poster(tweet_id: int, _: dict = Depends(require_admin)):
         raise HTTPException(status_code=404, detail="Tweet not found")
     return {"id": t["id"], "handle": t["handle"], "poster": t.get("poster") or t.get("author"),
             "identity": t.get("identity") or "official"}
+
+
+# ── Pictures ──────────────────────────────────────────────────────────────────
+#
+# A member's photo is uploaded first and named on the tweet after, so the post
+# box can show it before posting. Until then it is held in TWEET_UPLOADS_FILE
+# as {name: {owner, at}}: only its uploader can put it on a tweet, and one not
+# used within UPLOAD_TTL is deleted at the next upload.
+
+PHOTO_MAX_BYTES = 10 * 1024 * 1024
+PHOTO_TYPES = AVATAR_TYPES
+UPLOAD_TTL = 86400          # seconds an unused upload is kept
+MAX_PENDING_UPLOADS = 5     # per member, unused at once
+_uploads_lock = threading.Lock()
+
+
+def _load_uploads() -> dict:
+    return _load_json(TWEET_UPLOADS_FILE, {})
+
+
+def _save_uploads(store: dict):
+    _save_json(TWEET_UPLOADS_FILE, store)
+
+
+@router.post("/api/tweets/images")
+async def upload_tweet_image(file: UploadFile = File(...), info: dict = Depends(get_token_info)):
+    if file.content_type not in PHOTO_TYPES:
+        raise HTTPException(status_code=415, detail="Picture must be JPEG, PNG, WebP or GIF")
+    contents = await file.read(PHOTO_MAX_BYTES + 1)
+    if len(contents) > PHOTO_MAX_BYTES:
+        raise HTTPException(status_code=413, detail=f"Picture must be {PHOTO_MAX_BYTES // (1024 * 1024)} MB or smaller")
+    me, now = info["name"], datetime.now(timezone.utc)
+    with _uploads_lock:
+        uploads = _load_uploads()
+        for name, u in list(uploads.items()):
+            if now.timestamp() - datetime.fromisoformat(u["at"]).timestamp() > UPLOAD_TTL:
+                tweet_images.drop(name)
+                uploads.pop(name)
+        mine = sorted((u["at"], n) for n, u in uploads.items() if u["owner"] == me)
+        while len(mine) >= MAX_PENDING_UPLOADS:   # the oldest unused one makes room
+            tweet_images.drop(mine[0][1])
+            uploads.pop(mine.pop(0)[1])
+        try:
+            name = tweet_images.save_photo(contents)
+        except tweet_images.ImageError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        uploads[name] = {"owner": me, "at": now.isoformat()}
+        _save_uploads(uploads)
+    return {"image": name, "image_url": tweet_images.url_of(name)}
+
+
+@router.get("/api/tweets/images/{name}")
+def get_tweet_image(name: str):
+    path = tweet_images.path_of(name)
+    if not path:
+        raise HTTPException(status_code=404, detail="No such picture")
+    return FileResponse(str(path), media_type="image/png" if name.endswith(".png") else "image/jpeg",
+                        headers={"Cache-Control": "public, max-age=31536000, immutable"})
