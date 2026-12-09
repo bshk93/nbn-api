@@ -26,7 +26,7 @@ from .constants import (
 from .storage import read_csv, log_write, _current_league_year, _atomic_write, _save_json
 from .allstats_guard import write_allstats, AllstatsGuardError
 from .boxscore_provenance import record_commit
-from . import game_starters
+from . import game_starters, odds_refresh
 from . import boxscore_shots as shots
 from . import game_day_notify
 from . import results_post
@@ -284,15 +284,8 @@ def _build_loop(started: str) -> None:
 # Playoff odds and fair value (the /finances Market tab) read the build's standings, so
 # they are refreshed after a clean build instead of waiting for the hourly
 # timer. The script takes its own lock, so this and the timer never overlap.
-ODDS_SCRIPT = Path(__file__).resolve().parent.parent / "snapshot_playoff_odds.py"
-
-
 def _refresh_odds() -> None:
-    try:
-        subprocess.run([sys.executable, str(ODDS_SCRIPT)], cwd=str(ODDS_SCRIPT.parent),
-                       capture_output=True, text=True, timeout=600)
-    except Exception as e:
-        print(f"playoff odds refresh after build failed: {e}", file=sys.stderr)
+    odds_refresh.run_now()
 
 
 def _trigger_build() -> bool:
