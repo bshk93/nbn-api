@@ -15,7 +15,7 @@ link a tweet to its game.
 Stored as {"seq": int, "items": [...]} like quadrants.json, so a tweet's
 number stays its own after older ones are deleted.
 
-    GET    /api/tweets             public, newest first (?limit=, ?before=, ?team=)
+    GET    /api/tweets             public, newest first (?limit=, ?before=, ?team=, ?handle=a,b)
     POST   /api/tweets             stats or rosters — one game day's batch
     DELETE /api/tweets/{n}         stats or rosters, or the member who posted it
 
@@ -53,6 +53,14 @@ URL can be cached for good, and it says nothing about who owns the profile.
 A tweet takes its profile's current picture when listed (`_avatars`), so a new
 picture shows on old tweets too, and a forgotten profile's tweets go back to
 the logo or initial.
+
+A tweet can answer another one. `reply_to` makes it a reply and `quote_of` a
+quote tweet; each names a stored tweet's number, or in a batch an earlier
+tweet of the same batch as "t<n>" (its 1-based place), which the post turns
+into the real number. The list sends `reply_to_handle` and `quoted` (the
+quoted tweet's name, handle and text, or null once it is deleted) so the card
+needs no second fetch. `note` is a Community Note under the tweet, written by
+the batch only (members can't fact-check each other with it).
 
 Other routers post through `post_one` for real events that happen off the box
 score: arena naming rights (routers/arenas.py) post one when a bid lands. Those
@@ -109,6 +117,7 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 MAX_BATCH = 20
 MAX_BATCH_IMAGES = 4   # a picture on every tweet is noise, and each one is drawn on the box
 MAX_LIMIT = 100
+REF_RE = re.compile(r"^t\d{1,2}$")
 
 
 def _upper_team(v):
@@ -173,6 +182,18 @@ class TweetIn(BaseModel):
     # file made from it is, as `image`.
     card: Optional[CardSpec] = None
     media: Optional[MediaSpec] = None
+    # Another tweet this one answers or quotes: a stored number, or "t<n>"
+    # for an earlier tweet in the same batch. A Community Note under it.
+    reply_to: Optional[int | str] = None
+    quote_of: Optional[int | str] = None
+    note: Optional[str] = Field(None, min_length=1, max_length=280)
+
+    @field_validator("reply_to", "quote_of")
+    @classmethod
+    def _ref(cls, v):
+        if v is None or (isinstance(v, int) and v > 0) or (isinstance(v, str) and REF_RE.match(v)):
+            return v
+        raise ValueError('a tweet number, or "t<n>" for an earlier tweet in this batch')
 
     @model_validator(mode="after")
     def _one_picture(self):
@@ -227,6 +248,14 @@ class TweetBatch(BaseModel):
             raise ValueError(f"{n} pictures in one batch; at most {MAX_BATCH_IMAGES}")
         return self
 
+    @model_validator(mode="after")
+    def _refs_earlier(self):
+        for i, t in enumerate(self.tweets, 1):
+            for v in (t.reply_to, t.quote_of):
+                if isinstance(v, str) and not 1 <= int(v[1:]) < i:
+                    raise ValueError(f"tweet {i}: {v} is not an earlier tweet in this batch")
+        return self
+
 
 def _load_store() -> dict:
     return _load_json(TWEETS_FILE, {"seq": 0, "items": []})
@@ -247,9 +276,17 @@ def _embed(item: dict) -> dict:
         author["icon_url"] = SITE + item["avatar"]
     elif item.get("slug"):
         author["icon_url"] = f"{SITE}/api/players/{item['slug']}/headshot"
+    text = item["text"]
+    if item.get("reply_to_handle"):
+        text = f"*Replying to @{item['reply_to_handle']}*\n{text}"
+    q = item.get("quoted")
+    if q:
+        text += "\n\n" + "\n".join("> " + ln for ln in f"**{q['name']}** @{q['handle']}\n{q['text']}".splitlines())
+    if item.get("note"):
+        text += f"\n\n\U0001F465 **Readers added context:** {item['note']}"
     embed = {
         "author": author,
-        "description": item["text"],
+        "description": text[:4000],
         "color": TEAM_COLORS.get(colour_team, NBN_BLUE),
         "footer": {"text": (f"\u2764 {item['likes']:,}   \U0001F501 {item['retweets']:,}   \u00b7 NBN Twitter"
                             if item.get("likes") or item.get("retweets") else "NBN Twitter")},
@@ -315,8 +352,17 @@ def _avatars() -> dict[int, str]:
     return {p["id"]: _avatar_url(p["avatar"]) for p in _load_profiles()["items"] if p.get("avatar")}
 
 
-def _public(item: dict, me: Optional[str], avatars: Optional[dict] = None) -> dict:
+def _public(item: dict, me: Optional[str], avatars: Optional[dict] = None,
+            by_id: Optional[dict] = None) -> dict:
     out = {k: v for k, v in item.items() if k not in _PRIVATE}
+    by_id = by_id or {}
+    if item.get("reply_to"):
+        parent = by_id.get(item["reply_to"])
+        out["reply_to_handle"] = parent["handle"] if parent else None
+    if item.get("quote_of"):
+        q = by_id.get(item["quote_of"])
+        out["quoted"] = ({k: q.get(k) for k in ("id", "handle", "name", "text", "date", "slug", "team")}
+                         if q else None)
     if item.get("image"):
         out["image_url"] = tweet_images.url_of(item["image"])
     if avatars and item.get("profile_id") in avatars:
@@ -330,13 +376,18 @@ def _public(item: dict, me: Optional[str], avatars: Optional[dict] = None) -> di
 def list_tweets(limit: int = Query(20, ge=1, le=MAX_LIMIT),
                 before: Optional[int] = None,
                 team: Optional[str] = None,
+                handle: Optional[str] = None,
                 authorization: Optional[str] = Header(None)):
-    items = _load_store()["items"]
+    items = all_items = _load_store()["items"]
     if before is not None:
         items = [t for t in items if t["id"] < before]
     if team:
         team = team.upper()
         items = [t for t in items if team in t["teams"] or t.get("team") == team]
+    if handle:
+        # ?handle=GaryOnTheBeat,TripPenimore — one account's own history.
+        want = {h.strip().lstrip("@").lower() for h in handle.split(",") if h.strip()}
+        items = [t for t in items if t["handle"].lower() in want]
     items = sorted(items, key=lambda t: t["id"], reverse=True)
     # Signed in, your own member tweets come back marked `mine`, so the card
     # can offer to delete them. Never an error: the list is public.
@@ -344,7 +395,8 @@ def list_tweets(limit: int = Query(20, ge=1, le=MAX_LIMIT),
     if authorization and authorization.startswith("Bearer "):
         me = (_resolve_token(authorization) or {}).get("name")
     avatars = _avatars()
-    return [_public(t, me, avatars) for t in items[:limit]]
+    by_id = {t["id"]: t for t in all_items}
+    return [_public(t, me, avatars, by_id) for t in items[:limit]]
 
 
 class ChartCheckBody(BaseModel):
@@ -390,17 +442,27 @@ def post_tweets(body: TweetBatch, info: dict = Depends(require_any_role("stats",
         raise
     with _tweets_lock:
         store = _load_store()
+        known = {t["id"] for t in store["items"]}
         out = []
-        for t, image in zip(body.tweets, images):
+        for i, (t, image) in enumerate(zip(body.tweets, images), 1):
             store["seq"] += 1
             item = {"id": store["seq"], "date": body.date, "created_at": now,
                     "author": info["name"], **t.model_dump(exclude={"card", "media"})}
+            for k in ("reply_to", "quote_of"):
+                v = item[k]
+                if isinstance(v, str):
+                    item[k] = out[int(v[1:]) - 1]["id"]
+                elif v is not None and v not in known:
+                    for name in images:
+                        tweet_images.drop(name)
+                    raise HTTPException(status_code=422, detail=f"tweet {i}: no tweet #{v} to {k.replace('_', ' ')}")
             if image:
                 item["image"] = image
             out.append(item)
         store["items"].extend(out)
         _save_store(store)
-    _notify(out)
+        by_id = {t["id"]: t for t in store["items"]}
+    _notify([_public(t, None, None, by_id) for t in out])
     log_write(info, f"POST tweets — {len(out)} for {body.date}")
     return out
 
@@ -505,6 +567,8 @@ class MemberTweet(BaseModel):
     save: bool = False
     # A photo this member uploaded with POST /api/tweets/images.
     image: Optional[str] = None
+    reply_to: Optional[int] = Field(None, gt=0)
+    quote_of: Optional[int] = Field(None, gt=0)
 
 
 def _claim(handle: str, member: str, tweets: list[dict], profiles: list[dict]):
@@ -664,6 +728,11 @@ def post_member_tweet(body: MemberTweet, info: dict = Depends(get_token_info)):
                 profile_id = _add_profile(ident, me, store["items"], profiles)["id"]
                 _save_profiles(profiles)
 
+        known = {t["id"] for t in store["items"]}
+        for k in ("reply_to", "quote_of"):
+            v = getattr(body, k)
+            if v is not None and v not in known:
+                raise HTTPException(status_code=404, detail="That tweet is gone")
         if body.image:
             with _uploads_lock:
                 uploads = _load_uploads()
@@ -677,12 +746,13 @@ def post_member_tweet(body: MemberTweet, info: dict = Depends(get_token_info)):
                 "poster": me, "source": "member", "identity": body.identity,
                 "profile_id": profile_id, "handle": ident.handle, "name": ident.name,
                 "text": body.text, "teams": [], "slug": None, "team": ident.team,
-                "likes": 0, "retweets": 0}
+                "likes": 0, "retweets": 0, "reply_to": body.reply_to, "quote_of": body.quote_of}
         if body.image:
             item["image"] = body.image
         store["items"].append(item)
         _save_store(store)
-    out = _public(item, me, _avatars())
+        by_id = {t["id"]: t for t in store["items"]}
+    out = _public(item, me, _avatars(), by_id)
     _notify([out])
     log_write(info, f"POST tweets/member — #{item['id']} as @{item['handle']}")
     return out
