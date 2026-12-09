@@ -118,7 +118,8 @@ The model, in full:
     fat tails and GARCH volatility, tuned to look like real stocks; it put
     MEM 8% up on a day with no game and no news, and was replaced.)
 
-Run hourly by `snapshot_playoff_odds.py`, after the odds. One row per team per
+Run hourly by `snapshot_playoff_odds.py`, after the odds, and about a minute
+after a transaction, roster edit or injury report (`odds_refresh.py`). One row per team per
 day is kept in `fair-value-history.jsonl` (a later run replaces the day's row),
 so the page can show what moved each day and why. The simulation's seed is
 fixed for the season (`season_seed`), so a day's move is what changed and not

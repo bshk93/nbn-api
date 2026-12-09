@@ -28,6 +28,7 @@ from .auth import require_role, get_token_info, is_front_office
 from .discord_notify import notify_transaction, _player_name
 from .roster_move_notify import announce as announce_roster_move
 from . import inbox
+from . import odds_refresh
 from . import season_calendar
 from . import years_of_service
 from .league_time import league_today_str, LEAGUE_TZ
@@ -124,6 +125,7 @@ def _append_transaction(txn: dict):
     txns = _load_transactions()
     txns.append(txn)
     _save_json(TRANSACTIONS_FILE, txns)
+    odds_refresh.schedule()
 
 
 # ── Pydantic models ───────────────────────────────────────────────────────────

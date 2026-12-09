@@ -69,7 +69,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import discord_transport as transport
+from . import discord_transport as transport, odds_refresh
 from .auth import require_any_role
 from .boxscore_shots import _to_webp, MAX_IMAGE_BYTES
 from .boxscores import _checked_image_ext
@@ -610,6 +610,7 @@ def commit_injury_report(body: InjuryCommit, info: dict = Depends(require_any_ro
     counts = {k: sum(1 for e in events if e["kind"] == k) for k in ("new", "changed", "healed")}
     log_write(info, f"injuries/commit {date}: {counts['new']} new, {counts['changed']} changed, "
                     f"{counts['healed']} healed")
+    odds_refresh.schedule()
     return {"ok": True, **counts, "injured": len(after), "warnings": warnings}
 
 

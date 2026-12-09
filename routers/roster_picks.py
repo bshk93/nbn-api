@@ -15,7 +15,7 @@ from .constants import (
 from .storage import read_csv, write_csv, _load_json, _save_json, log_write, _current_league_year, _season_start
 from .auth import get_token_info, has_role, require_role
 from .league_time import league_today, league_today_str
-from . import inbox, tradeblock_notify
+from . import inbox, odds_refresh, tradeblock_notify
 
 router = APIRouter()
 
@@ -61,6 +61,7 @@ def put_roster(team: str, body: dict, info: dict = Depends(require_role("rosters
     rows = body.get("rows", [])
     write_csv(path, headers, rows)
     log_write(info, f"PUT roster/{team.upper()} — {len(rows)} rows")
+    odds_refresh.schedule()
     # A player edited off this roster comes off this team's trading block too,
     # as he already does after a trade or release. Without it he stays listed
     # by a team that no longer has him.

@@ -6,7 +6,8 @@
 
 Also run by the API after each clean stats build (`_refresh_odds` in
 routers/boxscores.py), so a night's box scores reach the odds and fair value
-within a minute instead of within the hour.
+within a minute instead of within the hour, and about a minute after a
+transaction, roster edit or injury report (routers/odds_refresh.py).
 
 Saves playoff-odds.json (what GET /api/playoff-odds serves) and the day's row in
 playoff-odds-history.jsonl. The model is in routers/playoff_odds.py. Skips the
