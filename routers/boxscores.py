@@ -29,6 +29,7 @@ from .boxscore_provenance import record_commit
 from . import game_starters
 from . import boxscore_shots as shots
 from . import game_day_notify
+from . import results_post
 from .auth import require_any_role, require_role
 from .players import load_player_bios, player_bios_shared
 from .bets import _award_submission_reward, _award_amount, NBY_BOXSCORE_REWARD
@@ -1106,6 +1107,8 @@ def _notify_if_day_ready(date: str, season: str) -> None:
                  for _, m in shots._items(PENDING_BOXSCORES_DIR)
                  if m.get("date") == date and shots.is_ready(m)]
         game_day_notify.maybe_day_ready(date, season, entered, ready)
+        # A finished night's results go to #standings-and-stats. Never raises.
+        results_post.maybe_post_night(date, season, set(entered))
     except Exception as exc:
         logger.warning("day-ready check failed for %s: %s", date, exc)
 
