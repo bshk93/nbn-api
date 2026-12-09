@@ -23,6 +23,11 @@ What's worth pinning:
     A card that can't be drawn refuses the batch and leaves no file behind.
     Only the uploader can put a photo on a tweet, and the file goes with the
     tweet. The Discord post shows it.
+  * **A tweet can reply to or quote another**, a stored one or an earlier
+    one in its own batch ("t<n>"), never a later or missing one. The list
+    carries who it answers and the quoted text, and so does Discord. A
+    Community Note (`note`) rides under a batch tweet.
+  * **?handle= is one account's history**, for the skill's read.
   * **A chart is a shape and a named series**, every number read from the
     API's data (tweet_charts.py). A series refuses a shape its data can't
     take, and `POST /api/tweets/charts/check` says so before posting.
@@ -134,6 +139,35 @@ player = tw._embed({"name": "Giannis", "handle": "Giannis_An34", "text": "w", "s
                     "created_at": "2026-10-23T00:00:00+00:00"})
 check("a player's account shows his face", player["author"]["icon_url"].endswith("/api/players/antetokounmpo-giannis/headshot"))
 check("the footer names the game", "IND @ MIL" in player["footer"]["text"] and "1,200" in player["footer"]["text"])
+print("threads")
+take = tw.post_tweets(batch("2026-10-24", {"handle": "TripPenimore", "name": "Trip", "text": "LOCK IT IN",
+                                           "note": "He said this last week too."}), STATS)[0]
+th = tw.post_tweets(batch("2026-10-24",
+                          {"handle": "GaryOnTheBeat", "name": "Gary", "text": "no", "reply_to": take["id"]},
+                          {"handle": "g", "name": "G", "text": "1/2"},
+                          {"handle": "g", "name": "G", "text": "2/2", "reply_to": "t2", "quote_of": take["id"]}), STATS)
+check("a reply names a stored tweet", th[0]["reply_to"] == take["id"])
+check("t<n> becomes the batch tweet's number", th[2]["reply_to"] == th[1]["id"])
+invalid("a reply to a later batch tweet", reply_to="t1")
+invalid("a reply to t0", reply_to="t0")
+invalid("a ref that isn't a number or t<n>", quote_of="x3")
+try:
+    tw.post_tweets(batch("2026-10-24", {"handle": "a", "name": "A", "text": "?", "reply_to": 999}), STATS)
+    check("a reply to a missing tweet → 422", False)
+except HTTPException as e:
+    check("a reply to a missing tweet → 422", e.status_code == 422)
+rows = {t["id"]: t for t in tw.list_tweets(limit=20, before=None, team=None, authorization=None)}
+check("the list says who a reply answers", rows[th[0]["id"]]["reply_to_handle"] == "TripPenimore")
+check("the list carries the quoted tweet", rows[th[2]["id"]]["quoted"]["text"] == "LOCK IT IN")
+check("a note is kept", rows[take["id"]]["note"] == "He said this last week too.")
+d = SENT[-1]["embeds"][0]["description"]
+check("Discord shows the reply line and the quote", d.startswith("*Replying to @g*") and "> LOCK IT IN" in d)
+check("Discord shows the note", "Readers added context" in SENT[-4]["embeds"][0]["description"])
+check("?handle= is one account's posts", [t["id"] for t in tw.list_tweets(
+    limit=20, before=None, team=None, handle="@garyonthebeat", authorization=None)] == [th[0]["id"]])
+check("a deleted quoted tweet reads as gone", (tw.delete_tweet(take["id"], STATS) or True) and tw.list_tweets(
+    limit=20, before=None, team=None, authorization=None)[0]["quoted"] is None)
+
 tw.transport.send = lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("down"))
 n = len(STORE["items"])
 tw.post_tweets(batch("2026-10-24", {"handle": "e", "name": "E", "text": "five"}), STATS)
@@ -442,6 +476,12 @@ check("a member holds at most a few unused uploads",
 for i in range(tw.MEMBER_DAILY_LIMIT - 1):
     tw.post_member_tweet(tw.MemberTweet(text=f"spam {i}"), BRYN)
 refused(f"{tw.MEMBER_DAILY_LIMIT} a day, then 429", 429, tw.post_member_tweet, tw.MemberTweet(text="one more"), BRYN)
+
+print("member replies")
+r = tw.post_member_tweet(tw.MemberTweet(text="ratio", reply_to=th[0]["id"]), OTHER)
+check("a member can reply", r["reply_to_handle"] == "GaryOnTheBeat")
+refused("a member reply to a missing tweet → 404", 404, tw.post_member_tweet,
+        tw.MemberTweet(text="?", quote_of=999), OTHER)
 
 if FAILS:
     print(f"\n{len(FAILS)} failed")
