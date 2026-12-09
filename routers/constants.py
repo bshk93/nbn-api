@@ -81,6 +81,8 @@ QUADRANTS_FILE = DATA_DIR / "quadrants.json"
 TWEETS_FILE = DATA_DIR / "tweets.json"       # NBN Twitter, the homepage card — routers/tweets.py
 TWEET_PROFILES_FILE = DATA_DIR / "tweet-profiles.json"  # members' saved tweet identities — routers/tweets.py
 TWEET_AVATARS_DIR = DATA_DIR / "tweet-avatars"          # those identities' profile pictures — routers/tweets.py
+TWEET_IMAGES_DIR = DATA_DIR / "tweet-images"            # pictures on tweets: cards, screenshots, photos — routers/tweet_images.py
+TWEET_UPLOADS_FILE = DATA_DIR / "tweet-uploads.json"    # members' photos not yet on a tweet — routers/tweets.py
 # Trade Request Committee — see nbn-today/docs/trc-trade-pipeline.md.
 TRADE_REQUESTS_FILE = DATA_DIR / "trade-requests.json"
 # PDC free agency — see nbn-today/docs/pdc-free-agency-spec.md § 4.

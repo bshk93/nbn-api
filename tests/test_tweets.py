@@ -18,6 +18,11 @@ What's worth pinning:
     tweet posted under that profile, and goes when the profile does.
   * **Each stored tweet goes to Discord once**, as an embed, and the batch
     is saved even when Discord fails.
+  * **A tweet has at most one picture**, made when it is posted: a card drawn
+    from the API's own data, a box score screenshot, or a member's photo.
+    A card that can't be drawn refuses the batch and leaves no file behind.
+    Only the uploader can put a photo on a tweet, and the file goes with the
+    tweet. The Discord post shows it.
 
 The store is patched into memory, and endpoints are called directly, so
 nothing touches tweets.json in NBS_DATA_DIR.
@@ -256,6 +261,117 @@ tw.delete_profile(woj["id"], MO)
 check("forgetting the profile removes its picture", not (tw.TWEET_AVATARS_DIR / key3).exists())
 check("and its tweets go back to no picture",
       all("avatar" not in t for t in tw.list_tweets(limit=100, before=None, team=None, authorization=None)))
+
+print("pictures")
+import routers.tweet_images as ti  # noqa: E402
+ti.TWEET_IMAGES_DIR = Path(tempfile.mkdtemp())
+UPLOADS = {}
+tw._load_uploads = lambda: UPLOADS
+tw._save_uploads = lambda store: None
+
+
+def history(team, prices, start=1):
+    return [{"date": f"2026-12-{start + i:02d}", "season": "26-27",
+             "teams": {team: {"price": p, "w": 10, "l": 5}}} for i, p in enumerate(prices)]
+
+
+HIST = history("TOR", [101.0, 103.5, 102.2, 99.4, 97.63])
+img = ti.ticker_card("TOR", 14, "2026-12-05", HIST)
+check("a ticker card is drawn at card size", img.size == (ti.CARD_W, ti.CARD_H))
+try:
+    ti.ticker_card("TOR", 14, "2026-12-06", HIST)
+    check("no price on the tweet's day, no ticker card", False)
+except ti.ImageError:
+    check("no price on the tweet's day, no ticker card", True)
+try:
+    ti.ticker_card("TOR", 14, "2026-12-02", HIST)
+    check("two days of history is too few to chart", False)
+except ti.ImageError:
+    check("two days of history is too few to chart", True)
+check("axis ticks are round and cover the range",
+      ti._ticks(97.6, 103.5) == (96.0, 104.0, 2.0) and ti._ticks(10, 10)[0] <= 10 <= ti._ticks(10, 10)[1])
+
+LINE = {"player": "BANCHERO, PAOLO", "slug": "banchero-paolo", "pts": 43, "reb": 9, "ast": 5,
+        "stl": 1, "blk": 0, "tpm": 3, "fgm": 15, "fga": 24, "min": 38}
+GAMES = [{"away_team": "BOS", "home_team": "WAS", "away_score": 120, "home_score": 101,
+          "away_players": [LINE], "home_players": []}]
+check("a stat line card is drawn", ti.statline_card("banchero-paolo", "2026-11-24", ["BOS", "WAS"], GAMES).size
+      == (ti.CARD_W, ti.CARD_H))
+try:
+    ti.statline_card("banchero-paolo", "2026-11-24", ["DAL", "IND"], GAMES)
+    check("a player not in that game gets no card", False)
+except ti.ImageError:
+    check("a player not in that game gets no card", True)
+
+invalid("a card and a media picture together", card={"kind": "ticker", "team": "TOR"},
+        media={"kind": "headshot", "slug": "x"})
+invalid("an unknown card kind", card={"kind": "pie", "team": "TOR"})
+invalid("an unknown team on a card", card={"kind": "ticker", "team": "SEA"})
+invalid("a ticker over 60 days", card={"kind": "ticker", "team": "TOR", "days": 61})
+try:
+    tw.TweetBatch(date="2026-12-05", tweets=[{"handle": "a", "name": "a", "text": "t",
+                  "card": {"kind": "ticker", "team": "TOR"}}] * (tw.MAX_BATCH_IMAGES + 1))
+    check(f"over {tw.MAX_BATCH_IMAGES} pictures in a batch is refused", False)
+except ValidationError:
+    check(f"over {tw.MAX_BATCH_IMAGES} pictures in a batch is refused", True)
+
+import routers.fair_value as fv  # noqa: E402
+fv.read_history = lambda season=None: HIST
+import routers.boxscores as bx  # noqa: E402
+bx.get_boxscores = lambda date, season=None: GAMES
+n_sent = len(SENT)
+posted = tw.post_tweets(batch("2026-12-05",
+                              {"handle": "NBNTicker", "name": "NBN Ticker", "text": "TOR ▼1.8%",
+                               "card": {"kind": "ticker", "team": "tor"}},
+                              {"handle": "x", "name": "X", "text": "no picture"}), STATS)
+check("the card is stored as the tweet's image", ti.path_of(posted[0].get("image")) is not None)
+check("the spec itself isn't stored", "card" not in posted[0] and "media" not in posted[0])
+check("a tweet without one has none", "image" not in posted[1])
+listed = tw.list_tweets(limit=100, before=None, team=None, authorization=None)
+pub = next(t for t in listed if t["id"] == posted[0]["id"])
+check("the list gives its URL", pub["image_url"] == f"/api/tweets/images/{posted[0]['image']}")
+check("the picture is served", tw.get_tweet_image(posted[0]["image"]).status_code == 200)
+check("its Discord post shows it", SENT[n_sent]["embeds"][0]["image"]["url"]
+      == tw.SITE + pub["image_url"])
+refused("a name that isn't one is 404", 404, tw.get_tweet_image, "../tweets.json")
+
+files_before = set(ti.TWEET_IMAGES_DIR.iterdir())
+refused("a card that can't be drawn refuses the batch", 422, tw.post_tweets, batch("2026-12-05",
+        {"handle": "a", "name": "A", "text": "ok", "card": {"kind": "ticker", "team": "TOR"}},
+        {"handle": "b", "name": "B", "text": "bad", "teams": ["DAL", "IND"],
+         "card": {"kind": "statline", "slug": "banchero-paolo"}}), STATS)
+check("and leaves no file behind", set(ti.TWEET_IMAGES_DIR.iterdir()) == files_before)
+
+tw.delete_tweet(posted[0]["id"], STATS)
+check("deleting the tweet deletes its picture", ti.path_of(posted[0]["image"]) is None)
+
+PIX, OTHER = {"name": "Pix", "roles": []}, {"name": "Other", "roles": []}
+
+
+def photo(up, who):
+    return asyncio.run(tw.upload_tweet_image(up, who))
+
+
+up = photo(Upload(png(3000, 1500)), PIX)
+with Image.open(ti.path_of(up["image"])) as im:
+    check("a photo is shrunk to fit", max(im.size) == ti.MAX_SIDE and im.format == "JPEG")
+refused("someone else's photo can't go on your tweet", 404, tw.post_member_tweet,
+        tw.MemberTweet(text="stolen", image=up["image"]), OTHER)
+mine = tw.post_member_tweet(tw.MemberTweet(text="look", image=up["image"]), PIX)
+check("your photo goes on your tweet", mine["image_url"] == up["image_url"])
+check("and shows on Discord", SENT[-1]["embeds"][0]["image"]["url"] == tw.SITE + up["image_url"])
+refused("a photo goes on one tweet only", 404, tw.post_member_tweet,
+        tw.MemberTweet(text="again", image=up["image"]), PIX)
+refused("a non-image photo is refused", 415, photo, Upload(b"x", "text/plain"), PIX)
+refused("a garbage photo is refused", 422, photo, Upload(b"nope"), PIX)
+old = photo(Upload(png(20, 20)), PIX)["image"]
+UPLOADS[old]["at"] = "2026-01-01T00:00:00+00:00"
+photo(Upload(png(20, 20)), PIX)
+check("an upload unused for a day is deleted", old not in UPLOADS and ti.path_of(old) is None)
+for _ in range(tw.MAX_PENDING_UPLOADS + 2):
+    photo(Upload(png(20, 20)), OTHER)
+check("a member holds at most a few unused uploads",
+      sum(1 for u in UPLOADS.values() if u["owner"] == "Other") == tw.MAX_PENDING_UPLOADS)
 
 for i in range(tw.MEMBER_DAILY_LIMIT - 1):
     tw.post_member_tweet(tw.MemberTweet(text=f"spam {i}"), BRYN)

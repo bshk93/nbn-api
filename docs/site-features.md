@@ -174,12 +174,14 @@ session doing the box scores writes them.
 | Route | Auth | What |
 |---|---|---|
 | `GET /api/tweets` | Public | newest first; `?limit=` (≤100), `?before=<n>` to page, `?team=` |
-| `POST /api/tweets` | `stats` or `rosters` | `{date, tweets: [{handle, name, text, teams?, slug?, team?, likes?, retweets?}]}`, up to 20 |
+| `POST /api/tweets` | `stats` or `rosters` | `{date, tweets: [{handle, name, text, teams?, slug?, team?, likes?, retweets?, card?, media?}]}`, up to 20, at most 4 with a picture |
 | `DELETE /api/tweets/{n}` | `stats` or `rosters`, or the member who posted it | |
-| `POST /api/tweets/member` | any member | one tweet, `{text, identity: self\|profile\|anon, profile_id?, handle?, name?, team?, save?}`; 10 a day |
+| `POST /api/tweets/member` | any member | one tweet, `{text, identity: self\|profile\|anon, profile_id?, handle?, name?, team?, save?, image?}`; 10 a day |
 | `GET`/`POST /api/tweets/profiles`, `DELETE /api/tweets/profiles/{n}` | member (delete: owner or admin) | your own handle and saved identities |
 | `PUT`/`DELETE /api/tweets/profiles/{n}/avatar`, `GET /api/tweets/avatars/{key}.jpg` | owner (delete: or admin); get is public | a saved identity's picture, multipart `file` |
 | `GET /api/tweets/{n}/poster` | admin | who really posted |
+| `POST /api/tweets/images` | any member | upload a photo for a tweet, multipart `file`; returns `{image, image_url}` |
+| `GET /api/tweets/images/{name}` | Public | a tweet's picture, cached for good |
 
 - **The text is fiction; the numbers are not.** The skill checks every stat in
   a tweet against the committed box score. The server can't, so it only checks
@@ -199,6 +201,19 @@ session doing the box scores writes them.
   (so it caches forever and doesn't name the owner). Tweets pick up their
   profile's current picture when listed, as `avatar`; forgetting the profile
   deletes the file. Free, unlike the NB¥500 member avatar in `auth.py`.
+- **A tweet can carry one picture** (`routers/tweet_images.py`), made once
+  when it is posted and stored in `tweet-images/` under a random name; the
+  list gives it as `image_url` and the Discord embed shows it. The box score
+  run asks for one with `card` (drawn from the API's own data, so its numbers
+  can't be wrong: `{kind: "ticker", team, days?}` charts a team's fair-value
+  price, `{kind: "statline", slug?}` shows a player's line in the tweet's game)
+  or `media` (`{kind: "boxscore", team}`, that team's screenshot of the tweet's
+  game, copied since screenshots expire after 14 days; `{kind: "headshot",
+  slug?}`). A picture that can't be made refuses the batch with the tweet's
+  number, and nothing is stored. A member uploads a photo first
+  (`POST /api/tweets/images`, shrunk to 1200px JPEG) and names it on their
+  tweet; only they can use it, once, and an unused upload is deleted after a
+  day (`tweet-uploads.json`). Deleting a tweet deletes its picture.
 - **A handle belongs to whoever used it first** (`_handle_owner`): a member's
   own handle, a saved profile, the cast, or a past tweet. Others get a 409.
   Official batches (`POST /api/tweets`) aren't checked against it.
