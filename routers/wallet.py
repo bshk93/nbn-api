@@ -62,6 +62,10 @@ KINDS: dict[str, bool] = {
     "wager":           True,
     "payout":          True,
     "bet_refund":      True,
+    # NFL bets on nfl.nbn.today (routers/nfl_bets.py), 2026-12-10
+    "nfl_wager":       True,
+    "nfl_payout":      True,
+    "nfl_refund":      True,
     # Futures markets (routers/markets.py)
     "market_buy":      True,
     "market_sell":     True,
