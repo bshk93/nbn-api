@@ -7,7 +7,7 @@ nearly everything in it already is: bets are public on /bet, donations on
 from fastapi import APIRouter, HTTPException, Query
 
 from .auth import load_members
-from . import bets, invest, markets, wallet
+from . import bets, invest, markets, nfl_bets, wallet
 
 router = APIRouter()
 
@@ -17,7 +17,7 @@ router = APIRouter()
 GAMES: dict[str, set[str]] = {
     "stocks":  {"invest"},
     "futures": {"market_buy", "market_sell", "market_payout", "market_refund"},
-    "bets":    {"wager", "payout", "bet_refund"},
+    "bets":    {"wager", "payout", "bet_refund", "nfl_wager", "nfl_payout", "nfl_refund"},
 }
 
 # Where every NB¥ a member has came from or went, one column each on /nbyen's
@@ -53,6 +53,14 @@ CORRECTS: dict[str, str] = {
 }
 
 
+def _sum(*dicts: dict[str, float]) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for d in dicts:
+        for k, v in d.items():
+            out[k] = round(out.get(k, 0.0) + v, 2)
+    return out
+
+
 def _source(r: dict) -> str:
     kind = CORRECTS.get(r.get("ref") or "", r["kind"]) if r["kind"] == "admin" else r["kind"]
     return _SOURCE_OF.get(kind, "other")
@@ -66,7 +74,7 @@ def net_worth_rows() -> list[dict]:
     members = load_members()
     bal = wallet.balances()
     held = {"stocks": invest.open_holdings(), "futures": markets.open_holdings(),
-            "bets": bets.open_stakes()}
+            "bets": _sum(bets.open_stakes(), nfl_bets.open_stakes())}
     flow: dict[str, dict[str, float]] = {g: {} for g in GAMES}
     src: dict[str, dict[str, float]] = {}
     for r in wallet.read_ledger():
