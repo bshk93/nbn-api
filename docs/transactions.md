@@ -506,6 +506,14 @@ endpoints. A team's owner submits a few types themselves under
 signings, stashes, qualifying offers); each is the same validator and apply as
 the office's, with the team taken from the member's role.
 
+`GET /api/trade-locks` (public, `routers/trade_locks.py`) lists the players
+§ 4.5 bars from a trade today — the six-month extension freeze and the
+free-agent signing window — as `{date, players: {slug: {until, reason,
+locks[]}}}`. The trade builder (`/trade`) greys those players out before
+they're ticked. It calls `_extension_freeze` and `_fa_signing_window`, the
+helpers the two trade checks use, so it can't list a player the check would
+pass or miss one it would refuse (`tests/test_trade_locks.py`).
+
 ## Deleting a transaction
 
 `DELETE /api/transactions/{id}` removes the record from `transactions.json` but **does not reverse the bio/roster mutations**. Use it only to clean up test entries or mistakes where you've already manually corrected the data.
