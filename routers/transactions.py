@@ -4614,6 +4614,21 @@ def _validate_guarantee(details: GuaranteeDetails, ctx: dict) -> list[CheckResul
     return []
 
 
+def _extension_freeze(slug: str, index: dict) -> Optional[tuple[str, datetime]]:
+    """(announced date, freeze end) of `slug`'s latest extension, or None.
+    § 4.5 / § 6.2 rule 11's six months run from the announcement. Shared by
+    the trade check below and GET /api/trade-locks, so the two can't differ."""
+    ext_dates = [d for d, kind, _ in index.get(slug, []) if kind == "extension" and d]
+    if not ext_dates:
+        return None
+    last = max(ext_dates)
+    try:
+        announced = datetime.strptime(last, "%Y-%m-%d")
+    except ValueError:
+        return None
+    return last, _add_months(announced, 6)
+
+
 def _check_extension_trade_restriction(details: TradeIn, ctx: dict) -> list[CheckResult]:
     """§ 4.5 / § 6.2 rule 11: a player may not be traded for six months from
     the announcement date of an extension they signed. A trade-side check by
@@ -4636,15 +4651,10 @@ def _check_extension_trade_restriction(details: TradeIn, ctx: dict) -> list[Chec
     players = sorted({a.slug for xfer in details.transfers for a in xfer.assets
                       if a.type == "player" and a.slug})
     for slug in players:
-        ext_dates = [d for d, kind, _ in index.get(slug, []) if kind == "extension" and d]
-        if not ext_dates:
+        freeze = _extension_freeze(slug, index)
+        if not freeze:
             continue
-        last = max(ext_dates)
-        try:
-            announced = datetime.strptime(last, "%Y-%m-%d")
-        except ValueError:
-            continue
-        freeze_until = _add_months(announced, 6)
+        last, freeze_until = freeze
         check_id = f"extension_trade_freeze_{slug}"
         if trade_date < freeze_until:
             checks.append(CheckResult(
@@ -4707,6 +4717,22 @@ def _fa_signing_dates() -> dict[str, list[str]]:
 _FA_SIGN_CACHE: dict = {"key": None, "dates": {}}
 
 
+def _fa_signing_window(slug: str, trade_date: str,
+                      signings: dict[str, list[str]]) -> Optional[tuple[str, str, str, str]]:
+    """(signed, day 90, Dec 15, eligible) for `slug`'s latest free-agent
+    signing on or before `trade_date`, or None if there is none. Shared by
+    the trade check below and GET /api/trade-locks."""
+    prior = [d for d in signings.get(slug, []) if d <= trade_date]
+    if not prior:
+        return None
+    signed = prior[-1]
+    ninety = (datetime.strptime(signed, "%Y-%m-%d") + timedelta(days=90)).strftime("%Y-%m-%d")
+    # "The trade window opens on whichever date is later" — Dec 15
+    # itself, as in the NBA, and day 90 itself.
+    dec15 = f"{_season_start(_season_for_date(signed)) + 2000}-12-15"
+    return signed, ninety, dec15, max(ninety, dec15)
+
+
 def _check_fa_signing_trade_restriction(details: TradeIn, ctx: dict) -> list[CheckResult]:
     """§ 4.5: a player signed as a free agent can't be traded until both 90
     days have passed since the signing and December 15 of that season has
@@ -4726,15 +4752,10 @@ def _check_fa_signing_trade_restriction(details: TradeIn, ctx: dict) -> list[Che
             if not slug or slug in seen:
                 continue
             seen.add(slug)
-            prior = [d for d in signings.get(slug, []) if d <= trade_date]
-            if not prior:
+            window = _fa_signing_window(slug, trade_date, signings)
+            if not window:
                 continue
-            signed = prior[-1]
-            ninety = (datetime.strptime(signed, "%Y-%m-%d") + timedelta(days=90)).strftime("%Y-%m-%d")
-            # "The trade window opens on whichever date is later" — Dec 15
-            # itself, as in the NBA, and day 90 itself.
-            dec15 = f"{_season_start(_season_for_date(signed)) + 2000}-12-15"
-            eligible = max(ninety, dec15)
+            signed, ninety, dec15, eligible = window
             name = _display_name((ctx.get("bios") or {}).get(slug, {}).get("name", "")) or slug
             if trade_date < eligible:
                 checks.append(CheckResult(

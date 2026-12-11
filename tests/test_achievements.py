@@ -156,14 +156,19 @@ closers = [r for r in rows if r[2] == "closer"]
 check("the fourth win's best Game Score on the winners is the Closer",
       [(r[0], r[6]) for r in closers] == [("better-one", "2021-05-04")])
 
-print("live data")
-live = a.achievements(DATA_DIR)
-check(f"runs ({len(live)} awards)", len(live) > 100)
-check("every KEY is in the catalog", {r[2] for r in live} <= set(a.KEYS))
-seasons_csv = DATA_DIR / "derived" / "players" / "player_seasons.csv"
-known = {r["SLUG"] for r in csv.DictReader(seasons_csv.open())} if seasons_csv.exists() else set()
-missing = {r[0] for r in live} - known
-check(f"every SLUG is in player_seasons.csv ({len(missing)} missing)", known and not missing)
+# The real box scores: only where they exist (the box). In CI or on a laptop
+# the fixtures above still run, and this section says it was skipped.
+if (DATA_DIR / "player-bios.json").exists():
+    print("live data")
+    live = a.achievements(DATA_DIR)
+    check(f"runs ({len(live)} awards)", len(live) > 100)
+    check("every KEY is in the catalog", {r[2] for r in live} <= set(a.KEYS))
+    seasons_csv = DATA_DIR / "derived" / "players" / "player_seasons.csv"
+    known = {r["SLUG"] for r in csv.DictReader(seasons_csv.open())} if seasons_csv.exists() else set()
+    missing = {r[0] for r in live} - known
+    check(f"every SLUG is in player_seasons.csv ({len(missing)} missing)", known and not missing)
+else:
+    print(f"live data: SKIPPED (no data dir at {DATA_DIR})")
 
 if FAILS:
     print(f"\n{len(FAILS)} FAILED")
