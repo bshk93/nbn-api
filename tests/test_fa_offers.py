@@ -1337,6 +1337,34 @@ raises("…and his review is history again", 404,
 check("a pool player's review carries no left_pool flag",
       fa.review_player("young-rfa", HEAD)["left_pool"] is None)
 
+# ── A voided FA contract reopens the player ─────────────────────────────────
+# McGowens, Dec 2026: the board awarded MIA a two-way, it was voided under
+# § 2.2, and he sat closed with an expired clock so no team could offer again.
+print("\nreopen after void")
+saved_mode = STATE["mode"]
+STATE["mode"] = "ffa"
+STATE["players"]["voided-ufa"] = {
+    "status": "closed", "round_id": "ffa-old", "subcommittee": [],
+    "ffa": {"started_at": "2026-12-03T00:00:00+00:00", "deadline": "2026-12-05T00:00:00+00:00"}}
+BALLOTS["voided-ufa"] = {"ffa-old": {"ballots": {}, "final": {"winner": {"key": "x", "txn_id": "won-txn"}}}}
+check("a void of some other contract leaves him alone",
+      fa.reopen_after_void("voided-ufa", "older-txn", HEAD) is False
+      and STATE["players"]["voided-ufa"]["status"] == "closed")
+check("a void with no contract id leaves him alone",
+      fa.reopen_after_void("voided-ufa", None, HEAD) is False)
+check("voiding the contract the board awarded reopens him",
+      fa.reopen_after_void("voided-ufa", "won-txn", HEAD) is True)
+vp = STATE["players"]["voided-ufa"]
+check("...open, with the expired clock cleared", vp["status"] == "open" and vp["ffa"] is None)
+check("...and the history says why", "voided" in STATE["history"][-1].get("reason", ""))
+check("a player the board never saw is left alone",
+      fa.reopen_after_void("nobody-ufa", "won-txn", HEAD) is False)
+STATE["mode"] = "closed"
+STATE["players"]["voided-ufa"]["status"] = "closed"
+check("nothing reopens while free agency is closed",
+      fa.reopen_after_void("voided-ufa", "won-txn", HEAD) is False)
+STATE["mode"] = saved_mode
+
 print("\n" + ("=" * 40))
 if FAILS:
     print(f"FAILURES: {FAILS}")
