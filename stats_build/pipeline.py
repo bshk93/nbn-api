@@ -163,15 +163,32 @@ def _read_rows(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(fh))
 
 
+# A game that is played and box-scored but counts for nothing: the NBA Cup
+# final, which (as in the NBA, and as in 2K's own standings) is left out of the
+# regular-season record and stats. Its rows stay in the regular-season file,
+# tagged `gametype=CUP`, so the box score and the Cup bracket still have them.
+# Every reader that adds games up skips them through `counts`.
+EXHIBITION_GAMETYPES = frozenset({"CUP"})
+
+
+def counts(row: dict) -> bool:
+    """False for an exhibition row (the Cup final), which no record or stat includes."""
+    return (row.get("gametype") or "").strip().upper() not in EXHIBITION_GAMETYPES
+
+
 def load_allstats(data_dir: Path, playoffs: bool = False) -> list[tuple[str, list[dict[str, str]]]]:
-    """Every season file on disk, as (season label, rows), in filename order."""
+    """Every season file on disk, as (season label, rows), in filename order.
+
+    Exhibition rows (`counts`) are dropped here, which keeps them out of
+    everything the build derives: standings, player seasons, highs, advanced.
+    """
     pattern = "allstats-playoffs-*.csv" if playoffs else "allstats-[0-9]*.csv"
     out = []
     for path in sorted(data_dir.glob(pattern)):
         season = _season_label(path.name, playoffs)
         if season is None:          # R's `filter(!is.na(SEASON))`
             continue
-        out.append((season, _read_rows(path)))
+        out.append((season, [r for r in _read_rows(path) if counts(r)]))
     return out
 
 

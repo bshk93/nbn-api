@@ -172,7 +172,8 @@ def _num(v: float) -> str:
 
 def _read(path: Path) -> list[Game]:
     with path.open(newline="", encoding="utf-8") as fh:
-        games = [Game(r) for r in csv.DictReader(fh) if r.get("PLAYER") and r.get("DATE")]
+        games = [Game(r) for r in csv.DictReader(fh)
+                 if r.get("PLAYER") and r.get("DATE") and pipeline.counts(r)]
     games.sort(key=lambda g: (g.date, g.slug))
     return games
 

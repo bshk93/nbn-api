@@ -38,6 +38,8 @@ from typing import Optional
 
 from PIL import Image, ImageDraw
 
+from stats_build.pipeline import counts
+
 from .constants import DATA_DIR, DERIVED_DIR, TEAM_NAMES
 
 CARD_W, CARD_H = 1200, 675
@@ -204,7 +206,8 @@ def _team_games(spec, ctx) -> dict:
     if path.exists():
         with path.open(newline="") as fh:
             for r in csv.DictReader(fh):
-                if r.get("TEAM", "").strip() == team and r.get("DATE", "") <= ctx["date"]:
+                if (r.get("TEAM", "").strip() == team and r.get("DATE", "") <= ctx["date"]
+                        and counts(r)):
                     games.setdefault(r["DATE"], r)
     dates = sorted(games)
     if len(dates) < 3:

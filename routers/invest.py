@@ -134,6 +134,8 @@ from . import wallet
 import httpx
 from pathlib import Path
 
+from stats_build.pipeline import counts
+
 from .game_highs import iter_raw_files
 
 
@@ -238,7 +240,7 @@ def _load_game_data() -> list[dict]:
         for row in reader:
             team = row.get("TEAM", "").strip()
             date = row.get("DATE", "").strip()
-            if not team or not date or team == "TEAM":
+            if not team or not date or team == "TEAM" or not counts(row):
                 continue
             key = (team, date)
             if key in seen:
