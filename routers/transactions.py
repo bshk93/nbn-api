@@ -876,6 +876,21 @@ def _apply_void_player(details: VoidPlayerDetails, txn_date: str, info: dict,
     return team
 
 
+def _reopen_fa_after_void(slug: str, info: dict) -> None:
+    """If the voided contract was one the FA board awarded, put the player back
+    up for offers (`free_agency.reopen_after_void`). The void doesn't touch
+    `contracts`, so the last one is still the contract it just undid."""
+    from .free_agency import reopen_after_void  # free_agency imports this module
+    contracts = (load_player_bios().get(slug) or {}).get("contracts") or []
+    if contracts:
+        try:
+            reopen_after_void(slug, contracts[-1].get("txn_id"), info)
+        except Exception:
+            # The void is already on the ledger; a failed reopen leaves the
+            # head's manual one, which is what existed before.
+            logger.exception("FA reopen after void failed for %s", slug)
+
+
 def _apply_set_hard_cap(details: SetHardCapDetails, txn_date: str, info: dict, txn_id: Optional[str] = None) -> str:
     """Manually sets or clears a team's hard-cap level for the season, through
     the transaction log instead of the silent PUT /api/team-state side door
@@ -7411,6 +7426,8 @@ def create_transaction(body: TransactionIn, info: dict = Depends(require_role("r
         # #waivers, like a release — it is relayed into #roster-log, which is
         # how the void reaches the office's log (roster_move_notify).
         announce_roster_move(txn)
+        if not stored_details.get("keep_rights"):
+            _reopen_fa_after_void(stored_details["player"], info)
     if body.type == "offer_sheet":
         notify_offer_sheet_received(stored_details)
     elif body.type == "offer_sheet_decision":

@@ -1223,6 +1223,50 @@ def set_player_state(slug: str, body: PlayerStateIn,
     return result
 
 
+def reopen_after_void(slug: str, voided_txn_id: Optional[str], info: dict) -> bool:
+    """Reopen a player whose board-awarded contract was just voided. True if it did.
+
+    A void puts the player back in the pool, but his entry still reads closed
+    with an expired clock, so every new offer on him was refused ("the FFA
+    window on this player closed") and no team could bid at all. McGowens sat
+    like that for nine days in Dec 2026 after his MIA two-way was voided under
+    § 2.2. This is the same reopen the head does by hand (`PUT
+    /api/fa/players/{slug}` with `status: "open"`): clear the clock so the next
+    submitted offer starts a fresh window and round.
+
+    Only for a contract this board awarded — the voided signing must be the
+    winner recorded on the player's current ballot. A void of anything else
+    (a retirement, an old deal) is not a free agency matter. Rounds mode with
+    no open round is left to the head, as the manual reopen would refuse it.
+    """
+    if not voided_txn_id:
+        return False
+    with _fa_lock:
+        state = _load_state()
+        entry = state["players"].get(slug)
+        if state.get("mode") == "closed" or not entry or not entry.get("round_id"):
+            return False
+        winner = (_ballot_node(_load_ballots(), slug, entry["round_id"]).get("final") or {}).get("winner") or {}
+        if winner.get("txn_id") != voided_txn_id:
+            return False
+        if state["mode"] == "rounds":
+            rnd = _current_round(state)
+            if not rnd or rnd.get("closed_at"):
+                return False
+            entry["round_id"] = rnd["id"]
+        was = entry.get("status")
+        entry["status"] = "open"
+        entry["ffa"] = None
+        entry["opened_at"] = _now()
+        entry["opened_by"] = info["name"]
+        state.setdefault("history", []).append(
+            {"at": _now(), "by": info["name"], "action": "player", "player": slug,
+             "from": was, "to": "open", "reason": f"contract {voided_txn_id} voided"})
+        _save_state(state)
+    log_write(info, f"fa/players/{slug} reopened — its FA contract {voided_txn_id} was voided")
+    return True
+
+
 # ── offers ────────────────────────────────────────────────────────────────────
 
 def _require_team_role(info: dict, team: str):

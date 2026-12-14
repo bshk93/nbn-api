@@ -503,6 +503,25 @@ def _game_findings(filename: str, rows: list[dict], home_team: str, away_team: s
     return out
 
 
+def _is_cup_final(date: str, home_team: str, away_team: str, season: str) -> bool:
+    """Whether the schedule names this game the NBA Cup final.
+
+    Read the way `nba-cup.js` reads a note: it mentions the Cup, isn't a
+    quarterfinal or semifinal, and says final(s) or championship. The
+    semifinals ("NBN Cup Semi Finals") do count, as in the NBA; only the final
+    doesn't.
+    """
+    from .schedule import _load as load_schedule
+    for g in load_schedule(season).get("games", []):
+        if g.get("date") != date or {g.get("home_team"), g.get("away_team")} != {home_team, away_team}:
+            continue
+        note = (g.get("note") or "").lower()
+        if ("cup" in note and "quarter" not in note and "semi" not in note
+                and re.search(r"\bfinals?\b|championship", note)):
+            return True
+    return False
+
+
 # ── Routes ────────────────────────────────────────────────────────────────────
 
 @router.post("/api/boxscore/commit")
@@ -543,6 +562,13 @@ def commit_boxscore(body: BoxscoreCommitRequest, info: dict = Depends(require_an
             "W" if body.away_pts > body.home_pts else "L",
             game_type, body.game_num, body.round_num, bios,
         ))
+
+    if not is_playoff and _is_cup_final(body.date, home_team, away_team, body.season):
+        # Played and box-scored like any regular-season game, but it counts for
+        # nothing (stats_build.pipeline.counts). Tagged from the schedule so
+        # whoever commits the final doesn't have to know.
+        for row in new_rows:
+            row["gametype"] = "CUP"
 
     path = allstats_path(body.season, game_type)
     findings = _game_findings(path.name, new_rows, home_team, away_team)
