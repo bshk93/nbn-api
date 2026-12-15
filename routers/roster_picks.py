@@ -2,7 +2,7 @@ import os
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -280,6 +280,8 @@ class PickEntry(BaseModel):
     round: str    # "1st" or "2nd"
     team: str = "Own"   # origin from picks CSV (e.g. "Own", "from NYK")
     notes: str = ""
+    # Trading block only: how keen the team is to move it (see STANCES).
+    stance: Literal["shopping", "listening"] = "listening"
 
 
 @router.put("/api/picks/{year}/{rnd}/{orig}")
@@ -356,11 +358,40 @@ def delete_pick(year: int, rnd: int, orig: str, info: dict = Depends(require_rol
 
 # ── Trading Block ──────────────────────────────────────────────────────────────
 
+# A listed asset's stance: "shopping" means the team wants him gone,
+# "listening" means available for the right price. An entry saved before
+# stances existed reads as listening. "Off limits" is not a stance on a listed
+# entry: those live in the block's own `off_limits` lists, so nothing that
+# reads `players`/`picks` as "available" (the nudge, the Discord post, the
+# team page's on-block badge) can mistake an untouchable for a listing.
+STANCES = ("shopping", "listening")
+DEFAULT_STANCE = "listening"
+
+# The team-wide motive: where the team is heading, and what it wants to do
+# with its payroll. Each is one choice or unset.
+MOTIVE_DIRECTIONS = ("buying", "retooling", "selling")
+MOTIVE_SALARY = ("take_on", "shed")
+
+
+def _with_stance(entries: list) -> list:
+    for e in entries:
+        if e.get("stance") not in STANCES:
+            e["stance"] = DEFAULT_STANCE
+    return entries
+
+
 def _normalize_team_block(raw) -> dict:
-    """Coerce legacy flat-array format to {players, picks} shape."""
+    """Coerce legacy flat-array format to the full block shape:
+    {players, picks, off_limits: {players, picks}, motive}."""
     if isinstance(raw, list):
-        return {"players": raw, "picks": []}
-    return {"players": raw.get("players", []), "picks": raw.get("picks", [])}
+        raw = {"players": raw}
+    off = raw.get("off_limits") or {}
+    return {
+        "players": _with_stance(raw.get("players", [])),
+        "picks": _with_stance(raw.get("picks", [])),
+        "off_limits": {"players": off.get("players", []), "picks": off.get("picks", [])},
+        "motive": raw.get("motive") or None,
+    }
 
 
 def load_trading_block() -> dict:
@@ -377,6 +408,24 @@ def save_trading_block(data: dict):
 class TradingBlockEntry(BaseModel):
     player: str
     notes: str = ""
+    stance: Literal["shopping", "listening"] = "listening"
+
+
+class OffLimitsPlayer(BaseModel):
+    player: str
+    notes: str = ""
+
+
+class OffLimitsPick(BaseModel):
+    year: int
+    round: str
+    team: str = "Own"
+    notes: str = ""
+
+
+class OffLimits(BaseModel):
+    players: list[OffLimitsPlayer] = []
+    picks: list[OffLimitsPick] = []
 
 
 def _carry_block_fields(entry: dict, old: Optional[dict]) -> dict:
@@ -397,6 +446,9 @@ def _carry_block_fields(entry: dict, old: Optional[dict]) -> dict:
 class TeamTradeBlock(BaseModel):
     players: list[TradingBlockEntry] = []
     picks: list[PickEntry] = []
+    # None keeps what is stored, so a client that predates off-limits can't
+    # wipe them by saving its block.
+    off_limits: Optional[OffLimits] = None
     # Not persisted — see the diff/notify block below. Off by default: most
     # tradeblock edits are routine roster management, not news.
     notify_discord: bool = False
@@ -427,7 +479,7 @@ def put_trading_block(
     from .players import _block_key
     data = load_trading_block()
     old_block = _normalize_team_block(data.get(team, []))
-    new_block = body.model_dump(exclude={"notify_discord"})
+    new_block = body.model_dump(exclude={"notify_discord", "off_limits"})
     # One entry per player, however the name is cased (see _block_key).
     old_by_key = {_block_key(e.get("player")): e for e in old_block["players"]}
     seen, players = set(), []
@@ -436,6 +488,34 @@ def put_trading_block(
             seen.add(_block_key(e["player"]))
             players.append(_carry_block_fields(e, old_by_key.get(_block_key(e["player"]))))
     new_block["players"] = players
+
+    if body.off_limits is None:
+        off = old_block["off_limits"]
+    else:
+        old_off = {_block_key(e.get("player")): e for e in old_block["off_limits"]["players"]}
+        off_players, off_seen = [], set()
+        for e in body.off_limits.players:
+            k = _block_key(e.player)
+            if k in off_seen:
+                continue
+            off_seen.add(k)
+            entry = e.model_dump()
+            entry["added_at"] = (old_off.get(k) or {}).get("added_at") or league_today_str()
+            off_players.append(entry)
+        old_off_picks = {_pick_key(p): p for p in old_block["off_limits"]["picks"]}
+        off_picks = []
+        for p in body.off_limits.picks:
+            entry = p.model_dump()
+            entry["added_at"] = (old_off_picks.get(_pick_key(p)) or {}).get("added_at") or league_today_str()
+            off_picks.append(entry)
+        off = {"players": off_players, "picks": off_picks}
+    # Listed and off limits at once is a contradiction, not a preference.
+    both = seen & {_block_key(e.get("player")) for e in off["players"]}
+    both_picks = {_pick_key(p) for p in body.picks} & {_pick_key(p) for p in off["picks"]}
+    if both or both_picks:
+        raise HTTPException(status_code=422, detail="An asset can't be on the block and off limits at once")
+    new_block["off_limits"] = off
+    new_block["motive"] = old_block["motive"]
     data[team] = new_block
     save_trading_block(data)
     n_players = len(new_block["players"])
@@ -460,6 +540,7 @@ def put_trading_block(
 
 class TradingBlockPlayerIn(BaseModel):
     notes: str = ""
+    stance: Literal["shopping", "listening"] = "listening"
 
 
 def _require_block_write(info: dict, team: str) -> str:
@@ -511,9 +592,13 @@ def put_trading_block_player(
     if entry:
         entry["player"] = name
         entry["notes"] = body.notes
+        entry["stance"] = body.stance
         _carry_block_fields(entry, dict(entry))
     else:
-        block["players"].append(_carry_block_fields({"player": name, "notes": body.notes}, None))
+        block["players"].append(_carry_block_fields({"player": name, "notes": body.notes, "stance": body.stance}, None))
+    # Listing a player lifts any off-limits tag on him.
+    block["off_limits"]["players"] = [e for e in block["off_limits"]["players"]
+                                      if _block_key(e.get("player")) != _block_key(name)]
     data[team] = block
     save_trading_block(data)
     log_write(info, f"PUT trading-block/{team}/player — {name}")
@@ -533,10 +618,40 @@ def delete_trading_block_player(team: str, slug: str, info: dict = Depends(get_t
     block = _normalize_team_block(data.get(team, []))
     from .players import _block_key
     block["players"] = [e for e in block["players"] if _block_key(e.get("player")) != _block_key(name)]
+    block["off_limits"]["players"] = [e for e in block["off_limits"]["players"]
+                                      if _block_key(e.get("player")) != _block_key(name)]
     data[team] = block
     save_trading_block(data)
     log_write(info, f"DELETE trading-block/{team}/player — {name}")
     return {"ok": True, "player": name, "on_block": False}
+
+
+class TeamMotiveIn(BaseModel):
+    direction: Optional[Literal["buying", "retooling", "selling"]] = None
+    salary: Optional[Literal["take_on", "shed"]] = None
+    note: str = ""
+
+
+@router.put("/api/trading-block/{team}/motive")
+def put_trading_block_motive(team: str, body: TeamMotiveIn, info: dict = Depends(get_token_info)):
+    """Set (or clear) a team's league-visible motive: buying / retooling /
+    selling, and taking on or shedding salary. Its own endpoint so it never
+    races the whole-block PUT. Everything unset clears it."""
+    team = _require_block_write(info, team)
+    note = body.note.strip()[:200]
+    data = load_trading_block()
+    block = _normalize_team_block(data.get(team, []))
+    if body.direction or body.salary or note:
+        block["motive"] = {
+            "direction": body.direction, "salary": body.salary, "note": note,
+            "updated_at": league_today_str(),
+        }
+    else:
+        block["motive"] = None
+    data[team] = block
+    save_trading_block(data)
+    log_write(info, f"PUT trading-block/{team}/motive — {body.direction or '-'} / {body.salary or '-'}")
+    return {"ok": True, "motive": block["motive"]}
 
 
 # ── Stale-block nudge buttons ─────────────────────────────────────────────────

@@ -1,0 +1,134 @@
+"""Trading-block stances, off-limits assets and the team motive.
+
+A listed player or pick is "shopping" or "listening" (old entries read as
+listening). Off-limits assets live in their own lists so nothing that reads the
+block as "available" sees them. The motive is a team-wide direction and salary
+aim, set on its own endpoint.
+
+Every read and write goes through patched loaders, so nothing touches the live
+data directory.
+
+    venv/bin/python -m tests.test_tradeblock_stance
+"""
+from __future__ import annotations
+
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from fastapi import HTTPException  # noqa: E402
+from pydantic import ValidationError  # noqa: E402
+
+import routers.players as pl  # noqa: E402
+import routers.roster_picks as rp  # noqa: E402
+
+FAILS = []
+
+
+def check(name, cond, extra=""):
+    print(f"  [{'ok' if cond else 'FAIL'}] {name}{(' — ' + str(extra)) if extra else ''}")
+    if not cond:
+        FAILS.append(name)
+
+
+BIOS = {"mccain-jared": {"name": "MCCAIN, JARED"}, "okoro-isaac": {"name": "OKORO, ISAAC"}}
+STORE: dict = {}
+INFO = {"name": "Tester", "roles": ["admin"]}
+
+rp.load_trading_block = lambda: {t: rp._normalize_team_block(v) for t, v in STORE.items()}
+rp.save_trading_block = lambda data: STORE.update(data)
+rp.log_write = lambda *a, **k: None
+rp.read_csv = lambda path: (["SLUG"], [{"SLUG": s} for s in BIOS])
+_tmp = Path(tempfile.mkdtemp())
+(_tmp / "gsw-roster.csv").write_text("SLUG\n")
+rp.DATA_DIR = _tmp
+pl.load_player_bios = lambda: BIOS
+
+
+def gsw():
+    return rp._normalize_team_block(STORE["GSW"])
+
+
+print("\nold entries")
+STORE.clear()
+STORE["GSW"] = {"players": [{"player": "Jared McCain", "notes": ""}], "picks": [{"year": 2027, "round": "1st", "team": "Own"}]}
+b = gsw()
+check("a player saved before stances reads as listening", b["players"][0]["stance"] == "listening")
+check("so does a pick", b["picks"][0]["stance"] == "listening")
+check("off limits is empty, not missing", b["off_limits"] == {"players": [], "picks": []})
+check("no motive reads as None", b["motive"] is None)
+
+print("\nwhole-block save")
+STORE.clear()
+rp.put_trading_block("GSW", rp.TeamTradeBlock(
+    players=[{"player": "Jared McCain", "stance": "shopping"}],
+    picks=[{"year": 2027, "round": "2nd", "stance": "shopping"}],
+    off_limits={"players": [{"player": "Isaac Okoro"}], "picks": [{"year": 2028, "round": "1st"}]},
+), INFO)
+b = gsw()
+check("stance is kept", b["players"][0]["stance"] == "shopping" and b["picks"][0]["stance"] == "shopping")
+check("off-limits player is stored apart from the listing",
+      [e["player"] for e in b["off_limits"]["players"]] == ["Isaac Okoro"] and len(b["players"]) == 1)
+check("off-limits entries are dated", bool(b["off_limits"]["players"][0].get("added_at")))
+check("off-limits pick is stored", b["off_limits"]["picks"][0]["year"] == 2028)
+
+try:
+    rp.TeamTradeBlock(players=[{"player": "Jared McCain", "stance": "desperate"}])
+    check("an unknown stance is rejected", False)
+except ValidationError:
+    check("an unknown stance is rejected", True)
+
+rp.put_trading_block("GSW", rp.TeamTradeBlock(players=[{"player": "Jared McCain"}]), INFO)
+check("a save that sends no off_limits keeps them", len(gsw()["off_limits"]["players"]) == 1)
+
+try:
+    rp.put_trading_block("GSW", rp.TeamTradeBlock(
+        players=[{"player": "Isaac Okoro"}], off_limits={"players": [{"player": "isaac okoro"}]}), INFO)
+    check("listed and off limits at once is refused", False)
+except HTTPException as e:
+    check("listed and off limits at once is refused", e.status_code == 422)
+
+print("\nmotive")
+rp.put_trading_block_motive("GSW", rp.TeamMotiveIn(direction="selling", salary="shed", note=" vets for picks "), INFO)
+m = gsw()["motive"]
+check("motive is stored", m["direction"] == "selling" and m["salary"] == "shed" and m["note"] == "vets for picks", m)
+check("motive is dated", bool(m.get("updated_at")))
+rp.put_trading_block("GSW", rp.TeamTradeBlock(players=[]), INFO)
+check("a block save keeps the motive", gsw()["motive"] and gsw()["motive"]["direction"] == "selling")
+rp.put_trading_block_motive("GSW", rp.TeamMotiveIn(), INFO)
+check("clearing every field clears the motive", gsw()["motive"] is None)
+try:
+    rp.TeamMotiveIn(salary="hoard")
+    check("an unknown salary aim is rejected", False)
+except ValidationError:
+    check("an unknown salary aim is rejected", True)
+
+print("\nper-player endpoints")
+STORE.clear()
+STORE["GSW"] = {"players": [], "picks": [], "off_limits": {"players": [{"player": "Jared McCain"}], "picks": []}}
+rp.put_trading_block_player("GSW", "mccain-jared", rp.TradingBlockPlayerIn(stance="shopping"), INFO)
+b = gsw()
+check("listing an off-limits player lifts the tag", b["off_limits"]["players"] == [])
+check("and lists him with the stance given", b["players"][0]["stance"] == "shopping")
+
+STORE["GSW"] = {"players": [], "picks": [], "off_limits": {"players": [{"player": "Jared McCain"}], "picks": []}}
+rp.delete_trading_block_player("GSW", "mccain-jared", INFO)
+check("removing a player clears off limits too", gsw()["off_limits"]["players"] == [])
+
+print("\nscrub after a trade")
+STORE.clear()
+STORE["GSW"] = {"players": [{"player": "Isaac Okoro"}], "picks": [],
+                "off_limits": {"players": [{"player": "Jared McCain"}], "picks": []},
+                "motive": {"direction": "buying", "salary": None, "note": ""}}
+pl._scrub_trading_block({"GSW": {"mccain-jared"}}, BIOS)
+b = gsw()
+check("a traded off-limits player comes off", b["off_limits"]["players"] == [])
+check("the listing and motive are untouched",
+      [e["player"] for e in b["players"]] == ["Isaac Okoro"] and b["motive"]["direction"] == "buying")
+
+print()
+if FAILS:
+    print(f"{len(FAILS)} FAILED: {FAILS}")
+    sys.exit(1)
+print("all passed")
