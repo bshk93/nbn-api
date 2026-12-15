@@ -23,7 +23,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from .constants import NBNFL_FILE, _nbnfl_lock
+from .constants import NBNFL_FILE, NBNFL_LEAGUE_MEMBERS_FILE, _nbnfl_lock
 from .storage import _load_json, _save_json, log_write
 from .auth import require_role
 
@@ -140,6 +140,31 @@ def _check_game(home: str, away: str, date: str, home_score: int, away_score: in
 @router.get("/api/nbnfl/teams")
 def list_teams():
     return {"my_team": MY_TEAM, "teams": [{"abbr": abbr, **info} for abbr, info in NFL_TEAMS.items()]}
+
+
+@router.get("/api/nbnfl/members")
+def list_league_members():
+    """The whole NBNFL league's Members list, read-only, for nbn.today/members.
+
+    The list belongs to nbnfl-api (its `members` part, edited on
+    nfl.nbn.today); this is a projection of it, never a second copy. Only
+    name, team, role and join date go out: the list's `contact` handles and
+    free-text `notes` stay on his site. Names match NBN member names, which
+    is how nbnfl-api decides who may save there too.
+    """
+    raw = _load_json(NBNFL_LEAGUE_MEMBERS_FILE, [])
+    members = []
+    for m in raw if isinstance(raw, list) else []:
+        if not isinstance(m, dict) or not str(m.get("name") or "").strip():
+            continue
+        team = str(m.get("teamId") or "").upper()
+        members.append({
+            "name": m["name"].strip(),
+            "team": team if team in NFL_TEAMS else None,
+            "role": str(m.get("role") or "").strip(),
+            "joined": m.get("joined") or None,
+        })
+    return {"teams": [{"abbr": abbr, **info} for abbr, info in NFL_TEAMS.items()], "members": members}
 
 
 @router.get("/api/nbnfl/games")

@@ -138,6 +138,11 @@ YOUTUBE_VODS_FILE = DATA_DIR / "youtube-vods.json"
 # away_score, stats: [{player, team, category, stats: {...}}]}] }. Every stat
 # line is that team's; totals are computed by the page. See routers/nbnfl.py.
 NBNFL_FILE = DATA_DIR / "nbnfl.json"
+# The whole NBNFL league's Members list — who runs which team there. Owned and
+# written by nbnfl-api (nfl.nbn.today, the commissioner edits it on his own
+# Members page); this API only reads it, for /members. See routers/nbnfl.py.
+NBNFL_LEAGUE_MEMBERS_FILE = Path(os.environ.get(
+    "NBNFL_LEAGUE_DIR", "/var/lib/nothingbutnfl/league")) / "parts" / "members.json"
 # IRL feed — real-world game logs for the players on a fantasy roster, kept
 # entirely apart from NBN's own stats. The rosters are hand-kept (sport →
 # roster key → players with their ESPN id); the cache is one file per player,
