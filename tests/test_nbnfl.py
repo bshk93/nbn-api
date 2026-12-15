@@ -163,6 +163,27 @@ remaining = c.get("/api/nbnfl/games").json()
 check("games: one left after the delete", len(remaining) == 1)
 
 
+print("league members (read-only projection of nbnfl-api's members part)")
+import json as _json  # noqa: E402
+_mf = Path(tempfile.mkdtemp(prefix="nbn-nbnfl-members-")) / "members.json"
+nbnfl.NBNFL_LEAGUE_MEMBERS_FILE = _mf
+r = c.get("/api/nbnfl/members")
+check("missing file -> empty list, not an error", r.status_code == 200 and r.json()["members"] == [])
+check("all 32 teams come with it", len(r.json()["teams"]) == 32)
+_mf.write_text(_json.dumps([
+    {"id": "x", "name": "Rodney McDoom", "teamId": "DET", "role": "Commissioner",
+     "contact": "@secret", "notes": "private", "joined": "2023-09-16"},
+    {"id": "y", "name": "  Waiter ", "teamId": "", "role": "Waitlist"},
+    {"id": "z", "name": "Ghost", "teamId": "XYZ", "role": "Owner"},
+    {"id": "w", "name": "", "teamId": "CIN", "role": "Owner"},
+    "not a member",
+]))
+ms = c.get("/api/nbnfl/members").json()["members"]
+check("blank names and non-objects dropped", [m["name"] for m in ms] == ["Rodney McDoom", "Waiter", "Ghost"])
+check("contact and notes never leave", all(set(m) == {"name", "team", "role", "joined"} for m in ms))
+check("unknown team reads as none", ms[1]["team"] is None and ms[2]["team"] is None)
+check("role and join date kept", ms[0]["role"] == "Commissioner" and ms[0]["joined"] == "2023-09-16")
+
 print()
 if FAILS:
     print(f"{len(FAILS)} FAILED: {FAILS}")
