@@ -428,6 +428,21 @@ class OffLimits(BaseModel):
     picks: list[OffLimitsPick] = []
 
 
+def _carry_stance_at(entry: dict, old: dict) -> None:
+    """`stance_at`: the day the entry took its current stance. Kept while the
+    stance holds, today when it changes. An entry from before stance dates
+    has none and reads as dated from `added_at`. A note edit moves neither
+    date, so neither can be used to make a listing look fresh."""
+    stance = entry.get("stance") or DEFAULT_STANCE
+    if old and (old.get("stance") or DEFAULT_STANCE) == stance:
+        if old.get("stance_at"):
+            entry["stance_at"] = old["stance_at"]
+        else:
+            entry.pop("stance_at", None)
+    else:
+        entry["stance_at"] = league_today_str()
+
+
 def _carry_block_fields(entry: dict, old: Optional[dict]) -> dict:
     """Give a saved player entry the fields only the server sets, never the
     caller: when the player went on the block (kept from the old entry, else
@@ -436,6 +451,7 @@ def _carry_block_fields(entry: dict, old: Optional[dict]) -> dict:
     that is a new listing."""
     old = old or {}
     entry["added_at"] = old.get("added_at") or league_today_str()
+    _carry_stance_at(entry, old)
     if old.get("snoozed_until"):
         entry["snoozed_until"] = old["snoozed_until"]
     else:
@@ -459,6 +475,13 @@ def get_trading_block():
     return load_trading_block()
 
 
+def _pick_orig(team: str, value) -> str:
+    """A block pick's orig abbr from its stored `team`: "Own", blank or the
+    team itself is the team's own pick; "from NYK" is NYK's."""
+    v = re.sub(r"^from\s+", "", str(value or ""), flags=re.I).strip().upper()
+    return team if v in ("", "OWN") else v
+
+
 def _pick_key(p) -> tuple:
     # Works on both a PickEntry (attribute access) and a raw stored dict.
     get = (lambda k: getattr(p, k)) if hasattr(p, "year") else (lambda k: p.get(k))
@@ -480,6 +503,11 @@ def put_trading_block(
     data = load_trading_block()
     old_block = _normalize_team_block(data.get(team, []))
     new_block = body.model_dump(exclude={"notify_discord", "off_limits"})
+    # A pick's `team` is its orig, written "Own", the team's own abbr or
+    # "from NYK" over the years. One pick, one key, whichever form it came in.
+    def pk(p) -> tuple:
+        get = (lambda k: getattr(p, k)) if hasattr(p, "year") else (lambda k: p.get(k))
+        return (int(get("year")), str(get("round")), _pick_orig(team, get("team")))
     # One entry per player, however the name is cased (see _block_key).
     old_by_key = {_block_key(e.get("player")): e for e in old_block["players"]}
     seen, players = set(), []
@@ -488,6 +516,12 @@ def put_trading_block(
             seen.add(_block_key(e["player"]))
             players.append(_carry_block_fields(e, old_by_key.get(_block_key(e["player"]))))
     new_block["players"] = players
+    old_picks = {pk(p): p for p in old_block["picks"]}
+    for p in new_block["picks"]:
+        p["team"] = _pick_orig(team, p.get("team"))
+        old = old_picks.get(pk(p)) or {}
+        p["added_at"] = old.get("added_at") or league_today_str()
+        _carry_stance_at(p, old if old else None)
 
     if body.off_limits is None:
         off = old_block["off_limits"]
@@ -502,16 +536,17 @@ def put_trading_block(
             entry = e.model_dump()
             entry["added_at"] = (old_off.get(k) or {}).get("added_at") or league_today_str()
             off_players.append(entry)
-        old_off_picks = {_pick_key(p): p for p in old_block["off_limits"]["picks"]}
+        old_off_picks = {pk(p): p for p in old_block["off_limits"]["picks"]}
         off_picks = []
         for p in body.off_limits.picks:
             entry = p.model_dump()
-            entry["added_at"] = (old_off_picks.get(_pick_key(p)) or {}).get("added_at") or league_today_str()
+            entry["team"] = _pick_orig(team, entry.get("team"))
+            entry["added_at"] = (old_off_picks.get(pk(p)) or {}).get("added_at") or league_today_str()
             off_picks.append(entry)
         off = {"players": off_players, "picks": off_picks}
     # Listed and off limits at once is a contradiction, not a preference.
     both = seen & {_block_key(e.get("player")) for e in off["players"]}
-    both_picks = {_pick_key(p) for p in body.picks} & {_pick_key(p) for p in off["picks"]}
+    both_picks = {pk(p) for p in body.picks} & {pk(p) for p in off["picks"]}
     if both or both_picks:
         raise HTTPException(status_code=422, detail="An asset can't be on the block and off limits at once")
     new_block["off_limits"] = off
@@ -525,15 +560,15 @@ def put_trading_block(
     if body.notify_discord:
         old_players = {e.get("player") for e in old_block["players"]}
         new_players = {e["player"] for e in new_block["players"]}
-        old_pick_keys = {_pick_key(p) for p in old_block["picks"]}
-        new_pick_keys = {_pick_key(p) for p in body.picks}
+        old_pick_keys = {pk(p) for p in old_block["picks"]}
+        new_pick_keys = {pk(p) for p in body.picks}
         tradeblock_notify.notify_tradeblock_change(
             member=info.get("name"),
             team=team,
             added_players=sorted(new_players - old_players),
             removed_players=sorted(old_players - new_players),
-            added_picks=[p.model_dump() for p in body.picks if _pick_key(p) not in old_pick_keys],
-            removed_picks=[p for p in old_block["picks"] if _pick_key(p) not in new_pick_keys],
+            added_picks=[p.model_dump() for p in body.picks if pk(p) not in old_pick_keys],
+            removed_picks=[p for p in old_block["picks"] if pk(p) not in new_pick_keys],
         )
     return {"ok": True}
 
@@ -590,10 +625,11 @@ def put_trading_block_player(
     from .players import _block_key
     entry = next((e for e in block["players"] if _block_key(e.get("player")) == _block_key(name)), None)
     if entry:
+        old = dict(entry)
         entry["player"] = name
         entry["notes"] = body.notes
         entry["stance"] = body.stance
-        _carry_block_fields(entry, dict(entry))
+        _carry_block_fields(entry, old)
     else:
         block["players"].append(_carry_block_fields({"player": name, "notes": body.notes, "stance": body.stance}, None))
     # Listing a player lifts any off-limits tag on him.
