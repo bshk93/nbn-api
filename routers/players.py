@@ -342,13 +342,15 @@ def _scrub_trading_block(removals: dict[str, set[str]], bios: dict) -> None:
         display_names.discard('')
         if not display_names:
             continue
-        block    = _normalize_team_block(data.get(team, []))
-        original = block["players"]
-        updated  = [e for e in original if _block_key(e.get('player')) not in display_names]
-        if len(updated) != len(original):
-            block["players"] = updated
-            data[team] = block
-            changed = True
+        block = _normalize_team_block(data.get(team, []))
+        # Off limits too: a player traded away is no longer this team's to protect.
+        for lst in (block, block["off_limits"]):
+            original = lst["players"]
+            updated  = [e for e in original if _block_key(e.get('player')) not in display_names]
+            if len(updated) != len(original):
+                lst["players"] = updated
+                data[team] = block
+                changed = True
     if changed:
         save_trading_block(data)
 
