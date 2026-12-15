@@ -7801,6 +7801,104 @@ def validate_trade(body: TradeValidateInput):
     return _validation_result(_validate_trade(body, ctx), _trade_fact_sheet(body, ctx))
 
 
+class TradeFitIn(BaseModel):
+    team: str
+    incoming: list[int] = []
+
+
+def _trade_fit(team: str, incoming: list[int], ctx: dict) -> dict:
+    """For each incoming salary, the least outgoing salary `team` must send
+    back to take it in, and how: a banked TPE or an exception with nothing
+    back (`tpe`, `exception`), cap room (`room`), or matching (`match`).
+    `min_outgoing` is None when no amount of outgoing salary makes it fit.
+
+    Every answer comes from the trade check's own helpers
+    (`_check_salary_matching`, `_check_exception_absorption`,
+    `_check_tpe_absorption`'s rules, the hard caps), searched rather than
+    restated, so this can't credit a team with room the trade check wouldn't.
+    It ignores the other side of the trade and the § 4.4 aggregation bar: a
+    pre-filter for /trade's market, not a verdict. `single_leg` says the team
+    is at the Second Apron, so the outgoing must be one player (§ 4.4)."""
+    bios, season = ctx["bios"], ctx["cur_season"]
+    caps, ts = ctx["cap_levels"], ctx.get("team_state")
+    cl = caps.get(season, {})
+    current = _compute_team_salary(team, bios, season)
+    ex = _compute_team_salary_ex_holds(team, bios, season)
+    apron2 = cl.get("apron2")
+    today = league_today_str()
+    tpe_max = max([e.get("remaining", 0) for e in ctx.get("trade_exceptions", {}).get(team, [])
+                   if e.get("expires_date", "") >= today] or [0])
+
+    def hard_caps_ok(out: int, inc: int) -> bool:
+        projected = ex - out + inc
+        return (_hard_cap_check(team, projected, season, ts or {}, caps) is None
+                and _universal_hard_cap_check(team, projected, season, caps) is None)
+
+    def fits(out: int, inc: int) -> bool:
+        sm = _check_salary_matching(team, out, inc, current, caps, season, team_state=ts,
+                                    team_salary_ex_holds_before=ex)
+        return (sm is None or sm.passed) and hard_caps_ok(out, inc)
+
+    def smallest(ok, lo: int, hi: int) -> Optional[int]:
+        """Least value in [lo, hi] where ok() holds, ok being monotonic."""
+        if not ok(hi):
+            return None
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if ok(mid):
+                hi = mid
+            else:
+                lo = mid
+        return lo if ok(lo) else hi
+
+    # Each exception's largest absorbable amount, found once by searching
+    # the real check (it passes for any amount up to the remaining balance).
+    exc_max = 0
+    for exc in ("ntmle", "tmle", "room_exception", "bae"):
+        def absorbs(amount: int, exc=exc) -> bool:
+            return _check_exception_absorption(team, amount, exc, current, ex, cl, ts, season, bios=bios).passed
+        if not absorbs(0):
+            continue
+        lo, hi = 0, 200_000_000
+        if absorbs(hi):
+            exc_max = max(exc_max, hi)
+            continue
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if absorbs(mid):
+                lo = mid
+            else:
+                hi = mid
+        exc_max = max(exc_max, lo)
+
+    results, memo = [], {}
+    for inc in incoming[:1000]:
+        inc = max(0, int(inc))
+        if inc not in memo:
+            if inc <= tpe_max and hard_caps_ok(0, inc):
+                memo[inc] = (0, "tpe")
+            elif inc <= exc_max and hard_caps_ok(0, inc):
+                memo[inc] = (0, "exception")
+            else:
+                out = smallest(lambda o: fits(o, inc), 0, inc + 100_000_000)
+                via = None if out is None else ("room" if out == 0 and inc > 0 else "match")
+                memo[inc] = (out, via)
+        out, via = memo[inc]
+        results.append({"incoming": inc, "min_outgoing": out, "via": via})
+    return {"team": team, "season": season, "single_leg": apron2 is not None and ex >= apron2,
+            "results": results}
+
+
+@router.post("/api/validate/trade-fit")
+def validate_trade_fit(body: TradeFitIn):
+    """How much salary `team` must send back to take in each incoming salary.
+    Read-only and public like the other /api/validate endpoints."""
+    team = body.team.upper()
+    if team not in VALID_TEAMS:
+        raise HTTPException(status_code=404, detail="Unknown team")
+    return _trade_fit(team, body.incoming, _validation_ctx())
+
+
 @router.post("/api/validate/sign")
 def validate_sign(body: SignDetails):
     """Non-mutating § 3.1–§ 3.13 check of a free-agent signing, for the
