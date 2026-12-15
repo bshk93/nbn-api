@@ -116,6 +116,34 @@ STORE["GSW"] = {"players": [], "picks": [], "off_limits": {"players": [{"player"
 rp.delete_trading_block_player("GSW", "mccain-jared", INFO)
 check("removing a player clears off limits too", gsw()["off_limits"]["players"] == [])
 
+print("\nstance dates")
+STORE.clear()
+STORE["GSW"] = {"players": [{"player": "Jared McCain", "notes": "", "added_at": "2026-10-01"}],
+                "picks": [{"year": 2027, "round": "1st", "team": "Own", "added_at": "2026-10-02", "stance": "listening"}]}
+rp.league_today_str = lambda: "2026-12-15"
+rp.put_trading_block("GSW", rp.TeamTradeBlock(
+    players=[{"player": "Jared McCain", "notes": "new note"}],
+    picks=[{"year": 2027, "round": "1st", "team": "GSW"}]), INFO)
+b = gsw()
+check("a note edit moves neither date", b["players"][0]["added_at"] == "2026-10-01" and "stance_at" not in b["players"][0], b["players"][0])
+check("a pick keeps its listed date across Own / GSW", b["picks"][0]["added_at"] == "2026-10-02", b["picks"][0])
+check("and is stored by its orig", b["picks"][0]["team"] == "GSW")
+rp.put_trading_block("GSW", rp.TeamTradeBlock(
+    players=[{"player": "Jared McCain", "stance": "shopping"}],
+    picks=[{"year": 2027, "round": "1st", "team": "Own", "stance": "shopping"}]), INFO)
+b = gsw()
+check("a stance change is dated today", b["players"][0]["stance_at"] == "2026-12-15", b["players"][0])
+check("listed date stays", b["players"][0]["added_at"] == "2026-10-01")
+check("same for a pick", b["picks"][0]["stance_at"] == "2026-12-15" and b["picks"][0]["added_at"] == "2026-10-02", b["picks"][0])
+rp.league_today_str = lambda: "2026-12-20"
+rp.put_trading_block("GSW", rp.TeamTradeBlock(
+    players=[{"player": "Jared McCain", "stance": "shopping", "notes": "edited"}],
+    picks=[{"year": 2027, "round": "1st", "team": "GSW", "stance": "shopping"}]), INFO)
+b = gsw()
+check("the stance date holds while the stance does", b["players"][0]["stance_at"] == "2026-12-15" and b["picks"][0]["stance_at"] == "2026-12-15")
+rp.put_trading_block_player("GSW", "mccain-jared", rp.TradingBlockPlayerIn(stance="listening"), INFO)
+check("the per-player endpoint dates a change too", gsw()["players"][0]["stance_at"] == "2026-12-20", gsw()["players"][0])
+
 print("\nscrub after a trade")
 STORE.clear()
 STORE["GSW"] = {"players": [{"player": "Isaac Okoro"}], "picks": [],
