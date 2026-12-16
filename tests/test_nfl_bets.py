@@ -4,6 +4,8 @@ Pins: only the NFL service writes; a bet debits its stake; the NB¥200-a-game
 cap counts every bet on the game; a payout is worked out here from the stake
 and price (the service only says how it ended); settling twice pays once; a
 push or a cancel refunds the stake; open stakes are what /nbyen holds.
+Parlays: 2-6 legs one per game, NB¥50 a week in parlays, a pushed leg pays on
+the legs left (never above the price taken). Futures: NB¥200 a market.
 
 Writes go to a temp directory.
 
@@ -118,5 +120,60 @@ r = c.get("/api/nfl-bets", params={"season": 2026, "member": "Ann"})
 check("bets are public, with the member's balance", r.status_code == 200 and r.json()["balance"] == 850
       and len(r.json()["bets"]) == 5 and r.json()["max_stake"] == 200)
 check("a season filter applies", c.get("/api/nfl-bets", params={"season": 2027}).json()["bets"] == [])
+print("\n-- parlays --")
+LEGS = [{"game": "DET@CIN", "type": "ml", "side": "DET", "odds": 150},
+        {"game": "KC@BUF", "type": "total", "side": "over", "line": 47.5, "odds": -110}]
+
+
+def parlay(**kw):
+    body = {"member": "Ann", "season": 2026, "week": 3, "type": "parlay", "legs": LEGS, "odds": 376, "stake": 20, **kw}
+    return c.post("/api/nfl-bets", json=body, headers=SVC)
+
+
+r = parlay()
+check("a parlay is placed, with no game of its own", r.status_code == 200 and "game" not in r.json()
+      and r.json()["to_win"] == 75 and "line" not in r.json()["legs"][0] and r.json()["legs"][1]["line"] == 47.5)
+p1 = r.json()["id"]
+check("one leg isn't a parlay", parlay(legs=LEGS[:1]).status_code == 422)
+check("two legs on one game aren't either", parlay(legs=[LEGS[0], {**LEGS[0], "side": "CIN"}]).status_code == 422)
+check("a bad leg is refused", parlay(legs=[LEGS[0], {**LEGS[1], "line": None}]).status_code == 422)
+check("parlay odds past +2000 are refused", parlay(odds=2500).status_code == 422)
+r = parlay(stake=31)
+check("NB¥50 a week in parlays, all together", r.status_code == 422 and "30 more" in r.json()["detail"])
+check("a parlay doesn't count toward a game's cap", bet(week=3, stake=200).status_code == 200)
+p2 = parlay(stake=30).json()["id"]
+check("another week has its own parlay limit", parlay(week=4, stake=50).status_code == 200)
+before = wallet.balance("Ann")
+c.post(f"/api/nfl-bets/{p1}/settle", json={"result": "won", "legs": ["won", "won"]}, headers=SVC)
+check("a won parlay pays its price", wallet.balance("Ann") == before + 20 + 75)
+before = wallet.balance("Ann")
+r = c.post(f"/api/nfl-bets/{p2}/settle", json={"result": "won", "legs": ["won", "push"]}, headers=SVC)
+check("a pushed leg drops out: pays on the leg left (+150 on 30)", r.json()["to_win"] == 45
+      and wallet.balance("Ann") == before + 30 + 45)
+
+print("\n-- futures --")
+
+
+def future(**kw):
+    body = {"member": "Ann", "season": 2026, "type": "future", "market": "sb", "side": "KC", "odds": 385,
+            "stake": 100, "label": "Kansas City Chiefs (Super Bowl winner)", **kw}
+    return c.post("/api/nfl-bets", json=body, headers=SVC)
+
+
+r = future()
+check("a future is placed, with no week", r.status_code == 200 and "week" not in r.json() and r.json()["to_win"] == 385)
+f1 = r.json()["id"]
+r = future(side="BUF", stake=101)
+check("NB¥200 a market, all sides together", r.status_code == 422 and "100 more" in r.json()["detail"])
+check("another market has its own limit", future(market="div-AFC-West", stake=200).status_code == 200)
+check("a field bet carries the players listed", future(market="lead-passYds", side="field:a b|c d", odds=3000,
+                                                        stake=10).status_code == 200)
+check("a future needs a market", future(market=None).status_code == 422)
+check("a non-future needs a week", bet(week=None).status_code == 422)
+before = wallet.balance("Ann")
+c.post(f"/api/nfl-bets/{f1}/settle", json={"result": "won"}, headers=SVC)
+check("a won future pays its price", wallet.balance("Ann") == before + 100 + 385)
+check("the balances file still equals the ledger", wallet.balances() == wallet.rebuild_balances())
+
 print(f"\n{'ALL PASS' if not FAILS else f'{len(FAILS)} FAILED: {FAILS}'}")
 sys.exit(1 if FAILS else 0)
