@@ -101,6 +101,12 @@ The model, in full:
     with it, so compare across seasons with `vs_league`.
   * **Price** = value ÷ `SHARES`. That is fair value: no noise, it moves only
     when something happened.
+  * **Value parts** (`value_parts`, each team's `value_parts` and the league
+    mean's): the value split by line (ticket sales, merch, TV, payroll,
+    luxury tax and so on), each counted in the seasons and again in the sale,
+    so the parts sum to the value. The Market tab compares a team's parts with
+    the league mean's to say what its value is built on. A display split only:
+    nothing prices off it.
   * **Outlook.** The sale price averages the three projected seasons and one
     more, `OUTLOOK_YEARS` past the last: that roster held, everyone aged, every
     pick up to then drafted. A young core or a top pick counts for its rise
@@ -759,6 +765,45 @@ def discount(t: float) -> float:
 
 
 # ── The ledger's own history, for what has already happened ──────────────────
+
+# The lines `value_parts` splits fair value into: every revenue and cost line
+# of the seasons, then the title brand's premium on the sale.
+SEASON_PARTS = ("gate", "playoff_gate", "concessions", "merch", "media", "title_bonus",
+                "tax_share", "payroll", "tax", "ops")
+COST_PARTS = {"payroll", "tax", "ops"}
+SALE_REVENUE_PARTS = ("gate", "playoff_gate", "concessions", "merch", "media", "title_bonus")
+
+
+def value_parts(years: list[dict], outlook_revenue: float, multiple: float, brand: float) -> dict[str, float]:
+    """Fair value by line: what each revenue and cost line is worth to it
+    (costs negative), in the seasons and again in the sale, plus
+    `loss_floor` and `titles`, the brand premium. The parts sum to the value.
+
+    The sale (`fin.sale_price`) is linear in mean revenue and mean profit, so
+    each line gets its own share of it. The outlook season has only a
+    revenue total, so its revenue is split by the seasons' mix. A loss past
+    `fin.SALE_LOSS_FLOOR` stops counting in the sale: every line still counts
+    in full, and `loss_floor` gives back what the floor ignores."""
+    n, d = len(years), discount(HORIZON)
+    sign = {k: -1 if k in COST_PARTS else 1 for k in SEASON_PARTS}
+    parts = {k: sum(sign[k] * y[k] * discount(i + 0.5) for i, y in enumerate(years)) for k in SEASON_PARTS}
+    mean = {k: sign[k] * sum(y[k] for y in years) / n for k in SEASON_PARTS}
+
+    revenue = sum(mean[k] for k in SALE_REVENUE_PARTS)
+    trailing = (n * revenue + outlook_revenue) / (n + 1)
+    rev_part = (1 - fin.SALE_PROFIT_WEIGHT) * trailing
+    for k in SALE_REVENUE_PARTS:
+        parts[k] += multiple * (1 - fin.SALE_PROFIT_WEIGHT) * (mean[k] / revenue * trailing if revenue else 0) * d
+
+    per_profit = fin.SALE_PROFIT_WEIGHT * fin.SALE_PROFIT_MULTIPLE
+    floor = (fin.SALE_LOSS_FLOOR - 1) * rev_part
+    earns = max(floor, per_profit * sum(mean.values()))
+    for k in SEASON_PARTS:
+        parts[k] += multiple * per_profit * mean[k] * d
+    parts["loss_floor"] = multiple * (earns - per_profit * sum(mean.values())) * d
+    parts["titles"] = multiple * (brand - 1) * (rev_part + earns) * d
+    return parts
+
 
 def load_ledger() -> list[dict]:
     if not FINANCES_CSV.exists():
@@ -1621,12 +1666,17 @@ def compute(season: str, today: str, inputs: Optional[dict] = None) -> dict:
     lg_profit = sum(x["trailing_profit"] for x in out_teams) / len(out_teams)
     w = fin.SALE_PROFIT_WEIGHT
     for x in out_teams:
-        sale = fin.sale_price(x.pop("_multiple"), x.pop("_brand"), x["trailing_revenue"], x["trailing_profit"])
+        multiple, brand = x.pop("_multiple"), x.pop("_brand")
+        sale = fin.sale_price(multiple, brand, x["trailing_revenue"], x["trailing_profit"])
         pv_sale = sale * discount(HORIZON)
         value = x["pv_in"] - x["pv_out"] + pv_sale
+        parts = value_parts(x["years"], x["outlook"]["revenue"], multiple, brand)
         x.update({"price": round(value / SHARES, 4), "value": round(value),
-                  "pv_sale": round(pv_sale), "sale": round(sale)})
+                  "pv_sale": round(pv_sale), "sale": round(sale),
+                  "value_parts": {k: round(v) for k, v in parts.items()}})
     mean_price = sum(x["price"] for x in out_teams) / len(out_teams)
+    mean_parts = {k: round(sum(x["value_parts"][k] for x in out_teams) / len(out_teams))
+                  for k in out_teams[0]["value_parts"]} if out_teams else {}
     for x in out_teams:
         x["vs_league"] = round(x["price"] / mean_price - 1, 5)
     return {
@@ -1635,7 +1685,8 @@ def compute(season: str, today: str, inputs: Optional[dict] = None) -> dict:
         "league": {"mean_price": round(mean_price, 4), "replacement_ovr": round(rep_ovr, 1),
                    "replacement_salary": rep_pay, "discount_rate": DISCOUNT_RATE, "shares": SHARES,
                    "sale_profit_weight": w, "sale_profit_multiple": fin.SALE_PROFIT_MULTIPLE,
-                   "trailing_revenue": round(lg_rev), "trailing_profit": round(lg_profit)},
+                   "trailing_revenue": round(lg_rev), "trailing_profit": round(lg_profit),
+                   "value_parts": mean_parts},
         "teams": out_teams,
     }
 

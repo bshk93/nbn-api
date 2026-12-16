@@ -195,6 +195,31 @@ check("never past a sellout", fv.gate_per_game(1.0, 2, 2, 1.0) == 19_000 * 120)
 
 print("\ndiscounting")
 check("now is worth face value", fv.discount(0) == 1)
+
+# value_parts: fair value line by line, summing to the value.
+_yr = {"gate": 100e6, "playoff_gate": 20e6, "concessions": 30e6, "merch": 50e6, "media": 250e6,
+       "title_bonus": 5e6, "tax_share": 0, "payroll": 250e6, "tax": 0, "ops": 130e6}
+
+
+def _years_with(**over):
+    y = dict(_yr, **over)
+    y["revenue"] = sum(y[k] for k in fv.SALE_REVENUE_PARTS)
+    y["profit"] = y["revenue"] + y["tax_share"] - sum(y[k] for k in fv.COST_PARTS)
+    return [y] * fv.HORIZON
+
+
+for _label, _years in (("a profit", _years_with()), ("a loss", _years_with(tax=140e6)),
+                       ("a loss past the floor", _years_with(tax=900e6))):
+    _parts = fv.value_parts(_years, 470e6, 7.0, 1.08)
+    _profit = _years[0]["profit"]
+    _trailing = (sum(y["revenue"] for y in _years) + 470e6) / (len(_years) + 1)
+    _want = (sum(_profit * fv.discount(k + 0.5) for k in range(len(_years)))
+             + fv.fin.sale_price(7.0, 1.08, _trailing, _profit) * fv.discount(fv.HORIZON))
+    check(f"value parts sum to the value ({_label})", abs(sum(_parts.values()) - _want) < 1)
+check("the tax is a cost", fv.value_parts(_years_with(tax=140e6), 470e6, 7.0, 1.0)["tax"] < 0)
+check("a loss past the floor gets some back", fv.value_parts(_years_with(tax=900e6), 470e6, 7.0, 1.0)["loss_floor"] > 0)
+check("no floor without a deep loss", fv.value_parts(_years_with(), 470e6, 7.0, 1.0)["loss_floor"] == 0)
+check("no titles, no brand part", fv.value_parts(_years_with(), 470e6, 7.0, 1.0)["titles"] == 0)
 check("a season out is worth less", abs(fv.discount(1) - 1 / 1.08) < 1e-12)
 
 print("\nthe seed")
