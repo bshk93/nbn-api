@@ -212,7 +212,8 @@ def place(body: BetIn, x_nbnfl_service: Optional[str] = Header(None)):
 
 @router.post("/api/nfl-bets/{bet_id}/settle")
 def settle(bet_id: str, body: SettleIn, x_nbnfl_service: Optional[str] = Header(None)):
-    """End an open bet. `cancel` is the bettor taking it back before the week closes."""
+    """End an open bet. `cancel` is the bettor taking it back before the week closes, or an
+    NFL commissioner refunding it (`by` names them)."""
     _require_service(x_nbnfl_service)
     with _lock, wallet.lock:
         bets = _load()
@@ -228,8 +229,9 @@ def settle(bet_id: str, body: SettleIn, x_nbnfl_service: Optional[str] = Header(
             wallet.credit(bet["member"], bet["stake"] + bet["to_win"], "nfl_payout",
                           f"NFL bet won: {what}", ref=f"nflbet-paid:{bet_id}")
         elif body.result in ("push", "cancel"):
-            wallet.credit(bet["member"], bet["stake"], "nfl_refund",
-                          f"NFL bet {'pushed' if body.result == 'push' else 'cancelled'}: {what}",
+            how = ("pushed" if body.result == "push" else "cancelled" if body.by in ("", bet["member"])
+                   else f"refunded by {body.by}")  # a commissioner's refund names them
+            wallet.credit(bet["member"], bet["stake"], "nfl_refund", f"NFL bet {how}: {what}",
                           ref=f"nflbet-paid:{bet_id}")
         bet["status"] = body.result
         bet["settled_at"] = datetime.now(timezone.utc).isoformat()
