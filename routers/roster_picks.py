@@ -558,19 +558,36 @@ def put_trading_block(
     log_write(info, f"PUT trading-block/{team} — {n_players} players, {n_picks} picks")
 
     if body.notify_discord:
-        old_players = {e.get("player") for e in old_block["players"]}
-        new_players = {e["player"] for e in new_block["players"]}
-        old_pick_keys = {pk(p) for p in old_block["picks"]}
-        new_pick_keys = {pk(p) for p in body.picks}
         tradeblock_notify.notify_tradeblock_change(
-            member=info.get("name"),
-            team=team,
-            added_players=sorted(new_players - old_players),
-            removed_players=sorted(old_players - new_players),
-            added_picks=[p.model_dump() for p in body.picks if pk(p) not in old_pick_keys],
-            removed_picks=[p for p in old_block["picks"] if pk(p) not in new_pick_keys],
+            member=info.get("name"), team=team,
+            **_block_diff(team, old_block["players"], old_block["picks"], new_block),
         )
     return {"ok": True}
+
+
+def _block_diff(team: str, before_players: list, before_picks: list, after: dict) -> dict:
+    """What a team listed and took off between two states of its block, as
+    `notify_tradeblock_change`'s keyword arguments. Off-limits assets are not
+    listings, so they count as off the block on both sides."""
+    from .players import _block_key
+
+    def pk(p) -> tuple:
+        get = (lambda k: getattr(p, k)) if hasattr(p, "year") else (lambda k: p.get(k))
+        return (int(get("year")), str(get("round")), _pick_orig(team, get("team")))
+
+    def pdict(p) -> dict:
+        return p.model_dump() if hasattr(p, "model_dump") else dict(p)
+
+    before_names = {_block_key(e.get("player")): e.get("player") for e in before_players}
+    after_names = {_block_key(e.get("player")): e.get("player") for e in after["players"]}
+    before_keys = {pk(p) for p in before_picks}
+    after_keys = {pk(p) for p in after["picks"]}
+    return {
+        "added_players": sorted(n for k, n in after_names.items() if k not in before_names),
+        "removed_players": sorted(n for k, n in before_names.items() if k not in after_names),
+        "added_picks": [pdict(p) for p in after["picks"] if pk(p) not in before_keys],
+        "removed_picks": [pdict(p) for p in before_picks if pk(p) not in after_keys],
+    }
 
 
 class TradingBlockPlayerIn(BaseModel):
@@ -614,7 +631,7 @@ def put_trading_block_player(
     """Add (or re-note) one player on a team's block, without rewriting the rest.
 
     The whole-block `PUT` above is a last-write-wins replace — fine for the
-    /tradeblock editor, which owns the entire form, but wrong for a one-click add
+    trade hub's desk, which owns the entire block, but wrong for a one-click add
     from the roster page, where a stale read would silently wipe whatever else
     the team had listed. Same permission as the whole-block PUT.
     """
@@ -688,6 +705,35 @@ def put_trading_block_motive(team: str, body: TeamMotiveIn, info: dict = Depends
     save_trading_block(data)
     log_write(info, f"PUT trading-block/{team}/motive — {body.direction or '-'} / {body.salary or '-'}")
     return {"ok": True, "motive": block["motive"]}
+
+
+class BlockSince(BaseModel):
+    players: list[str] = []
+    picks: list[PickEntry] = []
+
+
+class BlockAnnounceIn(BaseModel):
+    since: BlockSince
+
+
+@router.post("/api/trading-block/{team}/announce")
+def announce_trading_block(team: str, body: BlockAnnounceIn, info: dict = Depends(get_token_info)):
+    """Post what a team has listed and taken off since `since` (its listed
+    players and picks as the page last announced or loaded them) to the
+    tradeblock channel. The trade hub's desk saves every change as it is made,
+    so a per-save `notify_discord` would post once per click; this posts the
+    session's changes once, when the team asks. Added and removed come from
+    the stored block, so only what is really listed now can be announced as
+    added."""
+    team = _require_block_write(info, team)
+    block = _normalize_team_block(load_trading_block().get(team, []))
+    diff = _block_diff(team, [{"player": n} for n in body.since.players], body.since.picks, block)
+    if not any(diff.values()):
+        return {"ok": True, "posted": False, **diff}
+    tradeblock_notify.notify_tradeblock_change(member=info.get("name"), team=team, **diff)
+    log_write(info, f"POST trading-block/{team}/announce — +{len(diff['added_players']) + len(diff['added_picks'])} "
+                    f"-{len(diff['removed_players']) + len(diff['removed_picks'])}")
+    return {"ok": True, "posted": True, **diff}
 
 
 # ── Stale-block nudge buttons ─────────────────────────────────────────────────

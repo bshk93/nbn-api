@@ -5,9 +5,10 @@ block for reasons that have nothing to do with anyone editing it — most
 notably `_apply_trade`, which drops a dealt player from their old team's
 block as part of applying the trade. Silently reposting a message every time
 would announce noise, not moves, so this module is never called from a
-transaction apply path. It is opt-in, per save, from the /tradeblock editor
-itself: the caller (`roster_picks.put_trading_block`) computes what actually
-changed and hands over the diff only when the team checked the box.
+transaction apply path. It is opt-in: `roster_picks.put_trading_block` posts
+a save's diff only when the caller sends `notify_discord`, and
+`announce_trading_block` posts what changed since a state the trade hub's desk
+hands back, when the team presses its Post to Discord button.
 
 Uses the same shared queue/pacing as `discord_notify` and `fa_notify`
 (`discord_transport`), sized for how this channel actually gets used — a team

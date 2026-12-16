@@ -325,7 +325,7 @@ def _block_key(name: str) -> str:
     title-case ("Jared Mccain", "Royce Oneale") and names.py ("Royce
     O'Neale"). Ignoring case, apostrophes and periods makes them one name, or
     the same player reads as absent and gets listed twice. Mirrors nameKey in
-    nbn-today/tradeblock/index.html."""
+    nbn-today/trade/index.html."""
     return " ".join(re.sub(r"['’.]", "", name or "").casefold().split())
 
 

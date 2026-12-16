@@ -50,6 +50,7 @@ _LINK_KINDS: list[tuple[str, str]] = [
     ("/extensions", "extensions"),
     ("/committees/trc", "trades"),
     ("/trades/", "trades"),
+    ("/trade/#desk", "tradeblock"),
     ("/tradeblock", "tradeblock"),
     ("/transactions", "transactions"),
     ("/api/transactions", "transactions"),
