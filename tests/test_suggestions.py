@@ -133,6 +133,29 @@ s3 = sg.create_suggestion(sg.SuggestionCreate(title="Third", description="d"), A
 check("a plain status change is not an edit",
       not sg.patch_suggestion(s3["id"], sg.SuggestionPatch(status="closed"), BOD).get("edited_at"))
 
+# ── backlogging ───────────────────────────────────────────────────────────────
+print("\nbacklogging")
+notes = []
+sg.inbox.notify_member = lambda member, msg, **k: notes.append((member, msg))
+s4 = sg.create_suggestion(sg.SuggestionCreate(title="Fourth", description="d"), AUTHOR)
+b = sg.patch_suggestion(s4["id"], sg.SuggestionPatch(status="backlogged"), BOD)
+check("backlogging defaults the priority to P3", b["priority"] == "P3")
+check("the thread records the move", (b["comments"][-1]["from"], b["comments"][-1]["to"]) == ("open", "backlogged"))
+check("the author is told", notes[-1] == ("bryn", 'Your suggestion "Fourth" is now backlogged'))
+b = sg.patch_suggestion(s4["id"], sg.SuggestionPatch(priority="P1"), BOD)
+check("BOD may rank it", b["priority"] == "P1")
+raises("a non-BOD ranks it", 403,
+       lambda: sg.patch_suggestion(s4["id"], sg.SuggestionPatch(priority="P2"), AUTHOR))
+raises("an invalid priority", 422,
+       lambda: sg.patch_suggestion(s4["id"], sg.SuggestionPatch(priority="P0"), BOD))
+b = sg.patch_suggestion(s4["id"], sg.SuggestionPatch(status="in_progress"), BOD)
+check("moving on drops the priority", "priority" not in b)
+check("in_progress reads as words in the inbox", notes[-1][1].endswith("is now in progress"))
+raises("ranking an item that isn't backlogged", 422,
+       lambda: sg.patch_suggestion(s4["id"], sg.SuggestionPatch(priority="P2"), BOD))
+b = sg.patch_suggestion(s4["id"], sg.SuggestionPatch(status="backlogged", priority="P2"), BOD)
+check("status and priority can be set together", (b["status"], b["priority"]) == ("backlogged", "P2"))
+
 # ── legacy shape ──────────────────────────────────────────────────────────────
 print("\nlegacy items")
 STORE["items"].append({"id": "legacy", "number": 0, "title": "Old", "description": "",

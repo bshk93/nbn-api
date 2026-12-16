@@ -15,7 +15,16 @@ router = APIRouter()
 
 _suggestions_lock = threading.Lock()
 
-VALID_STATUSES = {"open", "in_progress", "complete", "closed"}
+VALID_STATUSES = {"open", "backlogged", "in_progress", "complete", "closed"}
+
+# A backlogged suggestion is one the board has accepted as work to do. It shows
+# on /backlog beside the items in BACKLOG.md, ranked with the same P1-P3 legend.
+# The priority only means something while the item is backlogged, so it is
+# dropped whenever the status moves on (in progress, complete, closed).
+VALID_PRIORITIES = {"P1", "P2", "P3"}
+DEFAULT_PRIORITY = "P3"
+
+STATUS_LABELS = {"in_progress": "in progress"}
 
 
 # Stored as {"seq": int, "items": [...]} rather than a bare list — "seq" is a
@@ -48,6 +57,7 @@ class SuggestionPatch(BaseModel):
     title: Optional[str] = None
     description: Optional[str] = None
     status: Optional[str] = None
+    priority: Optional[str] = None
 
 
 class CommentBody(BaseModel):
@@ -127,6 +137,19 @@ def patch_suggestion(suggestion_id: str, body: SuggestionPatch, info: dict = Dep
                 if s.get("author") and s["author"] != info["name"]:
                     notify_status_change = (s["author"], s["title"], body.status)
             s["status"] = body.status
+            if body.status == "backlogged":
+                s.setdefault("priority", DEFAULT_PRIORITY)
+            else:
+                s.pop("priority", None)
+
+        if body.priority is not None:
+            if not privileged:
+                raise HTTPException(status_code=403, detail="'bod' role required to set a priority")
+            if body.priority not in VALID_PRIORITIES:
+                raise HTTPException(status_code=422, detail=f"priority must be one of {sorted(VALID_PRIORITIES)}")
+            if s["status"] != "backlogged":
+                raise HTTPException(status_code=422, detail="Only a backlogged suggestion has a priority")
+            s["priority"] = body.priority
 
         if body.title is not None or body.description is not None:
             if s.get("author") != info["name"] and not privileged:
@@ -147,7 +170,8 @@ def patch_suggestion(suggestion_id: str, body: SuggestionPatch, info: dict = Dep
     log_write(info, f"PATCH suggestions/{suggestion_id}")
     if notify_status_change:
         author, title, new_status = notify_status_change
-        inbox.notify_member(author, f"Your suggestion \"{title}\" is now {new_status}", link="/suggestions")
+        label = STATUS_LABELS.get(new_status, new_status)
+        inbox.notify_member(author, f"Your suggestion \"{title}\" is now {label}", link="/suggestions")
     return s
 
 
