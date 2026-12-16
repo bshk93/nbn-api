@@ -24,6 +24,7 @@ box score against later. It is a 409 rather than a wall — pass
 import re
 import secrets
 import threading
+import time
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlparse
 
@@ -38,6 +39,7 @@ from . import auth as auth_module
 from . import game_day_notify
 from . import wallet
 from . import inbox
+from stats_build import finances as fin
 
 router = APIRouter()
 
@@ -103,13 +105,45 @@ def _resolve_season(season: str | None) -> str:
     return season
 
 
+_arena_cache: dict = {"checked": 0.0, "key": None, "val": ({}, {})}
+
+
+def _arena_names() -> tuple[dict, dict]:
+    """(home arena per team, bought names per team), the same inputs the box
+    scores' ARENA column is built from (stats_build.finances). Rebuilt only
+    when arena-names.json or a schedule file changes, and that is checked at
+    most once a second, since `_public` runs once per game."""
+    now = time.monotonic()
+    if now - _arena_cache["checked"] < 1:
+        return _arena_cache["val"]
+    _arena_cache["checked"] = now
+    paths = [DATA_DIR / "arena-names.json", *sorted(DATA_DIR.glob("schedule-*.json"))]
+    key = tuple((p.name, p.stat().st_mtime_ns) for p in paths if p.exists())
+    if key != _arena_cache["key"]:
+        bought = fin.load_arena_names(DATA_DIR)
+        _arena_cache["val"] = (fin.home_arenas(DATA_DIR) if bought else {}, bought)
+        _arena_cache["key"] = key
+    return _arena_cache["val"]
+
+
 def _public(game: dict) -> dict:
     """A game as the API hands it out. `streamer` (who's claimed to broadcast
     it) and `stream` (whether the game itself is flagged as a stream) are each
     stored only once set — 1,200 nulls/falses a season is noise in a file
     whose diffs are read by hand — but both are always present on the way
     out, so no caller has to know that. The two are independent: a game can
-    carry either, neither, or both."""
+    carry either, neither, or both.
+
+    `arena` is the name in force that day: a bought name (routers/arenas.py)
+    replaces the home arena's own, while a neutral site keeps its name. The
+    file keeps the real arena, so a pulled name falls back by itself."""
+    if game.get("arena"):
+        defaults, bought = _arena_names()
+        if game.get("home_team") in bought:
+            game = {**game, "arena": fin.arena_for(
+                game.get("date") or "", game["home_team"],
+                {(game.get("date"), game["home_team"]): game["arena"]},
+                defaults, bought) or game["arena"]}
     return {**game, "streamer": game.get("streamer") or None,
             "stream": bool(game.get("stream")),
             "stream_buyer": game.get("stream_buyer") or None,

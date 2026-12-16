@@ -478,6 +478,35 @@ check("admin can save a batch too", c.post(B, json={"picks": [{"date": "2027-11-
                                            headers=ADMIN).status_code == 409)  # Nov 4 is already set
 
 print()
+
+# ── bought arena names ────────────────────────────────────────────────────────
+
+print("bought arena names")
+seed("24-25", [
+    {**g("h1", "2024-11-01", "BOS", "OKC"), "arena": "Paycom Center"},
+    {**g("h2", "2024-11-05", "DAL", "OKC"), "arena": "Paycom Center"},
+    {**g("h3", "2024-11-09", "MIA", "OKC"), "arena": "Paycom Center"},
+    {**g("n1", "2024-11-07", "OKC", "LAL"), "arena": ""},
+    {**g("n2", "2024-11-12", "UTA", "OKC"), "arena": "Mexico City Arena"},
+])
+(TMP / "arena-names.json").write_text(json.dumps({"OKC": [
+    {"name": "Fart Arena", "by": "bryn", "bid": 100, "at": "2024-11-04T20:00:00+00:00"}]}))
+sched._arena_cache["checked"] = 0
+named = {x["id"]: x["arena"] for x in games("24-25")}
+check("a game before the purchase keeps the old name", named["h1"] == "Paycom Center")
+check("a home game from the purchase day on gets the bought name",
+      named["h2"] == "Fart Arena" and named["h3"] == "Fart Arena")
+check("a neutral site keeps its own name", named["n2"] == "Mexico City Arena")
+check("a game with no arena stays blank", named["n1"] == "")
+raw = json.loads((TMP / "schedule-24-25.json").read_text())
+check("the file keeps the real arena", all(x["arena"] != "Fart Arena" for x in raw["games"]))
+(TMP / "arena-names.json").write_text(json.dumps({"OKC": [
+    {"name": "Fart Arena", "by": "bryn", "bid": 100, "at": "2024-11-04T20:00:00+00:00",
+     "pulled": {"by": "Root", "reason": "test"}}]}))
+sched._arena_cache["checked"] = 0
+check("a pulled name falls back to the real one",
+      {x["id"]: x["arena"] for x in games("24-25")}["h3"] == "Paycom Center")
+
 if FAILS:
     print(f"{len(FAILS)} FAILED: " + ", ".join(FAILS))
     sys.exit(1)
