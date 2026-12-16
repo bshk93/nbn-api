@@ -1,5 +1,9 @@
 """Daily, 11:00 ET: post the "Tonight" card to #leaguetalk.
 
+It also posts any newly final Players of the Week or Month
+(`routers.player_of_week.post_weekly`), each once, whether or not there are
+games today.
+
 All of it is `routers.tonight_card.post_tonight`; this is the timer's entry
 point (`nbn-tonight.timer`). A day with no games posts nothing, and a date is
 posted at most once.
@@ -12,7 +16,7 @@ import argparse
 import json
 import sys
 
-from routers import tonight_card
+from routers import player_of_week, tonight_card
 
 
 def main() -> int:
@@ -22,6 +26,12 @@ def main() -> int:
     args = ap.parse_args()
     done = tonight_card.post_tonight(args.date or None, dry_run=args.dry_run)
     print(json.dumps(done, indent=1, ensure_ascii=False))
+    if not args.date:
+        try:
+            awards = player_of_week.post_weekly(dry_run=args.dry_run)
+        except Exception as e:   # the card already went out; never fail the timer over this
+            awards = [{"posted": False, "reason": f"error: {e}"}]
+        print(json.dumps({"player_of_week": awards}, indent=1, ensure_ascii=False))
     return 0
 
 

@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from etag import ETagMiddleware
 
 from routers import audit as audit_ctx
-from routers import auth, players, roster_picks, picks_structure, transactions, boxscores, game_highs, player_insights, playoff_odds, bets, proposals, misc, tips, perry, poeltl, strikes, draft, invest, news, og, discord, trade_finder, picks_preview, suggestions, google_sheets, free_agency, roster_log_relay, waivers, inbox, poext, themes, cap_history, poopoo, schedule, coaching_settings, coaching_history, streaming_days, donations, nbnfl, irl, trade_requests, nbyen, markets, lore, game_starters, on_this_day, fair_value, stream_live, game_day, stream_notify, pickem, youtube_vods, injuries, tetris, headshots, quadrants, tweets, arenas, bird_rights, home, stream_sim, stream_planner, roster_entry, years_of_service, tonight, tonight_card, parse_request, picks_resolve, nfl_accounts, nfl_bets, results_post, trade_locks
+from routers import auth, players, roster_picks, picks_structure, transactions, boxscores, game_highs, player_insights, playoff_odds, bets, proposals, misc, tips, perry, poeltl, strikes, draft, invest, news, og, discord, trade_finder, picks_preview, suggestions, google_sheets, free_agency, roster_log_relay, waivers, inbox, poext, themes, cap_history, poopoo, schedule, coaching_settings, coaching_history, streaming_days, donations, nbnfl, irl, trade_requests, nbyen, markets, lore, game_starters, on_this_day, fair_value, stream_live, game_day, stream_notify, pickem, player_of_week, youtube_vods, injuries, tetris, headshots, quadrants, tweets, arenas, bird_rights, home, stream_sim, stream_planner, roster_entry, years_of_service, tonight, tonight_card, parse_request, picks_resolve, nfl_accounts, nfl_bets, results_post, trade_locks
 from routers.picks_scheduler import start_picks_horizon_scheduler
 from routers.roster_log_relay import start_roster_log_relay
 from routers.youtube_vods import start_youtube_vods
@@ -135,6 +135,7 @@ app.include_router(nbyen.router)           # public read of NB¥ balances and th
 app.include_router(lore.router)            # league lore for NBN Today writers — $DATA_DIR/lore/*.md, member-read
 app.include_router(game_starters.router)   # who started each game, from the entered coaching settings
 app.include_router(on_this_day.router)     # homepage On This Day: past seasons' games, clinches, trades
+app.include_router(player_of_week.router)  # Players of the Week and Month: East and West winners by formula
 app.include_router(stream_live.router)     # homepage live banner: is twitch.tv/nothingbutnet live
 app.include_router(game_day.router)        # which day's games are "now": the live stream's night, past midnight
 app.include_router(stream_notify.router)   # Twitch EventSub: post to #leaguetalk when the stream goes live
