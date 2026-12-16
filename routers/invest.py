@@ -999,8 +999,9 @@ def _open_position(body, info: dict, side: str) -> dict:
         _check_caps(mh, team, amount)
 
         what = "Share purchase" if side == "long" else "Short position"
+        # The ref ties a sale back to the buys of the same position (with the member on the line).
         new_balance = wallet.debit(member, round(amount + fee, 2), "invest",
-                                   f"{what}: {team} (incl. ¥{fee:,.2f} fee)")
+                                   f"{what}: {team} (incl. ¥{fee:,.2f} fee)", ref=f"invest:{team}:{side}")
 
         entry = holdings.setdefault(member, {}).setdefault(team, {})
         pos   = entry.get(side, {"shares": 0.0, avg_k: 0.0})
@@ -1055,7 +1056,8 @@ def _close_position(body, info: dict, side: str) -> dict:
         net = round(nbyen - fee, 2)
 
         what = "Share sale" if side == "long" else "Cover short"
-        new_balance = (wallet.credit(member, net, "invest", f"{what}: {team} (after ¥{fee:,.2f} fee)")
+        new_balance = (wallet.credit(member, net, "invest", f"{what}: {team} (after ¥{fee:,.2f} fee)",
+                                     ref=f"invest:{team}:{side}")
                        if net > 0 else wallet.balance(member))
 
         new_sh = round(held - body.shares, 6)

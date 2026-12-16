@@ -85,7 +85,7 @@ def create_account(body: AccountCreate, x_nbnfl_service: Optional[str] = Header(
     save_members(members)
     from . import wallet
     if not wallet.has_ref(f"start:{name}"):
-        wallet.credit(name, wallet.START_GRANT, "start", "Starting NB¥", ref=f"start:{name}")
+        wallet.credit(name, wallet.START_GRANT, "start", "Starting NB¥", ref=f"start:{name}", via="nbnfl")
     log_write({"name": f"nbnfl:{by}"}, f"POST nfl-accounts — created {name!r}")
     return {"name": name, "token": token}
 

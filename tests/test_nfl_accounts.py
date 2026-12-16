@@ -41,7 +41,7 @@ DROPPED = []
 nfl._drop_sessions_for = lambda name: DROPPED.append(name) or 1
 CREDITS = []
 wallet.has_ref = lambda ref: False
-wallet.credit = lambda member, amount, kind, reason, ref=None: CREDITS.append((member, amount, kind)) or amount
+wallet.credit = lambda member, amount, kind, reason, ref=None, via=None: CREDITS.append((member, amount, kind, via)) or amount
 
 app = FastAPI()
 app.include_router(nfl.router)
@@ -68,7 +68,8 @@ check("create → 200 with a token", r.status_code == 200 and r.json()["name"] =
 m = MEMBERS.get("New Guy", {})
 check("no roles, no tenures", m.get("roles") == [] and m.get("tenures") == [])
 check("marked as made by the NFL site, and by whom", m.get("created_via") == "nbnfl" and m.get("created_by") == "Rodney McDoom")
-check("the same NB¥ start grant as any member", CREDITS == [("New Guy", wallet.START_GRANT, "start")])
+check("the same NB¥ start grant as any member, marked as made on the NFL site",
+      CREDITS == [("New Guy", wallet.START_GRANT, "start", "nbnfl")])
 r = create("rodney mcdoom")
 check("an existing member, any case → 409 naming them", r.status_code == 409 and "Rodney McDoom" in r.json()["detail"])
 check("…and they're untouched", MEMBERS["Rodney McDoom"]["token"] == "t-rod")

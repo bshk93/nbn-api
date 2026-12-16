@@ -37,6 +37,7 @@ import routers.schedule as sched  # noqa: E402
 import routers.donations as donations  # noqa: E402
 import routers.misc as misc  # noqa: E402
 import routers.nbyen as nbyen_r  # noqa: E402
+import routers.nfl_bets as nfl_bets  # noqa: E402
 
 FAILS = []
 
@@ -52,6 +53,7 @@ wallet.LEDGER_FILE = TMP / "nbyen-ledger.jsonl"
 wallet.BALANCES_FILE = TMP / "member-balances.json"
 bets.BETS_FILE = TMP / "bets.json"
 bets.TIPS_FILE = TMP / "tips.json"
+nfl_bets.NFL_BETS_FILE = TMP / "nfl-bets.json"
 donations.DONATIONS_FILE = TMP / "donations.json"
 sched.DATA_DIR = TMP
 
@@ -302,6 +304,9 @@ r = c.post("/api/members", json={"name": "Newbie", "roles": [], "tenures": []}, 
 check("a new member starts with 1,000 as a real start line",
       r.status_code in (200, 201) and B("Newbie") == 1000
       and wallet.read_ledger()[-1]["kind"] == "start")
+check("...with no via, since it was made on nbn.today", "via" not in wallet.read_ledger()[-1])
+wallet.credit("Newbie", 5, "start", "x", ref="via-test", via="nbnfl")
+check("a via lands on the ledger line", wallet.read_ledger()[-1]["via"] == "nbnfl")
 
 # ── paused rewards ───────────────────────────────────────────────────────────
 

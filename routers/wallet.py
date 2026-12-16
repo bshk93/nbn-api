@@ -163,7 +163,10 @@ def balance(member: str) -> float:
 
 def post(lines: list[dict], *, allow_negative: bool = False) -> dict[str, float]:
     """Apply several movements atomically. Each line is
-    `{member, delta, kind, reason, ref?}`. Either every line lands or none does.
+    `{member, delta, kind, reason, ref?, via?}`. Either every line lands or none does.
+    `via` names the site a line came from when its kind doesn't say so (a start
+    grant for an account made on nfl.nbn.today is "nbnfl"), so NB¥ can be traced
+    back to where it entered (docs/nbyen-economy.md § "Tracing NB¥ by channel").
 
     Refuses (423) if any kind is paused, and (402) if any member would end below
     zero — unless `allow_negative`, which exists for reversing a donation that was
@@ -192,14 +195,18 @@ def post(lines: list[dict], *, allow_negative: bool = False) -> dict[str, float]
                    "kind": ln["kind"], "reason": ln["reason"]}
             if ln.get("ref"):
                 row["ref"] = ln["ref"]
+            if ln.get("via"):
+                row["via"] = ln["via"]
             out.append(row)
         _append(out)
         _save_json(BALANCES_FILE, bal)
     return {r["member"]: r["balance"] for r in out}
 
 
-def credit(member: str, amount: float, kind: str, reason: str, ref: str | None = None) -> float:
-    return post([{"member": member, "delta": amount, "kind": kind, "reason": reason, "ref": ref}])[member]
+def credit(member: str, amount: float, kind: str, reason: str, ref: str | None = None,
+           via: str | None = None) -> float:
+    return post([{"member": member, "delta": amount, "kind": kind, "reason": reason, "ref": ref,
+                  "via": via}])[member]
 
 
 def debit(member: str, amount: float, kind: str, reason: str, ref: str | None = None) -> float:

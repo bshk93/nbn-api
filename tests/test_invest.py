@@ -59,19 +59,19 @@ BAL: dict[str, float] = {}
 LEDGER: list[tuple] = []
 
 
-def _post(member, delta, reason):
+def _post(member, delta, reason, ref=None):
     if BAL.get(member, 0.0) + delta < 0:
         raise HTTPException(status_code=402, detail="Not enough NB¥")
     BAL[member] = round(BAL.get(member, 0.0) + delta, 2)
-    LEDGER.append((member, delta, reason))
+    LEDGER.append((member, delta, reason, ref))
     return BAL[member]
 
 
 inv.wallet = SimpleNamespace(
     enabled=lambda kind: True, require_enabled=lambda kind: None,
     balances=lambda: dict(BAL), balance=lambda m: BAL.get(m, 0.0),
-    debit=lambda m, amt, kind, reason, ref=None: _post(m, -amt, reason),
-    credit=lambda m, amt, kind, reason, ref=None: _post(m, amt, reason),
+    debit=lambda m, amt, kind, reason, ref=None: _post(m, -amt, reason, ref),
+    credit=lambda m, amt, kind, reason, ref=None: _post(m, amt, reason, ref),
 )
 
 TODAY = "2026-11-05"
@@ -198,6 +198,8 @@ shares = h["shares"]
 inv.sell_shares(body(team="BOS", shares=shares), ME)
 check("selling at the same price returns 2,000 less 1%", BAL["alice"] == 5000 - 2020 + 1980)
 check("the trade log records the fee", inv._load_trades()[-1]["fee"] == 20)
+check("the sale carries the buy's ref, so the ledger ties them together",
+      [r[3] for r in LEDGER[-2:]] == ["invest:BOS:long"] * 2)
 
 print("\nRefusals keep the money")
 reset_market()
