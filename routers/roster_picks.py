@@ -368,9 +368,12 @@ STANCES = ("shopping", "listening")
 DEFAULT_STANCE = "listening"
 
 # The team-wide motive: where the team is heading, and what it wants to do
-# with its payroll. Each is one choice or unset.
+# with its payroll. Each is one choice or unset. What it is looking for is two
+# lists, positions and kinds of asset, so the hub can match teams to listings.
 MOTIVE_DIRECTIONS = ("buying", "retooling", "selling")
 MOTIVE_SALARY = ("take_on", "shed")
+MOTIVE_POSITIONS = ("PG", "SG", "SF", "PF", "C")
+MOTIVE_ASSETS = ("picks", "young", "vets", "expiring", "cap_relief")
 
 
 def _with_stance(entries: list) -> list:
@@ -682,21 +685,28 @@ def delete_trading_block_player(team: str, slug: str, info: dict = Depends(get_t
 class TeamMotiveIn(BaseModel):
     direction: Optional[Literal["buying", "retooling", "selling"]] = None
     salary: Optional[Literal["take_on", "shed"]] = None
+    wants_positions: list[Literal["PG", "SG", "SF", "PF", "C"]] = []
+    wants_assets: list[Literal["picks", "young", "vets", "expiring", "cap_relief"]] = []
     note: str = ""
 
 
 @router.put("/api/trading-block/{team}/motive")
 def put_trading_block_motive(team: str, body: TeamMotiveIn, info: dict = Depends(get_token_info)):
     """Set (or clear) a team's league-visible motive: buying / retooling /
-    selling, and taking on or shedding salary. Its own endpoint so it never
-    races the whole-block PUT. Everything unset clears it."""
+    selling, taking on or shedding salary, and the positions and kinds of
+    asset it wants. Its own endpoint so it never races the whole-block PUT.
+    Everything unset clears it."""
     team = _require_block_write(info, team)
     note = body.note.strip()[:200]
+    # Deduped, in canonical order, so the stored lists read the same every time.
+    positions = [p for p in MOTIVE_POSITIONS if p in body.wants_positions]
+    assets = [a for a in MOTIVE_ASSETS if a in body.wants_assets]
     data = load_trading_block()
     block = _normalize_team_block(data.get(team, []))
-    if body.direction or body.salary or note:
+    if body.direction or body.salary or positions or assets or note:
         block["motive"] = {
-            "direction": body.direction, "salary": body.salary, "note": note,
+            "direction": body.direction, "salary": body.salary,
+            "wants_positions": positions, "wants_assets": assets, "note": note,
             "updated_at": league_today_str(),
         }
     else:

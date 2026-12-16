@@ -103,6 +103,17 @@ try:
     check("an unknown salary aim is rejected", False)
 except ValidationError:
     check("an unknown salary aim is rejected", True)
+rp.put_trading_block_motive("GSW", rp.TeamMotiveIn(
+    wants_positions=["C", "PG", "C"], wants_assets=["cap_relief", "picks"]), INFO)
+m = gsw()["motive"]
+check("wants alone set a motive, deduped in canonical order",
+      m and m["wants_positions"] == ["PG", "C"] and m["wants_assets"] == ["picks", "cap_relief"], m)
+for bad in ({"wants_positions": ["G"]}, {"wants_assets": ["vibes"]}):
+    try:
+        rp.TeamMotiveIn(**bad)
+        check(f"an unknown want is rejected {bad}", False)
+    except ValidationError:
+        check(f"an unknown want is rejected {bad}", True)
 
 print("\nper-player endpoints")
 STORE.clear()
