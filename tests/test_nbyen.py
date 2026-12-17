@@ -373,6 +373,11 @@ led = c.get("/api/nbyen/ledger?member=Ann").json()
 check("a member's history is theirs only, newest first",
       all(e["member"] == "Ann" for e in led["entries"]) and led["entries"][0]["ts"] >= led["entries"][-1]["ts"])
 check("filter by kind", all(e["kind"] == "donation" for e in c.get("/api/nbyen/ledger?kind=donation").json()["entries"]))
+wallet.debit("Ann", 1, "rumor", "Rumor Mill", ref="rumor:1")
+check("a rumor's charge is off the public ledger",
+      not any(e["kind"] == "rumor" for e in c.get("/api/nbyen/ledger?member=Ann").json()["entries"])
+      and not c.get("/api/nbyen/ledger?kind=rumor").json()["entries"])
+wallet.credit("Ann", 1, "admin", "test: undo the rumor charge")
 check("an unknown kind is a 422", c.get("/api/nbyen/ledger?kind=nope").status_code == 422)
 
 summ = c.get("/api/nbyen/summary").json()

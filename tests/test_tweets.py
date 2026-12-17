@@ -28,6 +28,11 @@ What's worth pinning:
     carries who it answers and the quoted text, and so does Discord. A
     Community Note (`note`) rides under a batch tweet.
   * **?handle= is one account's history**, for the skill's read.
+  * **A rumor costs NB¥200 and goes out as @NBNRumorMill**, never the
+    leaker's own handle, in a random frame that reads as a sentence with any
+    quote. No charge without a tweet, and no tweet without the NB¥. Nobody
+    else can post as the Rumor Mill, and rumors don't count against the
+    member tweet limit.
   * **A chart is a shape and a named series**, every number read from the
     API's data (tweet_charts.py). A series refuses a shape its data can't
     take, and `POST /api/tweets/charts/check` says so before posting.
@@ -482,6 +487,57 @@ r = tw.post_member_tweet(tw.MemberTweet(text="ratio", reply_to=th[0]["id"]), OTH
 check("a member can reply", r["reply_to_handle"] == "GaryOnTheBeat")
 refused("a member reply to a missing tweet → 404", 404, tw.post_member_tweet,
         tw.MemberTweet(text="?", quote_of=999), OTHER)
+
+print("rumor mill")
+import tempfile  # noqa: E402
+import routers.wallet as wallet  # noqa: E402
+_wtmp = Path(tempfile.mkdtemp(prefix="nbn-rumor-test-"))
+wallet.LEDGER_FILE = _wtmp / "nbyen-ledger.jsonl"
+wallet.BALANCES_FILE = _wtmp / "member-balances.json"
+wallet.credit("Rich", 300, "start", "test")
+RICH = {"name": "Rich", "roles": []}
+
+longest = max(f.format(source=s, Source=s, q="x" * tw.RUMOR_MAX)
+              for f in tw.RUMOR_FRAMES for s in tw.RUMOR_SOURCES)
+check("every frame and source fits a full-length rumor in 280", len(longest) <= 280)
+check("every frame quotes the rumor whole", all(f.count("{q}") == 1 and '"{q}"' in f for f in tw.RUMOR_FRAMES))
+check("the leaker's quotes are folded in", tw.rumor_quote(' "He wants out  of  "Milwaukee"" ') == "He wants out of 'Milwaukee")
+
+before = len(SENT)
+r = tw.post_rumor(tw.RumorIn(text="MIL is shopping their 2028 first"), RICH)
+check("a rumor posts as the Rumor Mill", r["handle"] == "NBNRumorMill" and r["name"] == "NBN Rumor Mill")
+check("the rumor is quoted in the tweet", '"MIL is shopping their 2028 first"' in r["text"])
+check("it costs NB¥200", wallet.balance("Rich") == 100)
+check("the leaker sees it as theirs", r.get("mine") is True)
+check("it goes to Discord", len(SENT) == before + 1)
+pub = next(t for t in tw.list_tweets(limit=100, before=None, team=None, authorization=None) if t["id"] == r["id"])
+check("the public list never names the leaker", "poster" not in pub and "Rich" not in str(pub))
+check("admin can see who leaked it", tw.tweet_poster(r["id"], {})["poster"] == "Rich")
+
+n_items = len(STORE["items"])
+refused("a rumor without the NB¥ is a 402", 402, tw.post_rumor, tw.RumorIn(text="again"), RICH)
+check("and nothing posts", len(STORE["items"]) == n_items and wallet.balance("Rich") == 100)
+refused("an empty rumor is a 422", 422, tw.post_rumor, tw.RumorIn(text='  ""  '), RICH)
+refused("nobody else can post as the Rumor Mill", 409, tw.post_member_tweet,
+        tw.MemberTweet(text="fake", identity="anon", handle="nbnrumormill", name="Rumor Mill"), OTHER)
+
+wallet.credit("Rich", 1000, "start", "test")
+for i in range(tw.MEMBER_DAILY_LIMIT - 1):
+    tw.post_member_tweet(tw.MemberTweet(text=f"own {i}"), RICH)
+check("a rumor doesn't count against the member tweet limit",
+      tw.post_member_tweet(tw.MemberTweet(text="last one"), RICH)["handle"] != "NBNRumorMill")
+
+_save = tw._save_store
+def _boom(store):
+    raise OSError("disk full")
+tw._save_store = _boom
+try:
+    tw.post_rumor(tw.RumorIn(text="this one fails"), RICH)
+except OSError:
+    pass
+tw._save_store = _save
+check("a rumor that fails to save is refunded", wallet.balance("Rich") == 1100
+      and [r["kind"] for r in wallet.read_ledger()][-2:] == ["rumor", "rumor_refund"])
 
 if FAILS:
     print(f"\n{len(FAILS)} failed")

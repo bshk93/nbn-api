@@ -37,7 +37,7 @@ SOURCES: list[tuple[str, str, set[str]]] = [
     ("tips",      "Tips",           {"tip"}),
     ("streams",   "Streams bought", {"stream_purchase", "stream_refund"}),
     ("arenas",    "Arena names",    {"arena_bid", "arena_refund"}),
-    ("shop",      "Shop",           {"theme", "cosmetic", "avatar"}),
+    ("shop",      "Shop",           {"theme", "cosmetic", "avatar", "rumor", "rumor_refund"}),
     ("admin",     "Adjustments",    {"admin"}),
     ("other",     "Other",          set()),
 ]
@@ -132,13 +132,19 @@ def nbyen_summary():
     }
 
 
+# Lines the public ledger never shows. A rumor's charge carries the second it
+# was posted, which would name who leaked it (routers/tweets.py, the Rumor
+# Mill). Balances and the Breakdown's Shop column still count it.
+_HIDDEN_KINDS = {"rumor", "rumor_refund"}
+
+
 @router.get("/api/nbyen/ledger")
 def nbyen_ledger(member: str | None = None, kind: str | None = None,
                  limit: int = Query(200, ge=1, le=5000)):
     """Ledger lines, newest first. Filter by member and/or kind."""
     if kind is not None and kind not in wallet.KINDS:
         raise HTTPException(status_code=422, detail=f"Unknown kind {kind!r}")
-    rows = wallet.read_ledger()
+    rows = [r for r in wallet.read_ledger() if r["kind"] not in _HIDDEN_KINDS]
     if member:
         rows = [r for r in rows if r["member"] == member]
     if kind:
