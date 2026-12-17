@@ -31,6 +31,7 @@ again later:
     DELETE /api/tweets/profiles/{n}/avatar   the member who saved it, or admin
     GET    /api/tweets/avatars/{key}.jpg     public — a saved profile's picture
     GET    /api/tweets/{n}/poster      admin — who really posted a member tweet
+    POST   /api/tweets/rumor           member — {text}: leak a rumor to @NBNRumorMill (NB¥200)
     POST   /api/tweets/images          member — upload a photo for a tweet (multipart `file`)
     GET    /api/tweets/images/{name}   public — a tweet's picture
 
@@ -66,6 +67,14 @@ Other routers post through `post_one` for real events that happen off the box
 score: arena naming rights (routers/arenas.py) post one when a bid lands. Those
 carry a `ref` naming the event, so `delete_by_ref` can take the tweet down if
 the event is undone.
+
+A member can also pay to leak a rumor (`POST /api/tweets/rumor`). It goes out
+under the official @NBNRumorMill, never the member's own handle, with their
+words quoted inside a template picked at random: a made-up source ("a rival
+GM") and a frame ("Per {source}: "...""). Every frame works with any quote, so
+the member only writes what they're hearing. Who leaked it is kept as `poster`
+like any member tweet, and the NB¥ charge is kept off the public ledger
+(routers/nbyen.py `_HIDDEN_KINDS`), since its timestamp would name them.
 
 Every stored tweet is also posted to `DISCORD_TWEETS_CHANNEL`, one message
 each, as an embed that reads like the card (`_embed`). Inert without the
@@ -528,6 +537,8 @@ def _handle_owner(handle: str, tweets: list[dict], profiles: list[dict]) -> Opti
     "official" for the cast the box score run and the API post as. None when
     it is free."""
     h = handle.lower()
+    if h in RESERVED_HANDLES:
+        return "official"
     for name in load_members():
         if _self_handle(name).lower() == h:
             return name
@@ -703,7 +714,7 @@ def post_member_tweet(body: MemberTweet, info: dict = Depends(get_token_info)):
         store = _load_store()
         profiles = _load_profiles()
         day_ago = (now.timestamp() - 86400)
-        recent = [t for t in store["items"] if t.get("poster") == me
+        recent = [t for t in store["items"] if t.get("poster") == me and t.get("source") != "rumor"
                   and datetime.fromisoformat(t["created_at"]).timestamp() > day_ago]
         if len(recent) >= MEMBER_DAILY_LIMIT and not has_role(info, "admin"):
             raise HTTPException(status_code=429, detail=f"{MEMBER_DAILY_LIMIT} tweets a day — try again later")
@@ -755,6 +766,103 @@ def post_member_tweet(body: MemberTweet, info: dict = Depends(get_token_info)):
     out = _public(item, me, _avatars(), by_id)
     _notify([out])
     log_write(info, f"POST tweets/member — #{item['id']} as @{item['handle']}")
+    return out
+
+
+# ── The Rumor Mill ────────────────────────────────────────────────────────────
+#
+# A member pays to have @NBNRumorMill pass on what they're hearing. The
+# template is random and never the member's choice: that is part of the fun.
+# Every frame quotes the member's words whole and every source is one person
+# in the singular, so any pairing reads as a sentence ("tells me", "Their
+# words"). tests/test_tweets.py checks every pairing fits in a tweet.
+
+RUMOR_HANDLE = "NBNRumorMill"
+RUMOR_NAME = "NBN Rumor Mill"
+RUMOR_PRICE = 200
+RUMOR_MAX = 190          # the longest frame and source leave room for this
+RESERVED_HANDLES = {RUMOR_HANDLE.lower()}
+
+RUMOR_SOURCES = (
+    "a league executive",
+    "one league executive",
+    "a rival GM",
+    "a rival front office",
+    "someone close to the situation",
+    "a person familiar with the talks",
+    "a source with knowledge of the situation",
+    "an assistant GM",
+    "a longtime scout",
+    "someone in the league office",
+    "a front office source",
+    "a well-connected agent",
+    "a team insider",
+)
+
+RUMOR_FRAMES = (
+    'Hearing from {source}: "{q}"',
+    '{Source} tells me: "{q}"',
+    'Per {source}: "{q}"',
+    'The word from {source}: "{q}"',
+    'Rumblings around the league. {Source}, to me: "{q}"',
+    'Just got off the phone with {source}. Their words: "{q}"',
+    'Grain of salt, but {source} is telling people: "{q}"',
+    'Not confirmed, but here\'s what {source} told me: "{q}"',
+    'Something to keep an eye on. From {source}: "{q}"',
+    'Floating around league circles, via {source}: "{q}"',
+    'Take it for what it\'s worth. {Source}: "{q}"',
+    '\U0001F6A8 Rumor mill: {source} says "{q}"',
+)
+
+
+def rumor_quote(text: str) -> str:
+    """The member's words as they'll sit inside the frame's quote marks: one
+    line, no wrapping quotes of their own, inner double quotes made single."""
+    q = " ".join(text.split())
+    q = q.strip("\"'\u201c\u201d\u2018\u2019 ")
+    return q.replace('"', "'").replace("\u201c", "'").replace("\u201d", "'")
+
+
+def rumor_text(quote: str, rng=secrets.SystemRandom()) -> str:
+    source = rng.choice(RUMOR_SOURCES)
+    return rng.choice(RUMOR_FRAMES).format(source=source, Source=source[0].upper() + source[1:], q=quote)
+
+
+class RumorIn(BaseModel):
+    text: str = Field(..., min_length=1, max_length=RUMOR_MAX)
+
+
+@router.post("/api/tweets/rumor")
+def post_rumor(body: RumorIn, info: dict = Depends(get_token_info)):
+    """Leak a rumor: NB¥200, posted as @NBNRumorMill. The charge and the tweet
+    land together or not at all."""
+    from . import wallet
+    wallet.require_enabled("rumor")
+    me = info["name"]
+    quote = rumor_quote(body.text)
+    if not quote:
+        raise HTTPException(status_code=422, detail="Say what you're hearing")
+    now = datetime.now(timezone.utc)
+    with _tweets_lock, wallet.lock:
+        store = _load_store()
+        n = store["seq"] + 1
+        ref = f"rumor:{n}"
+        wallet.debit(me, RUMOR_PRICE, "rumor", "Rumor Mill", ref=ref)
+        store["seq"] = n
+        item = {"id": n, "date": league_today_str(), "created_at": now.isoformat(),
+                "poster": me, "source": "rumor", "identity": "rumor", "profile_id": None,
+                "handle": RUMOR_HANDLE, "name": RUMOR_NAME, "text": rumor_text(quote),
+                "teams": [], "slug": None, "team": None, "likes": 0, "retweets": 0,
+                "reply_to": None, "quote_of": None}
+        store["items"].append(item)
+        try:
+            _save_store(store)
+        except Exception:
+            wallet.credit(me, RUMOR_PRICE, "rumor_refund", "Refund: rumor failed to post", ref=ref)
+            raise
+    out = _public(item, me)
+    _notify([out])
+    log_write(info, f"POST tweets/rumor — #{n}")
     return out
 
 

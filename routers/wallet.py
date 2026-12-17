@@ -77,6 +77,10 @@ KINDS: dict[str, bool] = {
     # Arena naming rights (routers/arenas.py), 2026-10-26
     "arena_bid":       True,
     "arena_refund":    True,
+    # Leaking a rumor to @NBNRumorMill (routers/tweets.py), 2026-12-17.
+    # Kept off the public ledger: routers/nbyen.py `_HIDDEN_KINDS`
+    "rumor":           True,
+    "rumor_refund":    True,
     # The commissioner's correction, always with a reason
     "admin":           True,
     # Back on 2026-10-21, at 50 a game (25 per screenshot side)
