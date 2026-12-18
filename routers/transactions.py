@@ -1574,22 +1574,20 @@ def _apply_trade(details: TradeIn, txn_date: str, info: dict,
     apron1_contagion_teams = []
     if apron1 is not None:
         exception_teams = {t.upper() for t in (details.exceptions or {})} | {t.upper() for t in (details.tpe_usage or {})}
-        for team, match_inc in matching_incoming_sal.items():
+        # Real incoming salary, not the matching figure: the § 4.2 minimum-
+        # contract exemption is for matching only (same as _validate_trade).
+        for team, inc in incoming_sal.items():
             if team in exception_teams:
                 continue
             out = outgoing_sal.get(team, 0)
-            if match_inc <= out + 250_000:
+            if inc <= out + 250_000:
                 continue
             # Rosters were already written above, so this figure is post-trade;
             # § 4.3 keys on where the team stood *before* it ("a team currently
-            # below the First Apron"). Back the trade out to recover that —
-            # using the real incoming salary, not the matching-adjusted
-            # figure above: the reconstruction has to match what actually
-            # landed on the team's books.
+            # below the First Apron"). Back the trade out to recover that.
             # Without this, the team the rule most targets — one that starts
             # below the apron and vaults over it by taking on salary — reads as
             # already-above and escapes the contagion lock entirely.
-            inc = incoming_sal.get(team, 0)
             post = _compute_team_salary_ex_holds(team, _validation_bios, cur_season)
             if post + out - inc < apron1:
                 post_with_holds = _compute_team_salary(team, _validation_bios, cur_season)
@@ -4042,19 +4040,31 @@ def _post_trade_teams(details) -> dict[str, str]:
     return after
 
 
+def _trade_release_blocker(slug: str, team: str, details, team_map: dict) -> Optional[str]:
+    """Why `team` can't release `slug` before this trade, or None if it can.
+    The release comes first (Killer, 2026-12-18), so the player has to be on
+    the team now and not be one it sends away; one it receives isn't its yet."""
+    if team_map.get(slug) != team:
+        return "not_on_team"
+    for tr in details.transfers:
+        if tr.from_team.upper() == team and any(a.type == "player" and a.slug == slug for a in tr.assets):
+            return "traded"
+    return None
+
+
 def _valid_trade_releases(details) -> dict[str, list[str]]:
     """The releases a trade carries that can happen — each player on that team
-    once the trade is done, listed once. Team abbrs upper-cased."""
+    now and staying out of the trade, listed once. Team abbrs upper-cased."""
     releases = getattr(details, "releases", None) or {}
     if not releases:
         return {}
-    after = _post_trade_teams(details)
+    team_map = _build_team_map()
     out: dict[str, list[str]] = {}
     seen: set[str] = set()
     for team, slugs in releases.items():
         team = team.upper()
         for slug in slugs:
-            if slug in seen or after.get(slug) != team:
+            if slug in seen or _trade_release_blocker(slug, team, details, team_map):
                 continue
             seen.add(slug)
             out.setdefault(team, []).append(slug)
@@ -4064,16 +4074,17 @@ def _valid_trade_releases(details) -> dict[str, list[str]]:
 def _trade_release_checks(details, bios: dict, season: str) -> list[CheckResult]:
     """§ 5.1 checks on the releases a trade carries (`details.releases`).
 
-    Judged against the rosters as they'll be once the trade is done: a team
-    can release a player it keeps or one it receives here, but not one it
-    sends away or never had. The contract test is `_validate_release`'s own.
-    Both are errors `apply_trade` refuses even when forced — there is no
-    release to apply for a player who isn't there or has no contract.
+    A release happens before the trade, so it's judged against the rosters as
+    they are now: a team can release a player it has and keeps out of the
+    deal, not one it sends away, receives here, or never had. The contract
+    test is `_validate_release`'s own. Both are errors `apply_trade` refuses
+    even when forced — there is no release to apply for a player who isn't
+    there or has no contract.
     """
     releases = getattr(details, "releases", None) or {}
     if not releases:
         return []
-    after = _post_trade_teams(details)
+    team_map = _build_team_map()
 
     checks: list[CheckResult] = []
     seen: set[str] = set()
@@ -4087,9 +4098,15 @@ def _trade_release_checks(details, bios: dict, season: str) -> list[CheckResult]
                                           message=f"{name} is listed for release more than once."))
                 continue
             seen.add(slug)
-            if after.get(slug) != team:
+            blocker = _trade_release_blocker(slug, team, details, team_map)
+            if blocker == "traded":
                 checks.append(CheckResult(check=key, passed=False, level="error",
-                                          message=f"{name} won't be on {team} after this trade, so {team} can't release them."))
+                                          message=f"{team} sends {name} away in this trade, so it can't also release them."))
+                continue
+            if blocker:
+                checks.append(CheckResult(check=key, passed=False, level="error",
+                                          message=(f"{name} isn't on {team} yet. Releases happen before the trade, "
+                                                   f"so {team} can only release a player it already has.")))
                 continue
             years = _release_contract_years(bios.get(slug) or {}, season)
             if not years:
@@ -4097,7 +4114,7 @@ def _trade_release_checks(details, bios: dict, season: str) -> list[CheckResult]
                                           message=f"{name} has no real contract years left to release — renounce instead (§ 3.10)."))
                 continue
             checks.append(CheckResult(check=key, passed=True,
-                                      message=(f"{team} releases {name} right after the trade (§ 5.1): "
+                                      message=(f"{team} releases {name} just before the trade (§ 5.1): "
                                                f"under contract through {max(years)}, dead cap on the "
                                                "original payment schedule.")))
     return checks
@@ -4963,8 +4980,8 @@ def _validate_trade(details: TradeIn, ctx: dict) -> list[CheckResult]:
     # any slot left below the 14-player minimum still costs at least that
     # season's rookie minimum to fill. Reused verbatim by the roster-size
     # section further down so the two never compute "after" differently.
-    # A team's releases after the trade (§ 5.1) count here too, so a trade that
-    # takes a team over the limit and cuts back under it reads as what it is.
+    # A team's releases before the trade (§ 5.1) count here too, so a team that
+    # cuts first to make room for the trade reads as what it ends up with.
     # Only the roster moves: a release on the original payment schedule leaves
     # the same money on the books as dead cap, so the cap figures don't change.
     valid_releases = _valid_trade_releases(details)
@@ -5148,19 +5165,27 @@ def _validate_trade(details: TradeIn, ctx: dict) -> list[CheckResult]:
                 # (§ 4.2): real NBA cap-room acquisitions never touch the
                 # apron either, so a clean room-based trade gets the same
                 # carve-out as the named exceptions.
+                # The test is on the real salaries that move, not the
+                # matching figures: the § 4.2 minimum-contract exemption is
+                # "for matching purposes" only, so a minimum player still
+                # counts toward incoming here (Killer, 2026-12-18).
                 if not exc_type and not split_err and (sm is None or sm.passed):
                     apron1 = ctx["cap_levels"].get(season, {}).get("apron1")
                     cap = ctx["cap_levels"].get(season, {}).get("cap")
-                    if (apron1 is not None and current_ex_holds < apron1 and match_inc > match_out + 250_000
-                            and not _cap_room_absorbed(current, match_out, match_inc, cap)):
-                        over = match_inc - match_out - 250_000
+                    if (apron1 is not None and current_ex_holds < apron1 and inc > out + 250_000
+                            and not _cap_room_absorbed(current, out, inc, cap)):
+                        over = inc - out - 250_000
+                        already = ((ctx.get("team_state") or {}).get(team, {}).get(season, {}).get("hard_cap")
+                                   == "first_apron")
                         checks.append(CheckResult(
                             check=f"apron1_contagion_{team.lower()}", passed=False, level="warning",
                             message=(f"{team} is below the First Apron (${current_ex_holds:,} < ${apron1:,}) "
-                                     f"but incoming ${match_inc:,} exceeds outgoing + $250K "
-                                     f"(${match_out + 250_000:,}) by ${over:,} — legal under standard tiered "
+                                     f"but incoming ${inc:,} exceeds outgoing + $250K "
+                                     f"(${out + 250_000:,}) by ${over:,} — legal under standard tiered "
                                      "matching (§ 4.2), but triggers a First Apron hard cap for the rest of "
-                                     "the season (§ 1.4, § 4.3 contagion) once submitted."),
+                                     "the season (§ 1.4, § 4.3 contagion) once submitted."
+                                     + (f" {team} is already hard-capped at the First Apron this season."
+                                        if already else "")),
                         ))
 
         # ── 2nd-apron aggregation (§ 4.4) ──────────────────────────────────────
@@ -5419,7 +5444,7 @@ def _validate_trade(details: TradeIn, ctx: dict) -> list[CheckResult]:
     # ── Trade limit: 15 per team per league year (§ 4.5) ────────────────────────
     checks.extend(_check_trade_limit(details, ctx))
 
-    # ── Releases after the trade (§ 5.1) ───────────────────────────────────────
+    # ── Releases before the trade (§ 5.1) ──────────────────────────────────────
     checks.extend(_trade_release_checks(details, ctx["bios"], season))
 
     return checks
@@ -7140,6 +7165,18 @@ def apply_trade(details: TradeIn, txn_date: str, info: dict, *,
         })
 
     txn_id = secrets.token_hex(8)
+    # The trade's releases come first, each its own ordinary release — own
+    # ledger entry, dead cap, waiver wire. Warnings (a roster left short)
+    # don't block: they were on the trade's checks, which already counted
+    # these releases.
+    release_txns = []
+    for rel_team, slugs in (details.releases or {}).items():
+        for slug in slugs:
+            release_txns.append(apply_release(
+                ReleaseDetails(player=slug), txn_date, info,
+                description=f"Released before trade {txn_id}" + (f" ({description})" if description else ""),
+                force_warnings_only=True, relay_to_roster_log=relay_to_roster_log))
+
     with _txn_lock:
         _describe_pick_claims(details)
         teams = _apply_trade(details, txn_date, info, txn_id=txn_id)
@@ -7161,16 +7198,6 @@ def apply_trade(details: TradeIn, txn_date: str, info: dict, *,
 
     notify_transaction(txn, forced_checks, relay_to_roster_log=relay_to_roster_log)
 
-    # The trade's releases, each its own ordinary release after the trade —
-    # own ledger entry, dead cap, waiver wire. Warnings (a roster left short)
-    # don't block: they were on the trade's checks, and the trade is done.
-    release_txns = []
-    for rel_team, slugs in (details.releases or {}).items():
-        for slug in slugs:
-            release_txns.append(apply_release(
-                ReleaseDetails(player=slug), txn_date, info,
-                description=f"Released after trade {txn_id}" + (f" ({description})" if description else ""),
-                force_warnings_only=True, relay_to_roster_log=relay_to_roster_log))
     if release_txns:
         txn = {**txn, "release_txn_ids": [r["id"] for r in release_txns]}
     return txn

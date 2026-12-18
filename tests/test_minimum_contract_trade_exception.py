@@ -217,10 +217,40 @@ def test_non_exempt_player_trade_still_fails():
           sm is not None and sm.get("passed") is False)
 
 
+def test_exempt_player_still_counts_for_apron1_contagion():
+    """Killer, 2026-12-18 (TRC trade #9, Trae Young to CHA): the exemption is
+    for matching only. § 4.3 contagion asks whether the real incoming salary
+    beats outgoing + $250K, and a minimum player is real salary."""
+    print("\n/api/validate/trade — an exempt minimum player still counts toward § 4.3 contagion")
+    import json
+    subj = minimum_exempt_subject()
+    if subj is None:
+        print("  [skip] no live player currently qualifies for the exemption")
+        return
+    slug, team = subj
+    bios = tx.load_player_bios()
+    season = tx._current_league_year()
+    cl = (json.loads(tx.CAP_LEVELS_FILE.read_text()) if tx.CAP_LEVELS_FILE.exists() else {}).get(season, {})
+    sal = tx._parse_dollar((bios[slug].get("salaries") or {}).get(season, ""))
+    other = next((t for t in sorted(tx.VALID_TEAMS) if t != team
+                  and cl.get("cap", 0) < tx._compute_team_salary(t, bios, season)
+                  and tx._compute_team_salary_ex_holds(t, bios, season) + sal < cl.get("apron1", 0)), None)
+    if other is None or sal <= 250_000:
+        print("  [skip] no over-cap team below the First Apron to receive him")
+        return
+    body = {"transfers": [{"from_team": team, "to_team": other,
+                           "assets": [{"type": "player", "slug": slug}]}], "legality": "tbd"}
+    data = client.post("/api/validate/trade", json=body).json()
+    c = find_check(data, f"apron1_contagion_{other.lower()}")
+    check(f"{other}: First Apron contagion warning on ${sal:,} real incoming against $0 out",
+          c is not None and c.get("passed") is False)
+
+
 if __name__ == "__main__":
     test_pure_function()
     test_exempt_player_trade()
     test_non_exempt_player_trade_still_fails()
+    test_exempt_player_still_counts_for_apron1_contagion()
     if FAILS:
         print(f"\n{len(FAILS)} FAILURE(S): {FAILS}")
         sys.exit(1)
