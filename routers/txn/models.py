@@ -342,10 +342,11 @@ class TradeIn(BaseModel):
     # transaction in practice (see .claude/commands/enter-transaction.md) —
     # this only informs validation, it never itself writes a contract.
     sign_and_trade_signings: list[SignDetails] = []
-    # Team abbr -> players that team releases right after the trade (§ 5.1,
-    # original payment schedule only). A slug must be on that team once the
-    # trade is done — a player it keeps, or one it receives here. Each is
-    # applied by `apply_trade` as its own ordinary release, after the trade.
+    # Team abbr -> players that team releases just before the trade (§ 5.1,
+    # original payment schedule only). A slug must be on that team now and
+    # not be going out in the trade — a player it receives here isn't its to
+    # release yet. Each is applied by `apply_trade` as its own ordinary
+    # release, before the trade.
     releases: dict[str, list[str]] = {}
 
 
