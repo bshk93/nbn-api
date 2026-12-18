@@ -127,6 +127,19 @@ check("one signed elsewhere, and not kept, is gone",
       "star" not in {p["slug"] for p in fv.books("AAA", "27-28", 1, bios, ovr, 150_000_000, 210_000_000,
                                                   {}, frozenset({"star"}), cap, roster=R)["players"]})
 
+print("\nstars are soft at the line")
+league = [(99.0 - i * 0.5, f"T{i}", 1.0) for i in range(30)]
+teams = [f"T{i}" for i in range(30)]
+st = fv.star_shares(league, teams)
+check("the league still has fifteen", abs(sum(st.values()) - fv.STAR_COUNT) < 1e-9)
+check("the best is all star", st["T0"] > 0.99)
+check("the 15th and 16th are about half each", 0.3 < st["T14"] < 0.7 and 0.3 < st["T15"] < 0.7)
+check("well past the line, none", st["T29"] < 0.01)
+drop = fv.star_shares([(o - (1 if t == "T14" else 0), t, w) for o, t, w in league], teams)
+check("a point off the 15th costs a fraction of a star, not one", 0 < st["T14"] - drop["T14"] < 0.5)
+half = fv.star_shares([(o, t, 0.5 if t == "T0" else 1.0) for o, t, w in league], teams)
+check("a share of a player is that share of his stardom", abs(half["T0"] - st["T0"] / 2) < 0.05)
+
 print("\nthe tax share goes by the chance of staying under the line")
 check("this season: paid any tax, no share", fv.clean_chance(150e6, 1.0, 200e6, None) == 0.0)
 check("this season: paid none, a whole share", fv.clean_chance(210e6, 0.0, 200e6, None) == 1.0)

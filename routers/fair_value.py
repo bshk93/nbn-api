@@ -70,7 +70,8 @@ The model, in full:
     its current staff's average, worth `PLAYOFF_EDGE_POINTS` a game in
     playoff series only, this season and every projected one.
   * **Revenue.** The ledger's formulas on expected inputs: gate from projected
-    win %, stars (players in the league's top `STAR_COUNT` OVRs) and the
+    win %, stars (players in the league's top `STAR_COUNT` OVRs, soft at the
+    line: `star_shares`) and the
     bandwagon from expected finishes; playoff gate at `HOME_PER_SERIES` home
     games a series; concessions on both crowds; merch, media, title bonus.
     Ticket price, base merch and local media scale with the team's market:
@@ -245,6 +246,11 @@ FA_MAX_SHARE = 0.35             # § 3.11's top tier; the fit passes 25% only ab
 FA_TAKE_LESS = 0.65             # one standard deviation of the fit under his price
 FA_EXCEPTIONS = ("ntmle_amount", "tmle_amount")
 STAR_COUNT = 15                 # All-NBN is 15 players a season
+# Star or not is soft at the edge (`star_shares`): this many OVR points around
+# the 15th-best is the logistic's scale, so the 15th and 16th are each about
+# half a star and one point no longer moves a whole star's merch and crowd.
+# Judgment, not fit: All-NBN voting is that loose around the line.
+STAR_SOFT = 1.5
 ROSTER_FILL = 14                # later seasons fill the standard roster to this
 HOME_PER_SERIES = 2.6           # measured: 467 playoff games over 90 series, 21 to 26
 CAP_GROWTH = fin.CAP_GROWTH     # aprons for seasons not on file yet, per season
@@ -520,6 +526,28 @@ def resign_odds(ovr: Optional[float], hold: float, cap: Optional[float], need: f
         x += RESIGN_VALUE * max(-RESIGN_VALUE_CAP, min(RESIGN_VALUE_CAP, value))
         x -= RESIGN_APRON * max(0.0, over) / cap
     return fits / (1 + math.exp(-x))
+
+
+def star_shares(pool: list[tuple[float, str, float]], teams: list[str]) -> dict[str, float]:
+    """Team -> how many of the league's STAR_COUNT stars it has, from
+    (OVR, team, share of him the team has). Each player is a star by a
+    logistic on his OVR around the STAR_COUNT-th best's (scale STAR_SOFT),
+    scaled so the league still has STAR_COUNT. A team counts its share."""
+    out = dict.fromkeys(teams, 0.0)
+    pool = sorted(pool, key=lambda x: (-x[0], x[1]))
+    if not pool:
+        return out
+    line, seen = pool[-1][0], 0.0
+    for o, _, w in pool:
+        seen += w
+        if seen >= STAR_COUNT:
+            line = o
+            break
+    star = [(t, w / (1 + math.exp(-(o - line) / STAR_SOFT))) for o, t, w in pool]
+    total = sum(v for _, v in star)
+    for t, v in star:
+        out[t] += v * STAR_COUNT / total if total else 0.0
+    return out
 
 
 def clean_chance(payroll: float, tax: float, apron1: Optional[float], cap: Optional[float]) -> float:
@@ -1586,8 +1614,8 @@ def compute(season: str, today: str, inputs: Optional[dict] = None) -> dict:
     outlook_rows = {r["team"]: r for r in outlook_sim["teams"]}
     rows = [{r["team"]: r for r in run["teams"]} for run in sims]
 
-    # Stars: the league's top STAR_COUNT OVRs on the books that season.
-    def star_counts(k: int) -> dict[str, int]:
+    # Stars: the league's top STAR_COUNT OVRs on the books that season, softened (`star_shares`).
+    def star_counts(k: int) -> dict[str, float]:
         pool = []
         for t in teams:
             if k == 0:
@@ -1596,16 +1624,7 @@ def compute(season: str, today: str, inputs: Optional[dict] = None) -> dict:
             else:
                 pool += [(p.get("raw", p["ovr"]), t, p.get("w", 1.0))
                          for p in later_books[seasons[k]][t]["players"] if p["ovr"] is not None]
-        pool.sort(key=lambda x: (-x[0], x[1]))
-        # The top STAR_COUNT, each counted for the share of him the team has.
-        out = dict.fromkeys(teams, 0.0)
-        left = float(STAR_COUNT)
-        for _, t, w in pool:
-            if left <= 0:
-                break
-            out[t] += min(w, left)
-            left -= w
-        return out
+        return star_shares(pool, teams)
     stars = [star_counts(k) for k in range(total)]
     away = [sum(min(fin.STAR_CAP, v) for v in st.values()) / len(teams) for st in stars]
 
