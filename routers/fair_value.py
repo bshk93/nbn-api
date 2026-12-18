@@ -37,12 +37,21 @@ The model, in full:
     injured OVR, each for the share of the remaining games he misses. A past
     day uses the report as it stood that day (`injuries_as_of`).
   * **Who is under contract.** A season with a salary and no UFA/RFA tag. A
-    player whose deal ends into a UFA/RFA hold the team holds can be re-signed
-    at the hold amount: best OVR first, while payroll stays under the second
-    apron, and past it when his market price (`fa_ask`) is at least his hold,
-    since nobody lets a bargain go; never past `RESIGN_MAX_AGE`. The rest walk.
+    player whose deal ends into a UFA/RFA hold the team holds is re-signed at
+    the hold amount with a chance (`resign_odds`), not a yes or no: it rises
+    with his OVR (fit on the 2026 offseason's re-signings and renounces), with
+    how good a price his hold is against his market price (`fa_ask`), and with
+    how thin the rest of the team is, and falls the further keeping him takes
+    payroll past the second apron, and with what of his hold won't fit under
+    the league hard cap (§ 1.3). Never past `RESIGN_MAX_AGE`. He counts for
+    that share of himself: that share of his hold, and of his OVR, the rest of
+    his spot played at replacement level. The rest of him walks. (Until
+    2026-12-18 it was all or nothing: kept under the second apron or as a
+    bargain, else gone, so a point of OVR or a ¥1M of payroll could move a ¥33M
+    contract and its team's price 30% in a day.)
   * **Free agency.** The players who walk, league-wide, are the market
-    (`free_agency`). Best first, each signs with whoever offers the most:
+    (`free_agency`), each for the share of him that walked. Best first, each
+    signs with whoever offers the most:
     cap room, else the non-taxpayer MLE under the first apron, else the
     taxpayer MLE under the second; between equal offers, the better team. His
     price is what 2026's signings paid for his OVR (`fa_ask`), up to the max
@@ -61,7 +70,8 @@ The model, in full:
     its current staff's average, worth `PLAYOFF_EDGE_POINTS` a game in
     playoff series only, this season and every projected one.
   * **Revenue.** The ledger's formulas on expected inputs: gate from projected
-    win %, stars (players in the league's top `STAR_COUNT` OVRs) and the
+    win %, stars (players in the league's top `STAR_COUNT` OVRs, soft at the
+    line: `star_shares`) and the
     bandwagon from expected finishes; playoff gate at `HOME_PER_SERIES` home
     games a series; concessions on both crowds; merch, media, title bonus.
     Ticket price, base merch and local media scale with the team's market:
@@ -72,7 +82,9 @@ The model, in full:
     rating's.
     NBNTV is left out, as in the ledger's valuation. The tax share is in:
     every team's projected tax, paid out in equal shares to the teams that
-    paid none, as the ledger does; it counts as profit but not as revenue for
+    paid none, as the ledger does (in a later season, by each team's chance of
+    staying under the tax line, `TAX_LINE_SD`, since its payroll is a guess);
+    it counts as profit but not as revenue for
     the sale's revenue multiple, as in the ledger's valuation. Every figure
     grows with the cap past 26-27 (`fin.price_level`), as the ledger's does,
     so revenue keeps pace with the payroll it pays. The ticket price follows
@@ -167,7 +179,7 @@ from season_clock import season_shift, season_starting
 
 router = APIRouter()
 
-MODEL = "fv9"
+MODEL = "fv10"
 
 # ── The model's constants. Every figure is NB¥. ──────────────────────────────
 
@@ -205,6 +217,27 @@ SIMS_NOW, SIMS_LATER = 4000, 2000
 # several wins on age alone.
 AGE_CURVE = ((22, 0.7), (24, 0.2), (27, -0.1), (31, -0.45), (34, -0.7), (99, -1.0))
 RESIGN_MAX_AGE = 34
+# The chance a team re-signs its own free agent (`resign_odds`), as a logit:
+# (OVR − 83.8) / 4.2, fit on the 2026 offseason's 118 decisions with an OVR
+# (21 Bird re-signings, 97 renounces): 14% of 76s kept, 29% of 80s, 51% of
+# 84s, 73% of 88s. The rest are judgment, not fit (the backup history starts
+# after that offseason, so the holds those decisions were made on are gone):
+# a log unit of price (market price over hold) is worth RESIGN_VALUE, around
+# RESIGN_VALUE_CENTER, the league's median hold on 2026-12-18 (about twice
+# market price), so the OVR fit is the typical deal; a point of OVR the
+# team's rotation is below the league's is worth RESIGN_NEED; and a cap's
+# worth of payroll past the second apron costs RESIGN_APRON.
+RESIGN_OVR = (83.8, 4.2)
+RESIGN_VALUE = 1.0
+RESIGN_VALUE_CENTER = -0.72
+RESIGN_VALUE_CAP = 2.0          # the price term's most, either way
+RESIGN_NEED = 0.2
+RESIGN_APRON = 30.0             # so 5% of the cap past it is -1.5
+# A later season's payroll is a guess, good to about a role player's salary:
+# the tax share goes by each team's chance of being under the first apron at
+# this spread (a share of the cap), not by which side of it the guess lands.
+# Splitting it by the guess alone moved ¥66M a season on ¥1 of payroll.
+TAX_LINE_SD = 0.04
 # A free agent's first-year salary as a share of the cap: ln(share) = a + b·OVR,
 # fit on the 2026 offseason's 50 signings above ¥4M (Bird re-signings in,
 # minimums out), ±0.44 in the log. A 80 asks ~¥11M, an 84 ~¥18M, an 88 ~¥30M.
@@ -213,6 +246,11 @@ FA_MAX_SHARE = 0.35             # § 3.11's top tier; the fit passes 25% only ab
 FA_TAKE_LESS = 0.65             # one standard deviation of the fit under his price
 FA_EXCEPTIONS = ("ntmle_amount", "tmle_amount")
 STAR_COUNT = 15                 # All-NBN is 15 players a season
+# Star or not is soft at the edge (`star_shares`): this many OVR points around
+# the 15th-best is the logistic's scale, so the 15th and 16th are each about
+# half a star and one point no longer moves a whole star's merch and crowd.
+# Judgment, not fit: All-NBN voting is that loose around the line.
+STAR_SOFT = 1.5
 ROSTER_FILL = 14                # later seasons fill the standard roster to this
 HOME_PER_SERIES = 2.6           # measured: 467 playoff games over 90 series, 21 to 26
 CAP_GROWTH = fin.CAP_GROWTH     # aprons for seasons not on file yet, per season
@@ -467,53 +505,139 @@ def hold_amount(bio: dict, season: str, since: str) -> int:
     return _parse_dollar((bio.get("salaries") or {}).get(s, "")) if s else 0
 
 
+def resign_odds(ovr: Optional[float], hold: float, cap: Optional[float], need: float = 0.0,
+                over: float = 0.0, floor_pay: float = 0.0, room: Optional[float] = None) -> float:
+    """The chance a team re-signs its own free agent at his hold (see RESIGN_OVR).
+
+    `need` is how many OVR points the team's rotation is below the league's,
+    `over` how far past the second apron keeping him would take payroll, and
+    `room` what is left under the league hard cap (§ 1.3), which no one can
+    pass: the chance shrinks by the share of his hold that doesn't fit.
+    """
+    if ovr is None:
+        return 0.0
+    fits = 1.0 if room is None or hold <= 0 else max(0.0, min(1.0, room / hold))
+    if fits <= 0:
+        return 0.0
+    c, scale = RESIGN_OVR
+    x = (ovr - c) / scale + RESIGN_NEED * need
+    if cap:
+        value = math.log(fa_ask(ovr, cap) / max(hold, floor_pay, 1.0)) - RESIGN_VALUE_CENTER
+        x += RESIGN_VALUE * max(-RESIGN_VALUE_CAP, min(RESIGN_VALUE_CAP, value))
+        x -= RESIGN_APRON * max(0.0, over) / cap
+    return fits / (1 + math.exp(-x))
+
+
+def star_shares(pool: list[tuple[float, str, float]], teams: list[str]) -> dict[str, float]:
+    """Team -> how many of the league's STAR_COUNT stars it has, from
+    (OVR, team, share of him the team has). Each player is a star by a
+    logistic on his OVR around the STAR_COUNT-th best's (scale STAR_SOFT),
+    scaled so the league still has STAR_COUNT. A team counts its share."""
+    out = dict.fromkeys(teams, 0.0)
+    pool = sorted(pool, key=lambda x: (-x[0], x[1]))
+    if not pool:
+        return out
+    line, seen = pool[-1][0], 0.0
+    for o, _, w in pool:
+        seen += w
+        if seen >= STAR_COUNT:
+            line = o
+            break
+    star = [(t, w / (1 + math.exp(-(o - line) / STAR_SOFT))) for o, t, w in pool]
+    total = sum(v for _, v in star)
+    for t, v in star:
+        out[t] += v * STAR_COUNT / total if total else 0.0
+    return out
+
+
+def clean_chance(payroll: float, tax: float, apron1: Optional[float], cap: Optional[float]) -> float:
+    """The chance a team pays no tax, for its share of the tax paid out. With
+    no `cap` (this season, whose payroll is known) it is yes or no; a later
+    season's payroll is a guess, good to TAX_LINE_SD of the cap."""
+    if not cap or not apron1:
+        return 1.0 if tax <= 0 else 0.0
+    z = (apron1 - payroll) / (TAX_LINE_SD * cap)
+    return 0.5 * (1 + math.erf(z / math.sqrt(2)))
+
+
+def blend(ovr: Optional[float], w: float, rep_ovr: float) -> Optional[float]:
+    """A spot he holds `w` of the time, a replacement the rest."""
+    return None if ovr is None else w * ovr + (1 - w) * rep_ovr
+
+
 def books(team: str, season: str, years_out: int, bios: dict, ovr_now: dict,
-          contracted: float, ceiling: Optional[float], kept: set,
-          gone: frozenset = frozenset(), cap: Optional[float] = None, *, roster: list[str]) -> dict:
+          contracted: float, ceiling: Optional[float], kept: dict,
+          gone: frozenset = frozenset(), cap: Optional[float] = None, *, roster: list[str],
+          need: float = 0.0, rep_ovr: float = 75.0, floor_pay: float = 0.0,
+          hard_cap: Optional[float] = None) -> dict:
     """Players on the books for `season`: OVRs (aged), re-signing money, standard count.
 
-    A team re-signs its free agents best OVR first, while payroll (`contracted`
-    plus re-signings) stays under `ceiling`, the second apron, or past it for
-    a player whose market price on `cap` is at least his hold. The rest walk,
-    and are returned as `walked`, the free agency pool. Anyone in `kept`,
-    re-signed the season before, stays: that money is committed. Anyone in
-    `gone` signed elsewhere in an earlier projected season. `roster` is the
-    team's slugs on the day being priced.
+    Each free agent the team holds is re-signed with a chance (`resign_odds`),
+    best OVR first, each one's expected hold counted in the payroll the next
+    is weighed against. He is on the books for that share (`w`): that share
+    of his hold, his OVR blended with `rep_ovr`, that share of a roster spot.
+    The rest of him (`w` 1 − his chance) walks, returned as `walked`, the free
+    agency pool. `kept` (slug -> chance) is who was decided in an earlier
+    projected season: that share stays, committed. Anyone in `gone` (and not
+    in `kept`) signed elsewhere in an earlier projected season. `roster` is
+    the team's slugs on the day being priced; `need` is how far the team's
+    rotation is below the league's (`contract_strength`); `hard_cap` the
+    league hard cap that season.
     """
     since = season_after(season, -years_out)
     players, candidates = [], []
+    resign_money = 0.0
     for slug in roster:
-        if slug in gone:
+        if slug in gone and slug not in kept:
             continue
         bio = bios.get(slug) or {}
         kind = contract_year(bio, season, since)
         if kind is None:
             continue
         base = ovr_now.get(slug)
-        p = {"slug": slug, "kind": kind, "two_way": bio.get("type") == "two-way",
+        p = {"slug": slug, "kind": kind, "two_way": bio.get("type") == "two-way", "w": 1.0,
              "ovr": None if base is None else aged_ovr(base, age_in(bio.get("dob"), since), years_out)}
         if kind == "resigned":
-            age = age_in(bio.get("dob"), season)
-            if age is not None and age > RESIGN_MAX_AGE and slug not in kept:
+            hold = hold_amount(bio, season, since)
+            if slug in kept:
+                w = kept[slug]
+                resign_money += w * hold
+                players.append({**p, "w": w, "raw": p["ovr"], "ovr": blend(p["ovr"], w, rep_ovr)})
                 continue
-            p["money"] = hold_amount(bio, season, since)
+            age = age_in(bio.get("dob"), season)
+            if age is not None and age > RESIGN_MAX_AGE:
+                continue
+            p["money"] = hold
             candidates.append(p)
         else:
             players.append(p)
-    resign_money, walked = 0, []
-    candidates.sort(key=lambda p: (p["slug"] not in kept, -(p["ovr"] or 0)))
+    walked = []
+    candidates.sort(key=lambda p: (-(p["ovr"] or 0), p["slug"]))
     for p in candidates:
-        over = ceiling is not None and contracted + resign_money + p["money"] > ceiling
-        bargain = bool(cap and p["ovr"] is not None and fa_ask(p["ovr"], cap) >= p["money"])
-        if p["slug"] in kept or not over or bargain:
-            resign_money += p["money"]
-            players.append(p)
-        else:
-            walked.append({**p, "from": team})
+        over = contracted + resign_money + p["money"] - ceiling if ceiling is not None else 0.0
+        room = hard_cap - contracted - resign_money if hard_cap else None
+        w = resign_odds(p["ovr"], p["money"], cap, need, over, floor_pay, room)
+        resign_money += w * p["money"]
+        players.append({**p, "w": w, "raw": p["ovr"], "ovr": blend(p["ovr"], w, rep_ovr)})
+        if w < 1:
+            walked.append({**p, "w": 1 - w, "from": team})
     return {"players": players, "resign_money": resign_money, "walked": walked,
-            "resigned": {p["slug"] for p in players if p["kind"] == "resigned"},
-            "standard": sum(1 for p in players if not p["two_way"])}
+            "resigned": {p["slug"]: p["w"] for p in players if p["kind"] == "resigned"},
+            "standard": sum(p["w"] for p in players if not p["two_way"])}
 
+
+def contract_strength(team: str, season: str, years_out: int, bios: dict, ovr_now: dict,
+                      roster: list[str], rep_ovr: float, extra: list[float] = ()) -> Optional[float]:
+    """The team's rotation strength from who is under contract in `season`
+    (aged) plus `extra` (OVRs already signed), filled at `rep_ovr`: what a
+    team weighs a free agent of its own against."""
+    since = season_after(season, -years_out)
+    ovrs = list(extra)
+    for slug in roster:
+        bio = bios.get(slug) or {}
+        if contract_year(bio, season) == "contract" and slug in ovr_now and bio.get("type") != "two-way":
+            ovrs.append(aged_ovr(ovr_now[slug], age_in(bio.get("dob"), since), years_out))
+    return _strength(ovrs + [rep_ovr] * max(0, len(po.MINUTES) - len(ovrs)))
 
 
 def replacement(teams: list[str], bios: dict, ovr_now: dict, season: str,
@@ -560,6 +684,17 @@ def cap_level(season: str, base_season: str, levels: dict) -> Optional[float]:
     return base * (1 + CAP_GROWTH) ** (season_index(season) - season_index(base_season))
 
 
+def hard_cap_level(season: str, base_season: str, levels: dict) -> Optional[float]:
+    """The league hard cap (§ 1.3), grown like `aprons` when the season isn't on file."""
+    on_file = (levels.get(season) or {}).get("hard_cap")
+    if on_file:
+        return float(on_file)
+    base = (levels.get(base_season) or {}).get("hard_cap")
+    if not base:
+        return None
+    return float(base) * (1 + CAP_GROWTH) ** (season_index(season) - season_index(base_season))
+
+
 def exceptions(season: str, base_season: str, levels: dict) -> dict[str, float]:
     """The two MLEs, grown like `aprons` when the season isn't on file."""
     on_file = levels.get(season) or {}
@@ -599,7 +734,9 @@ def free_agency(pool: list[dict], budgets: dict[str, float], open_spots: dict[st
     (`standing`, last season's rating), never the alphabet. Room and an MLE are
     both spent down, so an MLE can be split, as § 3 allows. Nobody above replacement goes back to the team that
     let him walk, and nobody at or below it is worth modelling: the roster fill
-    already covers him.
+    already covers him. A player in the pool for a share of him (`w`, the
+    chance he walked) is signed for that share: it takes that much of a
+    roster spot and of the budget, and `money` is what he is paid times it.
     """
     budgets, open_spots = dict(budgets), dict(open_spots)
     out: dict[str, list[dict]] = {t: [] for t in budgets}
@@ -613,9 +750,10 @@ def free_agency(pool: list[dict], budgets: dict[str, float], open_spots: dict[st
             continue
         t = max(bidders, key=lambda t: (min(ask, budgets[t]), (standing or {}).get(t, 0.0), t))
         pay = min(ask, budgets[t])
-        out[t].append({**p, "kind": "fa", "money": round(pay)})
-        budgets[t] = budgets[t] - pay if budgets[t] > pay else 0.0
-        open_spots[t] -= 1
+        w = p.get("w", 1.0)
+        out[t].append({**p, "kind": "fa", "salary": round(pay), "money": round(w * pay)})
+        budgets[t] = budgets[t] - w * pay if budgets[t] > w * pay else 0.0
+        open_spots[t] -= w
     return out
 
 
@@ -1356,7 +1494,7 @@ def compute(season: str, today: str, inputs: Optional[dict] = None) -> dict:
     def level(s: str) -> float:
         return fin.price_level(s, cap_in(s), base_cap)
     later_books, strengths = {}, [strength0]
-    kept = {t: set() for t in teams}
+    kept: dict[str, dict[str, float]] = {t: {} for t in teams}
     signed: dict[str, list[dict]] = {t: [] for t in teams}   # free agents signed so far, with their base OVR
     gone: set[str] = set()
     went: dict[tuple[str, str], str] = {}                    # (season, slug) -> the team that signed him
@@ -1399,15 +1537,25 @@ def compute(season: str, today: str, inputs: Optional[dict] = None) -> dict:
         a1, a2 = aprons_in(s)
         cap_s = cap_in(s)
         carried = {t: sum(p["money"] for p in signed[t]) for t in teams}
-        bk = {t: books(t, s, k, bios, ovr_now, payroll_of(t, s)[0] + carried[t], a2, kept[t],
-                       frozenset(gone), cap_s, roster=rosters[t]) for t in teams}
-        kept = {t: bk[t]["resigned"] for t in teams}
         # Free agents signed in an earlier projected season stay, a year older.
+        carry = {t: [{**p, "raw": aged_ovr(p["base"], age_in((bios.get(p["slug"]) or {}).get("dob"), season), k)}
+                     for p in signed[t]] for t in teams}
         for t in teams:
-            for p in signed[t]:
-                age = age_in((bios.get(p["slug"]) or {}).get("dob"), season)
-                bk[t]["players"].append({**p, "ovr": aged_ovr(p["base"], age, k)})
-            bk[t]["standard"] += len(signed[t])
+            for p in carry[t]:
+                p["ovr"] = blend(p["raw"], p["w"], rep_ovr)
+        core = {t: contract_strength(t, s, k, bios, ovr_now, rosters[t], rep_ovr,
+                                     [p["ovr"] for p in carry[t] if p["ovr"] is not None]) for t in teams}
+        known = [v for v in core.values() if v is not None]
+        core_mean = sum(known) / len(known) if known else 0.0
+        bk = {t: books(t, s, k, bios, ovr_now, payroll_of(t, s)[0] + carried[t], a2, kept[t],
+                       frozenset(gone), cap_s, roster=rosters[t],
+                       need=0.0 if core[t] is None else core_mean - core[t],
+                       rep_ovr=rep_ovr, floor_pay=rep_pay_in(s),
+                       hard_cap=hard_cap_level(s, season, levels)) for t in teams}
+        kept = {t: bk[t]["resigned"] for t in teams}
+        for t in teams:
+            bk[t]["players"] += carry[t]
+            bk[t]["standard"] += sum(p["w"] for p in signed[t])
             bk[t]["fa_money"] = carried[t]
             bk[t]["fa_signed"] = []
         if cap_s:
@@ -1421,12 +1569,13 @@ def compute(season: str, today: str, inputs: Optional[dict] = None) -> dict:
                 for p in got:
                     base = ovr_now.get(p["slug"])
                     signed[t].append({"slug": p["slug"], "kind": "fa", "two_way": False, "base": base,
-                                      "money": p["money"], "from": p["from"]})
-                    bk[t]["players"].append({**p})
-                    bk[t]["standard"] += 1
+                                      "money": p["money"], "from": p["from"], "w": p["w"]})
+                    bk[t]["players"].append({**p, "raw": p["ovr"], "ovr": blend(p["ovr"], p["w"], rep_ovr)})
+                    bk[t]["standard"] += p["w"]
                     bk[t]["fa_money"] += p["money"]
                     bk[t]["fa_signed"].append({"slug": p["slug"], "ovr": round(p["ovr"], 1),
-                                               "salary": p["money"], "from": p["from"]})
+                                               "salary": p["salary"], "chance": round(p["w"], 3),
+                                               "from": p["from"]})
                     gone.add(p["slug"])
                     went[(s, p["slug"])] = t
         later_books[s] = bk
@@ -1453,7 +1602,8 @@ def compute(season: str, today: str, inputs: Optional[dict] = None) -> dict:
     for t in teams:
         if total > 1:
             held_players = later_books[seasons[-1]][t]["players"]
-            ovrs = [aged_ovr(p["ovr"], age_in((bios.get(p["slug"]) or {}).get("dob"), seasons[-1]), OUTLOOK_YEARS)
+            ovrs = [blend(aged_ovr(p.get("raw", p["ovr"]), age_in((bios.get(p["slug"]) or {}).get("dob"), seasons[-1]),
+                                   OUTLOOK_YEARS), p.get("w", 1.0), rep_ovr)
                     for p in held_players if p["ovr"] is not None and not p["two_way"]]
         else:
             ovrs = list(rostered[t].values())
@@ -1464,20 +1614,17 @@ def compute(season: str, today: str, inputs: Optional[dict] = None) -> dict:
     outlook_rows = {r["team"]: r for r in outlook_sim["teams"]}
     rows = [{r["team"]: r for r in run["teams"]} for run in sims]
 
-    # Stars: the league's top STAR_COUNT OVRs on the books that season.
-    def star_counts(k: int) -> dict[str, int]:
+    # Stars: the league's top STAR_COUNT OVRs on the books that season, softened (`star_shares`).
+    def star_counts(k: int) -> dict[str, float]:
         pool = []
         for t in teams:
             if k == 0:
-                pool += [(ovr_now[s], t) for s in rosters[t] if s in ovr_now
+                pool += [(ovr_now[s], t, 1.0) for s in rosters[t] if s in ovr_now
                          and contract_year(bios.get(s) or {}, season) == "contract"]
             else:
-                pool += [(p["ovr"], t) for p in later_books[seasons[k]][t]["players"] if p["ovr"] is not None]
-        pool.sort(reverse=True)
-        out = dict.fromkeys(teams, 0)
-        for _, t in pool[:STAR_COUNT]:
-            out[t] += 1
-        return out
+                pool += [(p.get("raw", p["ovr"]), t, p.get("w", 1.0))
+                         for p in later_books[seasons[k]][t]["players"] if p["ovr"] is not None]
+        return star_shares(pool, teams)
     stars = [star_counts(k) for k in range(total)]
     away = [sum(min(fin.STAR_CAP, v) for v in st.values()) / len(teams) for st in stars]
 
@@ -1533,9 +1680,11 @@ def compute(season: str, today: str, inputs: Optional[dict] = None) -> dict:
                 bk = later_books[s][t]
                 payroll += bk["resign_money"] + bk["fa_money"] + max(0, ROSTER_FILL - bk["standard"]) * rep_pay_in(s)
             pay[k][t] = (payroll, dead, fin.luxury_tax(payroll, aprons_in(s)[0], cap_in(s)))
-        clean = [t for t in teams if pay[k][t][2] <= 0]
         pool = sum(v[2] for v in pay[k].values())
-        tax_share[k] = {t: (pool / len(clean) if clean and t in clean else 0.0) for t in teams}
+        clean = {t: clean_chance(pay[k][t][0], pay[k][t][2], aprons_in(s)[0], cap_in(s) if k else None)
+                 for t in teams}
+        n_clean = sum(clean.values())
+        tax_share[k] = {t: (pool * clean[t] / n_clean if n_clean else 0.0) for t in teams}
 
     # Bandwagon finishes: actual results before this season, simulated after.
     past_of = {t: [{(led.get((season_after(season, -b), t)) or {}).get("PLAYOFF_RESULT", ""): 1.0}
@@ -1606,7 +1755,7 @@ def compute(season: str, today: str, inputs: Optional[dict] = None) -> dict:
                 "rating": r["rating"] if k == 0 else round(r["prior"], 2),
                 "proj_w": r["proj_w"], "games": r["games"],
                 **{key: r[key] for key in ("playoffs", "second_round", "conf_finals", "finals", "title")},
-                "stars": stars[k][t], "bandwagon": round(bw, 4), "market": round(mkt[k][t], 3),
+                "stars": round(stars[k][t], 2), "bandwagon": round(bw, 4), "market": round(mkt[k][t], 3),
                 "ticket_demand": round(dm, 4),
                 "buzz": round(buzz[k][t]["season"], 4),
                 **{key: round(v) for key, v in rev.items()},
@@ -1615,11 +1764,12 @@ def compute(season: str, today: str, inputs: Optional[dict] = None) -> dict:
                 "costs": round(costs), "profit": round(rev["revenue"] + share - costs),
                 "cash_in": round(cash_rev), "cash_out": round(cash_cost),
                 "pv_in": round(cash_rev * discount(when)), "pv_out": round(cash_cost * discount(when)),
-                "players": (len(later_books[s][t]["players"]) if k else None),
+                "players": (round(sum(p.get("w", 1.0) for p in later_books[s][t]["players"]), 1) if k else None),
                 "fa_signed": ([{**p, "name": (bios.get(p["slug"]) or {}).get("name")}
                                for p in later_books[s][t]["fa_signed"]] if k else None),
                 "walked": ([{"slug": p["slug"], "name": (bios.get(p["slug"]) or {}).get("name"),
-                             "ovr": None if p["ovr"] is None else round(p["ovr"], 1), "to": went.get((s, p["slug"]))}
+                             "ovr": None if p["ovr"] is None else round(p["ovr"], 1), "chance": round(p["w"], 3),
+                             "to": went.get((s, p["slug"]))}
                             for p in later_books[s][t]["walked"]] if k else None),
             })
 

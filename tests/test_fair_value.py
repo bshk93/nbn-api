@@ -3,8 +3,10 @@
 Pins: a rebuilt day is priced on its own recorded league, never today's
 (rosters, contracts and ratings as they stood; the gate so far cut to the
 day; nothing missing is quietly read from the data dir); the floored prior lands the simulator on the floored rating; who counts
-as under contract or re-signed in a later season; re-signing stops at the
-ceiling, best OVR first, a kept player stays and a bargain is kept past it;
+as under contract or re-signed in a later season; re-signing is a chance
+that rises a little with each OVR point, price and need and falls past the
+apron, with no jump, and a kept share stays; the tax share by the chance of
+staying under the line;
 who walks and who signs them in free agency; the staff playoff edge; ageing;
 draft pick odds through the conveyance resolver; the bandwagon and playoff
 gate on expected finishes; discounting. Nothing reads the data dir: the
@@ -70,7 +72,7 @@ check("an unsigned free agent now is not assumed back", fv.contract_year(bio_uns
 check("draft rights are never on the books",
       fv.contract_year({"type": "draft-rights", "salaries": {"27-28": "$1"}}, "27-28", "26-27") is None)
 
-print("\nre-signing stops at the ceiling")
+print("\nre-signing is a chance, not a switch")
 bios = {
     "star": {"type": "player", "dob": "2000-01-01", "salaries": {"26-27": "$40,000,000", "27-28": "$50,000,000"},
              "cap_holds": {"27-28": "UFA"}},
@@ -82,26 +84,70 @@ bios = {
 }
 ovr = {"star": 92.0, "role": 78.0, "vet": 85.0, "kid": 70.0}
 R = list(bios)
-bk = fv.books("AAA", "27-28", 1, bios, ovr, contracted=150_000_000, ceiling=210_000_000, kept=set(), roster=R)
-on = {p["slug"] for p in bk["players"]}
-check("the best free agent re-signs first", "star" in on)
-check("the next one that fits is skipped once the ceiling is hit", "role" not in on)
-check("contract players are always on", "kid" in on)
-check("too old to re-sign", "vet" not in on)
-check("re-signing money is the hold", bk["resign_money"] == 50_000_000)
-kept = fv.books("AAA", "27-28", 1, bios, ovr, contracted=200_000_000, ceiling=210_000_000, kept={"role"}, roster=R)
-check("a player kept last season stays, ceiling or not", "role" in {p["slug"] for p in kept["players"]})
+cap = 170_000_000
+bk = fv.books("AAA", "27-28", 1, bios, ovr, contracted=150_000_000, ceiling=210_000_000, kept={},
+              cap=cap, roster=R, rep_ovr=76.0)
+w = {p["slug"]: p["w"] for p in bk["players"]}
+check("a star is nearly always kept", w["star"] > 0.9)
+check("a role player on a big hold mostly walks", w["role"] < 0.3)
+check("but not never", w["role"] > 0.01)
+check("contract players are always on, whole", w["kid"] == 1.0)
+check("too old to re-sign", "vet" not in w)
+check("re-signing money is each hold times its chance",
+      abs(bk["resign_money"] - (50e6 * w["star"] + 15e6 * w["role"])) < 1)
+role = next(p for p in bk["players"] if p["slug"] == "role")
+check("his spot is his OVR that share of the time, a replacement's the rest",
+      abs(role["ovr"] - (w["role"] * role["raw"] + (1 - w["role"]) * 76.0)) < 1e-9)
+check("standard roster counts him for his share", abs(bk["standard"] - (1 + w["star"] + w["role"])) < 1e-9)
 check("the young player is aged up", next(p for p in bk["players"] if p["slug"] == "kid")["ovr"] > 70.0)
+check("the rest of him is in the pool, with his team",
+      [(p["slug"], p["from"], round(p["w"], 9)) for p in bk["walked"]][-1] == ("role", "AAA", round(1 - w["role"], 9)))
 
-check("a player who walks is in the pool, with his team",
-      [(p["slug"], p["from"]) for p in bk["walked"]] == [("role", "AAA")])
-check("one signed elsewhere is gone",
+odds = [fv.resign_odds(o, 20e6, cap) for o in range(74, 92)]
+check("every OVR point makes him a little more likely", all(b > a for a, b in zip(odds, odds[1:])))
+check("and no point moves it more than 10 points of chance", max(b - a for a, b in zip(odds, odds[1:])) < 0.10)
+check("a cheaper hold is likelier kept", fv.resign_odds(80, 8e6, cap) > fv.resign_odds(80, 30e6, cap))
+check("a thin team keeps more", fv.resign_odds(80, 20e6, cap, need=3) > fv.resign_odds(80, 20e6, cap, need=-3))
+near = [fv.resign_odds(80, 20e6, cap, over=x) for x in (-1e6, 0, 1e6, 2e6)]
+check("past the second apron it falls, a little a ¥1M", near[0] == near[1] > near[2] > near[3]
+      and near[1] - near[2] < 0.05)
+check("the hard cap is a wall: no room, no re-signing", fv.resign_odds(95, 20e6, cap, room=0) == 0.0)
+check("half his hold fits, half the chance",
+      abs(fv.resign_odds(95, 20e6, cap, room=10e6) - fv.resign_odds(95, 20e6, cap) / 2) < 1e-12)
+tight = fv.books("AAA", "27-28", 1, bios, ovr, 200_000_000, 210_000_000, {}, cap=cap, roster=R, rep_ovr=76.0)
+check("over the apron, fewer are kept",
+      next(p["w"] for p in tight["players"] if p["slug"] == "role") < w["role"])
+
+kept = fv.books("AAA", "27-28", 1, bios, ovr, contracted=200_000_000, ceiling=210_000_000,
+                kept={"role": 0.4}, cap=cap, roster=R, rep_ovr=76.0)
+check("a share kept last season stays, whatever the payroll",
+      next(p["w"] for p in kept["players"] if p["slug"] == "role") == 0.4)
+check("and isn't weighed again", "role" not in {p["slug"] for p in kept["walked"]})
+check("one signed elsewhere, and not kept, is gone",
       "star" not in {p["slug"] for p in fv.books("AAA", "27-28", 1, bios, ovr, 150_000_000, 210_000_000,
-                                                  set(), frozenset({"star"}), roster=R)["players"]})
-over = fv.books("AAA", "27-28", 1, bios, ovr, contracted=200_000_000, ceiling=210_000_000, kept=set(),
-                cap=170_000_000, roster=R)
-check("a bargain is kept past the ceiling", "star" in {p["slug"] for p in over["players"]})
-check("one worth less than his hold still walks", "role" not in {p["slug"] for p in over["players"]})
+                                                  {}, frozenset({"star"}), cap, roster=R)["players"]})
+
+print("\nstars are soft at the line")
+league = [(99.0 - i * 0.5, f"T{i}", 1.0) for i in range(30)]
+teams = [f"T{i}" for i in range(30)]
+st = fv.star_shares(league, teams)
+check("the league still has fifteen", abs(sum(st.values()) - fv.STAR_COUNT) < 1e-9)
+check("the best is all star", st["T0"] > 0.99)
+check("the 15th and 16th are about half each", 0.3 < st["T14"] < 0.7 and 0.3 < st["T15"] < 0.7)
+check("well past the line, none", st["T29"] < 0.01)
+drop = fv.star_shares([(o - (1 if t == "T14" else 0), t, w) for o, t, w in league], teams)
+check("a point off the 15th costs a fraction of a star, not one", 0 < st["T14"] - drop["T14"] < 0.5)
+half = fv.star_shares([(o, t, 0.5 if t == "T0" else 1.0) for o, t, w in league], teams)
+check("a share of a player is that share of his stardom", abs(half["T0"] - st["T0"] / 2) < 0.05)
+
+print("\nthe tax share goes by the chance of staying under the line")
+check("this season: paid any tax, no share", fv.clean_chance(150e6, 1.0, 200e6, None) == 0.0)
+check("this season: paid none, a whole share", fv.clean_chance(210e6, 0.0, 200e6, None) == 1.0)
+lo, at, hi = (fv.clean_chance(p, 0.0, 200e6, cap) for p in (190e6, 200e6, 210e6))
+check("a later season: right at the line is a coin flip", abs(at - 0.5) < 1e-9)
+check("and it slides, not jumps", 0.9 < lo < 1 and 0 < hi < 0.1)
+check("¥1M over the line costs a few points of the share, not all of it",
+      fv.clean_chance(200e6, 0.0, 200e6, cap) - fv.clean_chance(201e6, 0.0, 200e6, cap) < 0.1)
 
 print("\nfree agency")
 cap = 170_000_000
@@ -121,6 +167,8 @@ got = fv.free_agency(pool, {"AAA": 60e6, "BBB": 25e6, "CCC": 15e6}, {"AAA": 2, "
 check("nobody signs back with the team that let him walk", not any(p["slug"] == "a" for p in got["AAA"]))
 check("the star goes where the money is", [p["slug"] for p in got["BBB"]] == ["a"])
 check("taking less than his price", got["BBB"][0]["money"] == 25e6 < fv.fa_ask(88, cap))
+half = fv.free_agency([{**pool[0], "w": 0.5}], {"BBB": 25e6}, {"BBB": 2}, cap, 77, 5e6)["BBB"][0]
+check("half of him walked: half his salary, half a spot", half["money"] == 12.5e6 and half["salary"] == 25e6)
 check("an equal offer goes to the better team, not the alphabet",
       [p["slug"] for p in fv.free_agency(pool[1:2], {"BBB": 0, "CCC": 15e6, "DDD": 15e6},
                                          {"BBB": 1, "CCC": 1, "DDD": 1}, cap, 77, 5e6,
