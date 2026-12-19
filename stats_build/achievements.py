@@ -47,7 +47,6 @@ Rules worth knowing before changing one:
 from __future__ import annotations
 
 import argparse
-import csv
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -172,7 +171,7 @@ def _num(v: float) -> str:
 
 def _read(path: Path) -> list[Game]:
     with path.open(newline="", encoding="utf-8") as fh:
-        games = [Game(r) for r in csv.DictReader(fh)
+        games = [Game(r) for r in pipeline.dict_rows(fh)
                  if r.get("PLAYER") and r.get("DATE") and pipeline.counts(r)]
     games.sort(key=lambda g: (g.date, g.slug))
     return games

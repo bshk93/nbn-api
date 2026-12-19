@@ -61,6 +61,7 @@ own step, and a failure here does not fail the stats build.
 from __future__ import annotations
 
 import argparse
+import functools
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -175,6 +176,7 @@ def _labelled_rows(data_dir: Path) -> list[tuple[str, list[dict]]]:
     return out
 
 
+@functools.cache
 def _slug(raw_name: str) -> str:
     """The same SLUG `player_seasons.csv` gives this box-score name."""
     name = pipeline.PLAYER_FIXES.get(raw_name, raw_name)
