@@ -22,9 +22,12 @@ idempotent and self-healing.
 from __future__ import annotations
 
 import csv
+import functools
+import heapq
 import json
 import math
 import re
+import sys
 from datetime import date, timedelta
 from fractions import Fraction
 from collections import defaultdict
@@ -158,9 +161,37 @@ def _season_label(filename: str, playoffs: bool) -> str | None:
     return f"{end - 1}-{end}" + (" Playoffs" if playoffs else "")
 
 
+# One copy of each distinct cell string, shared across every row
+# (`sys.intern`). The raw box scores are ~330k rows of ~30 cells, and almost
+# every cell is a small number, a name or a date repeated thousands of times;
+# as separate string objects they were most of the build's 584 MB peak.
+
+
+def dict_rows(fh) -> Iterable[dict]:
+    """`csv.DictReader(fh)`, row for row (blank lines skipped, a short row
+    padded with None, a long row's extras under the key None), but with every
+    cell interned."""
+    reader = csv.reader(fh)
+    header = next(reader, None)
+    if header is None:
+        return
+    n, intern = len(header), sys.intern
+    for row in reader:
+        if not row:
+            continue
+        cells = list(map(intern, row))
+        d = dict(zip(header, cells))
+        if len(cells) < n:
+            for k in header[len(cells):]:
+                d[k] = None
+        elif len(cells) > n:
+            d[None] = cells[n:]
+        yield d
+
+
 def _read_rows(path: Path) -> list[dict[str, str]]:
     with path.open(newline="", encoding="utf-8") as fh:
-        return list(csv.DictReader(fh))
+        return list(dict_rows(fh))
 
 
 # A game that is played and box-scored but counts for nothing: the NBA Cup
@@ -210,12 +241,23 @@ def load_game_rows(data_dir: Path, season: str, playoffs: bool = False) -> list[
     return rows + current
 
 
+# Parsed cell values by their raw text. `_stat` runs ~32 million times a build
+# (pipeline, advanced and achievements together) over a few hundred distinct
+# strings, and parsing each one every time was a quarter of the build.
+_NUM: dict = {}
+
+
 def _stat(row: dict[str, str], col: str) -> float | None:
     """One stat cell as a number, or None for blank/NA (R's `na.rm = TRUE`)."""
-    raw = (row.get(col) or "").strip()
-    if raw in ("", "NA"):
-        return None
-    return float(raw)
+    raw = row.get(col)
+    try:
+        return _NUM[raw]
+    except KeyError:
+        pass
+    s = (raw or "").strip()
+    v = None if s in ("", "NA") else float(s)
+    _NUM[raw] = v
+    return v
 
 
 def prepare(data_dir: Path, season: str) -> tuple[list[dict], list[dict]]:
@@ -356,7 +398,19 @@ def game_score(row: dict) -> float | None:
     R rounds at load, so every later sum and mean is over the *rounded*
     figure. Rounding later instead would drift by a few tenths across a
     300-game career.
+
+    Kept on the row under `_GMSC`, since most rows are scored two or three
+    times a build. No reader walks a row's keys, so the extra one is unseen.
     """
+    try:
+        return row["_GMSC"]
+    except KeyError:
+        pass
+    row["_GMSC"] = v = _game_score(row)
+    return v
+
+
+def _game_score(row: dict) -> float | None:
     parts = {k: _stat(row, k) for k in
              ("P", "FGM", "FGA", "FTA", "FTM", "OR", "DR", "S", "A", "B", "PF", "TO")}
     if any(v is None for v in parts.values()):
@@ -449,7 +503,9 @@ def franchise_records(all_rows: list[dict], limit: int = 5):
             if v is not None:
                 by_team[r["TEAM"]].append((v, r))
         for team, entries in by_team.items():
-            best = sorted(enumerate(entries), key=lambda e: (-e[1][0], e[1][1]["DATE"]))[:limit]
+            # nsmallest is sorted(...)[:limit], ties and all, without sorting
+            # every game the franchise ever played to keep five.
+            best = heapq.nsmallest(limit, enumerate(entries), key=lambda e: (-e[1][0], e[1][1]["DATE"]))
             for rank, (_i, (value, r)) in enumerate(best, 1):
                 rows.append([team, col, rank, value, r["PLAYER"],
                              player_slug(r["PLAYER"]), r["DATE"], r["SEASON"],
@@ -603,6 +659,8 @@ def player_seasons(rows: list[dict], data_dir: Path, playoff_rows: list[dict] | 
 # Player awards
 # --------------------------------------------------------------------------
 
+# Cached: called once per box-score row over a few thousand distinct names.
+@functools.cache
 def title_case(name: str) -> str:
     """`CURRY, STEPHEN` -> `Curry, Stephen`; capitalise each name part.
 
@@ -621,6 +679,8 @@ def title_case(name: str) -> str:
     return re.sub(r"(^|[ -])([a-z])", lambda m: m.group(1) + m.group(2).upper(), name.lower())
 
 
+# Cached: called once per box-score row over a few thousand distinct names.
+@functools.cache
 def player_slug(name: str) -> str:
     """`Curry, Stephen` -> `curry-stephen`."""
     s = name.lower().replace(", ", "-").replace(" ", "-")
