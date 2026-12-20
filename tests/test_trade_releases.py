@@ -1,11 +1,10 @@
 """Releases carried by a trade (§ 5.1) — `TradeIn.releases`.
 
-A team can list players it releases just before the trade: one it has now
-and keeps out of the deal, never one it sends away or one it receives here
-(Killer, 2026-12-18: the release comes first). `_trade_release_checks` judges
-that against the current rosters; `apply_trade` refuses a bad release even
-when forced, then applies each good one as its own ordinary release
-(`apply_release`) before the trade. The office's own release goes through the
+A team can list players it releases right after the trade, and only players
+it receives in the trade: never one it already has, sends away, or never
+gets. `_trade_release_checks` judges that; `apply_trade` refuses a bad release
+even when forced, then applies each good one as its own ordinary release
+(`apply_release`) after the trade. The office's own release goes through the
 same `apply_release`.
 
 Nothing here touches disk: the roster map, bios, ledger and Discord are stubbed.
@@ -51,13 +50,14 @@ BIOS = {
     "elsewhere": {"name": "WHERE, ELSE", **CONTRACT},
 }
 t._build_team_map = lambda: {"hayes-jaxson": "LAL", "clayton-walter": "LAL", "kept-guy": "UTA",
-                             "hold-only": "UTA", "elsewhere": "BOS"}
+                             "hold-only": "LAL", "elsewhere": "BOS"}
 
 
 def trade(releases):
     return t.TradeIn(transfers=[
         t.TradeTransfer(from_team="LAL", to_team="UTA", assets=[
-            t.TradeAsset(type="player", slug="hayes-jaxson"), t.TradeAsset(type="player", slug="clayton-walter")]),
+            t.TradeAsset(type="player", slug="hayes-jaxson"), t.TradeAsset(type="player", slug="clayton-walter"),
+            t.TradeAsset(type="player", slug="hold-only")]),
         t.TradeTransfer(from_team="UTA", to_team="LAL", assets=[
             t.TradeAsset(type="pick", year=2027, round=2, orig="ATL")]),
     ], releases=releases)
@@ -69,26 +69,29 @@ def verdicts(releases):
 
 print("which releases a trade can carry")
 check("no releases, no checks", t._trade_release_checks(trade({}), BIOS, SEASON) == [])
-v = verdicts({"UTA": ["hayes-jaxson"]})
-check("not a player the team receives in the trade (not theirs yet)", v["trade_release_hayes-jaxson"][0] is False
-      and "isn't on UTA yet" in v["trade_release_hayes-jaxson"][1], v)
-check("a player the team keeps", verdicts({"UTA": ["kept-guy"]})["trade_release_kept-guy"][0] is True)
+check("a player the team receives in the trade", verdicts({"UTA": ["hayes-jaxson"]})["trade_release_hayes-jaxson"][0] is True)
+v = verdicts({"UTA": ["kept-guy"]})
+check("not a player the team already has", v["trade_release_kept-guy"][0] is False
+      and "already on UTA" in v["trade_release_kept-guy"][1], v)
 v = verdicts({"LAL": ["hayes-jaxson"]})
 check("not a player the team sends away", v["trade_release_hayes-jaxson"][0] is False
-      and "away in this trade" in v["trade_release_hayes-jaxson"][1], v)
+      and "already on LAL" in v["trade_release_hayes-jaxson"][1], v)
+v = verdicts({"LAL": ["elsewhere"]})
+check("not a player the team never gets", v["trade_release_elsewhere"][0] is False
+      and "doesn't receive" in v["trade_release_elsewhere"][1], v)
 check("not a player on another team", verdicts({"UTA": ["elsewhere"]})["trade_release_elsewhere"][0] is False)
 v = verdicts({"UTA": ["hold-only"]})
 check("not a player with no real contract (renounce instead)", v["trade_release_hold-only"][0] is False
       and "renounce" in v["trade_release_hold-only"][1], v)
-v = t._trade_release_checks(trade({"UTA": ["kept-guy", "kept-guy"]}), BIOS, SEASON)
+v = t._trade_release_checks(trade({"UTA": ["hayes-jaxson", "hayes-jaxson"]}), BIOS, SEASON)
 check("the same player twice is refused", [c.passed for c in v] == [True, False], [c.passed for c in v])
-check("team abbrs are case-blind", verdicts({"uta": ["kept-guy"]})["trade_release_kept-guy"][0] is True)
+check("team abbrs are case-blind", verdicts({"uta": ["hayes-jaxson"]})["trade_release_hayes-jaxson"][0] is True)
 check("only valid releases count toward the roster",
-      t._valid_trade_releases(trade({"UTA": ["kept-guy", "hayes-jaxson"], "LAL": ["clayton-walter"]})) == {"UTA": ["kept-guy"]})
+      t._valid_trade_releases(trade({"UTA": ["kept-guy", "hayes-jaxson"], "LAL": ["clayton-walter"]})) == {"UTA": ["hayes-jaxson"]})
 
 # ── apply_trade ────────────────────────────────────────────────────────────────
 
-print("\napply_trade applies the releases before the trade")
+print("\napply_trade applies the releases after the trade")
 EVENTS = []
 t.load_player_bios = lambda: BIOS
 t.load_team_state = lambda: {}
@@ -114,12 +117,12 @@ RELEASE_CHECKS = {"value": []}
 t._run_validation = run_validation
 INFO = {"name": "Pat"}
 
-txn = t.apply_trade(trade({"UTA": ["kept-guy"]}), "2026-09-29", INFO, description="Trade 52")
+txn = t.apply_trade(trade({"UTA": ["hayes-jaxson"]}), "2026-09-29", INFO, description="Trade 52")
 kinds = [e[0] for e in EVENTS]
-check("the release applied and logged first, then the trade",
-      kinds == ["release", "ledger", "notify", "trade", "ledger", "notify"], EVENTS)
-check("the release is its own ledger entry for that player", ("ledger", "release", "kept-guy") in EVENTS)
-check("it opens the waiver wire like any release", WAIVED == [("kept-guy", "UTA")], WAIVED)
+check("the trade applied and logged first, then the release",
+      kinds == ["trade", "ledger", "notify", "release", "ledger", "notify"], EVENTS)
+check("the release is its own ledger entry for that player", ("ledger", "release", "hayes-jaxson") in EVENTS)
+check("it opens the waiver wire like any release", WAIVED == [("hayes-jaxson", "UTA")], WAIVED)
 check("the trade's return names the release entry", len(txn.get("release_txn_ids", [])) == 1)
 
 print("\na release that can't happen blocks the trade, forced or not")
@@ -133,8 +136,8 @@ check("nothing was applied", EVENTS == [], EVENTS)
 print("\nthe trade's releases don't stop on a warning")
 EVENTS.clear()
 RELEASE_CHECKS["value"] = [t.CheckResult(check="roster_minimum", passed=False, level="warning", message="short")]
-t.apply_trade(trade({"UTA": ["kept-guy"]}), "2026-09-29", INFO)
-check("a roster-minimum warning doesn't block the release", ("release", "kept-guy") in EVENTS)
+t.apply_trade(trade({"UTA": ["hayes-jaxson"]}), "2026-09-29", INFO)
+check("a roster-minimum warning doesn't block the release", ("release", "hayes-jaxson") in EVENTS)
 
 # ── the office's release ───────────────────────────────────────────────────────
 
