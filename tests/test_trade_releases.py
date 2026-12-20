@@ -1,10 +1,11 @@
 """Releases carried by a trade (§ 5.1) — `TradeIn.releases`.
 
-A team can list players it releases right after the trade, and only players
-it receives in the trade: never one it already has, sends away, or never
-gets. `_trade_release_checks` judges that; `apply_trade` refuses a bad release
+A team can list a player it has and keeps out of the deal (released just
+before the trade), or one it receives if it has room for him first (released
+right after). Never one it sends away or never gets. `_trade_release_plan`
+decides, `_trade_release_checks` reports; `apply_trade` refuses a bad release
 even when forced, then applies each good one as its own ordinary release
-(`apply_release`) after the trade. The office's own release goes through the
+(`apply_release`) in the right order. The office's own release goes through the
 same `apply_release`.
 
 Nothing here touches disk: the roster map, bios, ledger and Discord are stubbed.
@@ -51,6 +52,10 @@ BIOS = {
 }
 t._build_team_map = lambda: {"hayes-jaxson": "LAL", "clayton-walter": "LAL", "kept-guy": "UTA",
                              "hold-only": "LAL", "elsewhere": "BOS"}
+ROSTER = {"UTA": 13, "LAL": 15}
+t._count_standard_roster = lambda team, excluding=None, bios=None: ROSTER.get(team, 0)
+IN_SEASON = {"v": True}
+t.season_calendar.is_regular_season = lambda d: IN_SEASON["v"]
 
 
 def trade(releases):
@@ -69,29 +74,40 @@ def verdicts(releases):
 
 print("which releases a trade can carry")
 check("no releases, no checks", t._trade_release_checks(trade({}), BIOS, SEASON) == [])
-check("a player the team receives in the trade", verdicts({"UTA": ["hayes-jaxson"]})["trade_release_hayes-jaxson"][0] is True)
-v = verdicts({"UTA": ["kept-guy"]})
-check("not a player the team already has", v["trade_release_kept-guy"][0] is False
-      and "already on UTA" in v["trade_release_kept-guy"][1], v)
+# UTA has 13 and takes three (Hayes, Clayton, Hold Only): 16 before any cut.
+v = verdicts({"UTA": ["hayes-jaxson"]})
+check("a received player, no room for him: refused", v["trade_release_hayes-jaxson"][0] is False
+      and "no room" in v["trade_release_hayes-jaxson"][1], v)
+check("a player the team has and keeps", verdicts({"UTA": ["kept-guy"]})["trade_release_kept-guy"][0] is True)
+v = verdicts({"UTA": ["kept-guy", "hayes-jaxson"]})
+check("cutting its own first makes room for cutting a received one",
+      v["trade_release_kept-guy"][0] is True and v["trade_release_hayes-jaxson"][0] is True, v)
+ROSTER["UTA"] = 12
+v = verdicts({"UTA": ["hayes-jaxson"]})
+check("a received player, with room: allowed, right after the trade", v["trade_release_hayes-jaxson"][0] is True
+      and "right after" in v["trade_release_hayes-jaxson"][1], v)
+ROSTER["UTA"] = 16
+IN_SEASON["v"] = False
+check("offseason the room is 20", verdicts({"UTA": ["hayes-jaxson"]})["trade_release_hayes-jaxson"][0] is True)
+IN_SEASON["v"] = True
+ROSTER["UTA"] = 12
 v = verdicts({"LAL": ["hayes-jaxson"]})
 check("not a player the team sends away", v["trade_release_hayes-jaxson"][0] is False
-      and "already on LAL" in v["trade_release_hayes-jaxson"][1], v)
-v = verdicts({"LAL": ["elsewhere"]})
-check("not a player the team never gets", v["trade_release_elsewhere"][0] is False
-      and "doesn't receive" in v["trade_release_elsewhere"][1], v)
+      and "away in this trade" in v["trade_release_hayes-jaxson"][1], v)
 check("not a player on another team", verdicts({"UTA": ["elsewhere"]})["trade_release_elsewhere"][0] is False)
 v = verdicts({"UTA": ["hold-only"]})
 check("not a player with no real contract (renounce instead)", v["trade_release_hold-only"][0] is False
       and "renounce" in v["trade_release_hold-only"][1], v)
-v = t._trade_release_checks(trade({"UTA": ["hayes-jaxson", "hayes-jaxson"]}), BIOS, SEASON)
+v = t._trade_release_checks(trade({"UTA": ["kept-guy", "kept-guy"]}), BIOS, SEASON)
 check("the same player twice is refused", [c.passed for c in v] == [True, False], [c.passed for c in v])
-check("team abbrs are case-blind", verdicts({"uta": ["hayes-jaxson"]})["trade_release_hayes-jaxson"][0] is True)
+check("team abbrs are case-blind", verdicts({"uta": ["kept-guy"]})["trade_release_kept-guy"][0] is True)
 check("only valid releases count toward the roster",
-      t._valid_trade_releases(trade({"UTA": ["kept-guy", "hayes-jaxson"], "LAL": ["clayton-walter"]})) == {"UTA": ["hayes-jaxson"]})
+      t._valid_trade_releases(trade({"UTA": ["kept-guy", "hayes-jaxson"], "LAL": ["clayton-walter"]}), BIOS)
+      == {"UTA": ["kept-guy", "hayes-jaxson"]})
 
 # ── apply_trade ────────────────────────────────────────────────────────────────
 
-print("\napply_trade applies the releases after the trade")
+print("\napply_trade: own players released before the trade, received ones after")
 EVENTS = []
 t.load_player_bios = lambda: BIOS
 t.load_team_state = lambda: {}
@@ -117,13 +133,14 @@ RELEASE_CHECKS = {"value": []}
 t._run_validation = run_validation
 INFO = {"name": "Pat"}
 
-txn = t.apply_trade(trade({"UTA": ["hayes-jaxson"]}), "2026-09-29", INFO, description="Trade 52")
-kinds = [e[0] for e in EVENTS]
-check("the trade applied and logged first, then the release",
-      kinds == ["trade", "ledger", "notify", "release", "ledger", "notify"], EVENTS)
-check("the release is its own ledger entry for that player", ("ledger", "release", "hayes-jaxson") in EVENTS)
-check("it opens the waiver wire like any release", WAIVED == [("hayes-jaxson", "UTA")], WAIVED)
-check("the trade's return names the release entry", len(txn.get("release_txn_ids", [])) == 1)
+txn = t.apply_trade(trade({"UTA": ["kept-guy", "hayes-jaxson"]}), "2026-09-29", INFO, description="Trade 52")
+order = [e[0] if e[0] != "release" else ("release", e[1]) for e in EVENTS if e[0] in ("release", "trade")]
+check("own player released, then the trade, then the received player",
+      order == [("release", "kept-guy"), "trade", ("release", "hayes-jaxson")], EVENTS)
+check("each release is its own ledger entry", ("ledger", "release", "kept-guy") in EVENTS
+      and ("ledger", "release", "hayes-jaxson") in EVENTS)
+check("they open the waiver wire like any release", len(WAIVED) == 2, WAIVED)
+check("the trade's return names both release entries", len(txn.get("release_txn_ids", [])) == 2)
 
 print("\na release that can't happen blocks the trade, forced or not")
 EVENTS.clear()
