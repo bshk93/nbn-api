@@ -117,7 +117,8 @@ def _prune(items: list[dict]) -> list[dict]:
 
 def notify_member(username: str, text: str, link: Optional[str] = None,
                   actions: Optional[list[dict]] = None, batch: Optional[str] = None,
-                  kind: Optional[str] = None, ref: Optional[str] = None) -> None:
+                  kind: Optional[str] = None, ref: Optional[str] = None,
+                  stack: Optional[Callable[[int], str]] = None) -> None:
     """Append one notification to a member's inbox. Called in-process from
     wherever an event already exists (remand, void, a suggestion's status
     change, ...) — there is no HTTP path that fires this on its own, the same
@@ -137,6 +138,11 @@ def notify_member(username: str, text: str, link: Optional[str] = None,
     sees it done can mark every copy read (`mark_read_where`) — a to-do that
     is finished shouldn't sit unread in the inbox.
 
+    `stack` (with `ref`) folds repeats into one message: if this member still
+    has an unread message with the same `ref`, it is replaced by one counting
+    both, worded by `stack(count)`. A negotiation thread uses it so ten chat
+    messages are one "10 new messages" line, not ten.
+
     Pruning happens here, on write, rather than on a timer: an inbox only
     grows when something is appended to it, so checking the bound at that
     moment keeps the file bounded without a scheduled job."""
@@ -155,6 +161,13 @@ def notify_member(username: str, text: str, link: Optional[str] = None,
     with _inbox_lock:
         store = _load_store()
         items = store.get(username, [])
+        if stack and ref:
+            prev = next((it for it in items if it.get("ref") == ref and not it["read"]
+                         and not it.get("archived")), None)
+            if prev is not None:
+                items.remove(prev)
+                entry["count"] = int(prev.get("count") or 1) + 1
+                entry["text"] = stack(entry["count"])
         items.append(entry)
         store[username] = _prune(items)
         _save_store(store)
@@ -196,16 +209,18 @@ def notify_roles(roles: list[str], text: str, link: Optional[str] = None,
             notify_member(name, text, link, kind=kind, ref=ref)
 
 
-def mark_read_where(match: Callable[[dict], bool]) -> int:
+def mark_read_where(match: Callable[[dict], bool], username: Optional[str] = None) -> int:
     """Mark read every unread message, in every member's inbox, that `match`
     accepts — for when the thing a message asked for has been done (by
     anyone), so it stops reading as a to-do. Returns how many changed; writes
     nothing when none did. Archived, read and actioned state is otherwise
-    left alone."""
+    left alone. `username` limits it to one member's inbox (they read the
+    thing; nobody else did)."""
     changed = 0
     with _inbox_lock:
         store = _load_store()
-        for items in store.values():
+        boxes = [store.get(username, [])] if username else store.values()
+        for items in boxes:
             for it in items:
                 if not it.get("read") and match(it):
                     it["read"] = True

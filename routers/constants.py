@@ -98,6 +98,10 @@ FA_BALLOTS_FILE = DATA_DIR / "fa-ballots.json"  # {player: {round_id: {ballots, 
 POEXT_PROPOSALS_FILE = DATA_DIR / "poext-proposals.json"  # the proposals themselves
 POEXT_STATE_FILE     = DATA_DIR / "poext-state.json"      # per-player: agent claim, subcommittee, rejection counter
 POEXT_VOTES_FILE     = DATA_DIR / "poext-votes.json"      # {proposal_id: {member: {vote, note, at}}}
+# Negotiation threads (routers/negotiation.py): who last read which thread,
+# {member: {"offer:<id>" | "extension:<id>": iso_ts}}. The messages themselves
+# live on the offer or proposal record.
+THREAD_READS_FILE    = DATA_DIR / "thread-reads.json"
 # Opaque browser sessions ({id: {member, created_at, expires_at, ua_hint}}) — the
 # cookie that makes a member signed in across *.nbn.today without a second paste
 # of their token. See auth.py and the spec's § 3.3.
