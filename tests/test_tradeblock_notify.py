@@ -99,6 +99,37 @@ content = SENT[0][1]["content"]
 check("own pick has no origin suffix", "2027 1st" in content and "2027 1st (" not in content, content)
 check("acquired pick names its origin", "2028 2nd (NYK)" in content, content)
 
+# ── Each added asset shows its stance and note ─────────────────────────────
+print("\nstance and note")
+
+reset()
+tn.notify_tradeblock_change(
+    "Dana", "MIA", ["Tyler Herro", "Duncan Robinson"], ["Kevin Love"],
+    [{"year": 2027, "round": "1st", "team": "Own", "stance": "shopping", "notes": ""}], [],
+    listed_players=[
+        {"player": "Tyler Herro", "stance": "shopping", "notes": "want a\nstarting C back"},
+        {"player": "Duncan Robinson", "stance": "listening", "notes": ""},
+    ])
+content = SENT[0][1]["content"]
+lines = content.split("\n")
+check("one line per added asset, then the removals",
+      len(lines) == 5 and lines[-1].startswith("They also removed Kevin Love"), content)
+check("a shopped player says Shopping, with his note on one line",
+      lines[1] == '• **Tyler Herro** · Shopping · "want a starting C back"', lines[1])
+check("a listened player with no note says Listening and nothing more",
+      lines[2] == "• **Duncan Robinson** · Listening", lines[2])
+check("a pick carries its own stance", lines[3] == "• **2027 1st** · Shopping", lines[3])
+
+reset()
+tn.notify_tradeblock_change("Dana", "MIA", ["Bam Adebayo"], [], [], [])
+check("no stored entry reads as listening", "**Bam Adebayo** · Listening" in SENT[0][1]["content"],
+      SENT[0][1]["content"])
+
+reset()
+tn.notify_tradeblock_change("Dana", "MIA", ["Bam Adebayo"], [], [], [],
+                            listed_players=[{"player": "Bam Adebayo", "notes": "x" * 500}])
+check("a long note is cut short", len(SENT[0][1]["content"]) < 300, len(SENT[0][1]["content"]))
+
 # ── Channel isolation from the other feeds ──────────────────────────────────
 print("\nchannel sizing")
 

@@ -563,6 +563,7 @@ def put_trading_block(
     if body.notify_discord:
         tradeblock_notify.notify_tradeblock_change(
             member=info.get("name"), team=team,
+            listed_players=new_block["players"],
             **_block_diff(team, old_block["players"], old_block["picks"], new_block),
         )
     return {"ok": True}
@@ -740,7 +741,8 @@ def announce_trading_block(team: str, body: BlockAnnounceIn, info: dict = Depend
     diff = _block_diff(team, [{"player": n} for n in body.since.players], body.since.picks, block)
     if not any(diff.values()):
         return {"ok": True, "posted": False, **diff}
-    tradeblock_notify.notify_tradeblock_change(member=info.get("name"), team=team, **diff)
+    tradeblock_notify.notify_tradeblock_change(member=info.get("name"), team=team,
+                                                listed_players=block["players"], **diff)
     log_write(info, f"POST trading-block/{team}/announce — +{len(diff['added_players']) + len(diff['added_picks'])} "
                     f"-{len(diff['removed_players']) + len(diff['removed_picks'])}")
     return {"ok": True, "posted": True, **diff}
