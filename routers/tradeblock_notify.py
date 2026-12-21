@@ -45,7 +45,11 @@ CONTENT_MAX = 1900   # Discord's hard limit is 2,000
 
 def _listing_line(label: str, entry: dict | None) -> str:
     entry = entry or {}
-    parts = [f"**{label}**", STANCE_LABEL.get(entry.get("stance"), "Listening")]
+    stance = STANCE_LABEL.get(entry.get("stance"), "Listening")
+    was = entry.get("was_stance")
+    if was and was != (entry.get("stance") or "listening"):
+        stance += f" (was {STANCE_LABEL.get(was, 'Listening')})"
+    parts = [f"**{label}**", stance]
     note = " ".join(str(entry.get("notes") or "").split())
     if note:
         parts.append(f'"{note[:NOTE_MAX - 1] + "…" if len(note) > NOTE_MAX else note}"')
@@ -60,6 +64,8 @@ def notify_tradeblock_change(
     added_picks: list[dict],
     removed_picks: list[dict],
     listed_players: list[dict] | None = None,
+    changed_players: list[dict] | None = None,
+    changed_picks: list[dict] | None = None,
 ) -> None:
     """Announce one team's manual tradeblock edit. Fire-and-forget — never
     raises, and the save it describes has already been written by the time
@@ -68,26 +74,34 @@ def notify_tradeblock_change(
     Each added asset gets its own line with its stance (shopping or
     listening) and the team's note. A pick's stance and note ride on the pick
     dict; a player's come from `listed_players`, the stored block's player
-    entries, matched by name.
+    entries, matched by name. A listing whose stance or note changed gets the
+    same line, with the stance it had before when that changed.
     """
     if not transport.configured(DISCORD_TRADEBLOCK_CHANNEL):
         return
 
-    removed = list(removed_players) + [
-        _pick_label(team, p["year"], p["round"], p.get("team", "")) for p in removed_picks
-    ]
-    if not added_players and not added_picks and not removed:
+    def label(p: dict) -> str:
+        return _pick_label(team, p["year"], p["round"], p.get("team", ""))
+
+    by_name = {e.get("player"): e for e in (listed_players or [])}
+    added = [_listing_line(n, by_name.get(n)) for n in added_players]
+    added += [_listing_line(label(p), p) for p in added_picks]
+    changed = [_listing_line(e.get("player"), e) for e in (changed_players or [])]
+    changed += [_listing_line(label(p), p) for p in (changed_picks or [])]
+    removed = list(removed_players) + [label(p) for p in removed_picks]
+    if not added and not changed and not removed:
         return
 
     who = f"**{member or 'Someone'}** ({team})"
-    if not added_players and not added_picks:
+    if not added and not changed:
         content = f"{who} removed {', '.join(removed)} from the tradeblock."
     else:
-        by_name = {e.get("player"): e for e in (listed_players or [])}
-        lines = [f"{who} added to the tradeblock:"]
-        lines += [_listing_line(n, by_name.get(n)) for n in added_players]
-        lines += [_listing_line(_pick_label(team, p["year"], p["round"], p.get("team", "")), p)
-                  for p in added_picks]
+        if added:
+            lines = [f"{who} added to the tradeblock:", *added]
+            if changed:
+                lines += ["And updated:", *changed]
+        else:
+            lines = [f"{who} updated the tradeblock:", *changed]
         if removed:
             lines.append(f"They also removed {', '.join(removed)}.")
         content = "\n".join(lines)

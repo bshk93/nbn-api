@@ -130,6 +130,30 @@ tn.notify_tradeblock_change("Dana", "MIA", ["Bam Adebayo"], [], [], [],
                             listed_players=[{"player": "Bam Adebayo", "notes": "x" * 500}])
 check("a long note is cut short", len(SENT[0][1]["content"]) < 300, len(SENT[0][1]["content"]))
 
+# ── A changed listing shows its new stance and what it was ─────────────────
+print("\nchanged listings")
+
+reset()
+tn.notify_tradeblock_change("Dana", "MIA", [], [], [], [],
+    changed_players=[{"player": "Tyler Herro", "stance": "shopping", "was_stance": "listening", "notes": "move him"}],
+    changed_picks=[{"year": 2028, "round": "2nd", "team": "NYK", "stance": "listening",
+                    "was_stance": "listening", "notes": "new note"}])
+content = SENT[0][1]["content"]
+check("a change alone says updated, not added or removed",
+      content.startswith("**Dana** (MIA) updated the tradeblock:") and "added" not in content
+      and "removed" not in content, content)
+check("a stance change names the old stance",
+      '• **Tyler Herro** · Shopping (was Listening) · "move him"' in content, content)
+check("a note-only change shows the stance plainly",
+      '• **2028 2nd (NYK)** · Listening · "new note"' in content, content)
+
+reset()
+tn.notify_tradeblock_change("Dana", "MIA", ["Bam Adebayo"], [], [], [],
+    changed_players=[{"player": "Tyler Herro", "stance": "listening", "was_stance": "shopping"}])
+lines = SENT[0][1]["content"].split("\n")
+check("added first, then updated", lines[1].startswith("• **Bam Adebayo**") and lines[2] == "And updated:"
+      and lines[3] == "• **Tyler Herro** · Listening (was Shopping)", lines)
+
 # ── Channel isolation from the other feeds ──────────────────────────────────
 print("\nchannel sizing")
 

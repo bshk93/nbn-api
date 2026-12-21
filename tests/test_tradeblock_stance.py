@@ -182,6 +182,27 @@ check("the new pick is added and the old one removed",
 since = rp.BlockSince(players=["isaac okoro"], picks=[rp.PickEntry(year=2028, round="2nd", team="from NYK")])
 r = rp.announce_trading_block("GSW", rp.BlockAnnounceIn(since=since), INFO)
 check("nothing changed (any casing, any orig form) posts nothing", not r["posted"] and len(SENT) == 1, r)
+
+print("\nannounce: stance and note changes")
+STORE["GSW"] = {"players": [{"player": "Isaac Okoro", "stance": "shopping", "notes": "salary filler"},
+                            {"player": "Buddy Hield", "stance": "listening", "notes": ""}],
+                "picks": [{"year": 2028, "round": "2nd", "team": "NYK", "stance": "listening", "notes": "ask"}]}
+since = rp.BlockSince(
+    players=[{"player": "isaac okoro", "stance": "listening", "notes": "salary filler"},
+             {"player": "Buddy Hield", "stance": "listening", "notes": "  "}],
+    picks=[rp.PickEntry(year=2028, round="2nd", team="from NYK", stance="listening", notes="")])
+r = rp.announce_trading_block("GSW", rp.BlockAnnounceIn(since=since), INFO)
+check("a stance change posts", r["posted"] and len(SENT) == 2, r)
+check("the changed player carries his old stance",
+      [(e["player"], e["stance"], e["was_stance"]) for e in r["changed_players"]]
+      == [("Isaac Okoro", "shopping", "listening")], r["changed_players"])
+check("a blank note against no note is no change", all(e["player"] != "Buddy Hield" for e in r["changed_players"]))
+check("a pick whose note changed is changed", [p["notes"] for p in r["changed_picks"]] == ["ask"], r["changed_picks"])
+check("the post was handed the changes", SENT[-1]["changed_players"] and SENT[-1]["changed_picks"])
+since = rp.BlockSince(players=["Isaac Okoro", "Buddy Hield"],
+                      picks=[rp.PickEntry(year=2028, round="2nd", team="NYK")])
+r = rp.announce_trading_block("GSW", rp.BlockAnnounceIn(since=since), INFO)
+check("names alone (an old page) never read as changed", not r["posted"] and len(SENT) == 2, r)
 try:
     rp.announce_trading_block("GSW", rp.BlockAnnounceIn(since=since), {"name": "X", "roles": ["bos"]})
     check("another team's member can't announce", False)
