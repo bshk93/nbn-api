@@ -323,14 +323,12 @@ def begun_seasons() -> set[str]:
     return set(_snapshot()[1])
 
 
-def years_of_service(bio: dict, season: str, slug: Optional[str] = None) -> Optional[int]:
-    """Years of experience entering `season`: NBA years before 2020-21 from the
-    draft year, plus NBN seasons with a roster day before `season`. None for a
-    player with no draft year on file.
-
-    A season that hasn't started yet counts as served, so a later contract
-    year climbs a tier the way a stated figure does (`_contract_years_exp`).
-    Without that, every future year of a deal read the same count."""
+def _parts(bio: dict, season: str, slug: Optional[str] = None) -> Optional[tuple]:
+    """(pre, counted, stated, projected) for `years_of_service` and
+    `experience_basis`: NBA years before 2020-21 from the draft year, NBN
+    seasons counted before `season`, the most any contract on the bio states
+    (or None), and how many of the counted seasons haven't started yet. None
+    for a player with no draft year on file."""
     dy = (bio or {}).get("draft_year")
     if not dy:
         return None
@@ -347,7 +345,43 @@ def years_of_service(bio: dict, season: str, slug: Optional[str] = None) -> Opti
                 n += 1
         return n
 
-    return max(pre + counted(FIRST_NBN_YEAR), _stated_floor(bio, start, counted) or 0)
+    projected = sum(1 for year in range(FIRST_NBN_YEAR, start)
+                    if f"{year % 100:02d}-{(year + 1) % 100:02d}" not in begun)
+    return pre, counted(FIRST_NBN_YEAR), _stated_floor(bio, start, counted), projected
+
+
+def years_of_service(bio: dict, season: str, slug: Optional[str] = None) -> Optional[int]:
+    """Years of experience entering `season`: NBA years before 2020-21 from the
+    draft year, plus NBN seasons with a roster day before `season`. None for a
+    player with no draft year on file.
+
+    A season that hasn't started yet counts as served, so a later contract
+    year climbs a tier the way a stated figure does (`_contract_years_exp`).
+    Without that, every future year of a deal read the same count."""
+    parts = _parts(bio, season, slug)
+    if parts is None:
+        return None
+    pre, counted, stated, _projected = parts
+    return max(pre + counted, stated or 0)
+
+
+def experience_basis(bio: dict, season: str, slug: Optional[str] = None) -> Optional[str]:
+    """How sure `years_of_service` is, for a page to say so:
+
+    - "stated": a contract on file states it, which is the office's own figure;
+    - "estimated": it leans on a guess, either NBA years before 2020-21 read
+      from the draft year (assumes he was in the league every year since) or a
+      season that hasn't started yet counted as served;
+    - "counted": NBN seasons only, all of them already played.
+
+    None for a player with no draft year (nothing to count from)."""
+    parts = _parts(bio, season, slug)
+    if parts is None:
+        return None
+    pre, counted, stated, projected = parts
+    if stated is not None and stated >= pre + counted:
+        return "stated"
+    return "estimated" if pre or projected else "counted"
 
 
 def _stated_floor(bio: dict, start: int, counted) -> Optional[int]:

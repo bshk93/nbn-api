@@ -203,6 +203,33 @@ def main():
     pool2 = _fa_pool(only_renounced, {}, "26-27", CAP_LEVELS)
     check("falls back to the passed-in season", pool2["solo-renounced"]["class_year"] == "26-27")
 
+    print("\nExperience, minimum and maximum for the season he signs into")
+    levels = {"26-27": {"cap": 100_000_000, "min_salary_scale": {"0": 1_000_000, "7": 3_000_000, "10+": 4_000_000}},
+              "27-28": {"cap": 0, "min_salary_scale": {"0": 1_100_000, "7": 3_300_000, "10+": 4_400_000}}}
+    exp_bios = {
+        "vet-now": {"type": "player", "draft_year": 2010,
+                    "cap_holds": {"26-27": "UFA"}, "salaries": {"26-27": "$5,000,000"}},
+        "mid-next": {"type": "player", "draft_year": 2020,
+                     "cap_holds": {"27-28": "UFA"}, "salaries": {"27-28": "$5,000,000"}},
+        "young": {"type": "player", "draft_year": 2025,
+                  "cap_holds": {"26-27": "RFA"}, "salaries": {"26-27": "$2,000,000"}},
+        "undrafted": {"type": "player",
+                      "cap_holds": {"26-27": "UFA"}, "salaries": {"26-27": "$1,000,000"}},
+    }
+    pe = _fa_pool(exp_bios, {}, "26-27", levels)
+    v, m, yg, u = pe["vet-now"], pe["mid-next"], pe["young"], pe["undrafted"]
+    check("10+ years: the 10+ minimum and 35% of the cap",
+          v["years_exp"] == 16 and v["min_salary"] == 4_000_000 and v["max_salary"] == 35_000_000
+          and v["max_cap_season"] is None and v["min_scale_season"] is None)
+    check("priced in his class year: 27-28's scale, at 7 years",
+          m["years_exp"] == 7 and m["min_salary"] == 3_300_000)
+    check("…and 27-28 has no cap yet, so 26-27's stands in and is named",
+          m["max_salary"] == 30_000_000 and m["max_cap_season"] == "26-27")
+    check("1 year: two-way eligible, 25% max", yg["two_way_eligible"] is True and yg["max_salary"] == 25_000_000)
+    check("no draft year: no experience, no figures",
+          u["years_exp"] is None and u["min_salary"] is None and u["max_salary"] is None
+          and u["two_way_eligible"] is False)
+
     print("\n" + ("=" * 40))
     if FAILS:
         print(f"FAILURES: {FAILS}")

@@ -45,7 +45,8 @@ from .transactions import (AcceptQualifyingOfferDetails, ContractIn, OfferSheetD
                            _qo_amount, _qo_record, _qo_status,
                            _signee_existing_hold, _signing_fact_sheet,
                            _validate_sign, _validation_ctx, apply_offer_sheet,
-                           _prorate_minimum_year1,
+                           _prorate_minimum_year1, _min_salary_scale_tier, _max_salary_pct,
+                           TWO_WAY_MAX_EXPERIENCE,
                            _refuse_unlock_over_txn, notify_offer_sheet_received,
                            apply_accept_qo, apply_sign, apply_with_warning_confirm)
 
@@ -165,6 +166,15 @@ def _fa_pool(bios: dict, team_map: dict, season: str, cap_levels: Optional[dict]
             "prior_salary": 0, "rfa": False, "qo_amount": None, "qo_status": None,
         }
 
+    # Experience, and the § 3.12 minimum and § 3.11 maximum it sets, for the
+    # season he signs into. The same helpers the validators price with, so
+    # the table can't show a figure an offer would be checked against
+    # differently.
+    with years_of_service.one_snapshot():
+        for slug, entry in pool.items():
+            entry.update(_experience_figures(bios.get(slug) or {}, entry["class_year"],
+                                             slug, cap_levels))
+
     # Stamped here so no caller has to re-derive it. Every picker and menu that
     # asks "who can actually be signed" reads this one field, computed by the
     # same helper `_accepts_offers` gates on — the § 6.3 rule, applied to the
@@ -173,6 +183,42 @@ def _fa_pool(bios: dict, team_map: dict, season: str, cap_levels: Optional[dict]
         entry["current"] = _is_current_fa(entry, season)
 
     return pool
+
+
+def _experience_figures(bio: dict, season: str, slug: str, cap_levels: dict) -> dict:
+    """A pool entry's experience fields for `season`: `years_exp` (None with
+    no draft year), `years_exp_basis` (`years_of_service.experience_basis`),
+    `two_way_eligible` (§ 2.2), `min_salary` (§ 3.12, his tier) and
+    `max_salary` (§ 3.11, Year 1).
+
+    A season with no scale or cap set yet borrows the latest one at or before
+    it, as § 6.2 does for an extension's max, and names it in
+    `min_scale_season` / `max_cap_season` so the page can say so."""
+    exp = years_of_service.years_of_service(bio, season, slug)
+    out = {"years_exp": exp,
+           "years_exp_basis": years_of_service.experience_basis(bio, season, slug) if exp is not None else None,
+           "two_way_eligible": exp is not None and exp <= TWO_WAY_MAX_EXPERIENCE,
+           "min_salary": None, "min_scale_season": None,
+           "max_salary": None, "max_cap_season": None}
+    if exp is None:
+        return out
+
+    def latest(has):
+        for yr in sorted(cap_levels, key=lambda y: int(y[:2]), reverse=True):
+            if int(yr[:2]) <= int(season[:2]) and has(cap_levels.get(yr) or {}):
+                return yr
+        return None
+
+    scale_yr = latest(lambda lv: lv.get("min_salary_scale"))
+    if scale_yr:
+        out["min_salary"] = (cap_levels[scale_yr]["min_salary_scale"]
+                             .get(_min_salary_scale_tier(exp)) or None)
+        out["min_scale_season"] = scale_yr if scale_yr != season else None
+    cap_yr = latest(lambda lv: lv.get("cap"))
+    if cap_yr:
+        out["max_salary"] = int(cap_levels[cap_yr]["cap"] * _max_salary_pct(exp))
+        out["max_cap_season"] = cap_yr if cap_yr != season else None
+    return out
 
 
 @router.get("/api/fa/pool")

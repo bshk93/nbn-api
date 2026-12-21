@@ -121,6 +121,21 @@ try:
     check("a count above the stated floor wins",
           y.years_of_service({"draft_year": 2007, "contracts": [
               {"years_experience": 3, "salaries": {"24-25": "$1"}}]}, "26-27", "vet") == 19)
+
+    print("experience_basis")
+    check("a contract that states it: stated",
+          y.experience_basis(stated, "26-27", "tshiebwe") == "stated")
+    check("NBA years read from a pre-2020 draft year: estimated",
+          y.experience_basis({"draft_year": 2016}, "26-27", "gap") == "estimated")
+    SERVICE["nbn-only"] = {"21-22", "22-23", "23-24", "24-25", "25-26", "26-27"}
+    check("NBN seasons only, all played: counted",
+          y.experience_basis({"draft_year": 2021}, "27-28", "nbn-only") == "counted")
+    check("a season not yet started counted as served: estimated",
+          y.experience_basis({"draft_year": 2021}, "28-29", "nbn-only") == "estimated")
+    check("a stated figure below the count: the count's basis",
+          y.experience_basis({"draft_year": 2007, "contracts": [
+              {"years_experience": 3, "salaries": {"24-25": "$1"}}]}, "26-27", "vet") == "estimated")
+    check("no draft year: None", y.experience_basis({}, "26-27", "vet") is None)
 finally:
     y.service_seasons, y.begun_seasons = real, real_begun
 
