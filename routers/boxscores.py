@@ -677,10 +677,18 @@ def _all_allstats_paths() -> list:
     return paths
 
 
-# Cache for the compact game index. Keyed by the set of (path, mtime) tuples
-# for the allstats files in play, so it auto-invalidates whenever a box score
-# is committed (which rewrites the underlying CSV and bumps its mtime).
-_GAME_INDEX_CACHE: dict[tuple, list[dict]] = {}
+# The compact game index, one entry per allstats file: path -> (mtime, games).
+# A request for any set of seasons is put together from these, and a file is
+# re-read only when a committed box score bumps its mtime. This used to hold a
+# single entry for the whole requested set, so every single-season request
+# (the homepage makes several) threw away the all-seasons index and the next
+# team page re-read every file: about 2s alone, 7s+ among that page's other
+# requests, on the API's one CPU (measured 2026-12-21).
+_GAME_INDEX_CACHE: dict[str, tuple[int, list[dict]]] = {}
+# The last few combined, sorted lists, keyed by their files' (path, mtime).
+# They share the per-file game dicts, so each costs only its list.
+_GAME_INDEX_COMBINED: dict[tuple, list[dict]] = {}
+_GAME_INDEX_COMBINED_MAX = 4
 
 
 def _ot_periods(minutes: int) -> int:
@@ -741,14 +749,27 @@ def get_boxscore_games(season: str = Query(default=None), team: str = Query(defa
     else:
         paths = _all_allstats_paths()
 
-    cache_key = tuple(
-        (str(p), p.stat().st_mtime_ns if p.exists() else None) for p, _ in paths
-    )
-    games = _GAME_INDEX_CACHE.get(cache_key)
+    key, parts = [], []
+    for p, gtype in paths:
+        if not p.exists():
+            continue
+        mtime = p.stat().st_mtime_ns
+        hit = _GAME_INDEX_CACHE.get(str(p))
+        if hit is None or hit[0] != mtime:
+            hit = (mtime, _build_game_index([(p, gtype)]))
+            _GAME_INDEX_CACHE[str(p)] = hit
+        key.append((str(p), mtime))
+        parts.append(hit[1])
+    key = tuple(key)
+    games = _GAME_INDEX_COMBINED.get(key)
     if games is None:
-        games = _build_game_index(paths)
-        _GAME_INDEX_CACHE.clear()  # only keep the most recent index set
-        _GAME_INDEX_CACHE[cache_key] = games
+        # Stable sort over the files in order: the same order one combined
+        # build gave.
+        games = sorted((g for part in parts for g in part),
+                       key=lambda g: g["date"], reverse=True)
+        if len(_GAME_INDEX_COMBINED) >= _GAME_INDEX_COMBINED_MAX:
+            _GAME_INDEX_COMBINED.pop(next(iter(_GAME_INDEX_COMBINED)))
+        _GAME_INDEX_COMBINED[key] = games
 
     if team:
         team = team.upper()

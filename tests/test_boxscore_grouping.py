@@ -11,6 +11,7 @@ Reads live data; writes nothing.
 """
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -94,6 +95,43 @@ with tempfile.TemporaryDirectory() as d:
     idx = {(g["home_team"], g["away_team"]): g for g in b._build_game_index([(f, "REG")])}
     check("265 team minutes is one OT", idx[("NYK", "BOS")]["ot"] == 1)
     check("240 is none", idx[("MIA", "ATL")]["ot"] == 0)
+
+print("the game index is cached per file")
+with tempfile.TemporaryDirectory() as d:
+    hdr = "TEAM,DATE,OPP,OPP_RAW,PLAYER,M,TEAM_PTS,OPP_TEAM_PTS,gametype,SEASON\n"
+    files = {}
+    for season, date in (("25-26", "2026-01-05"), ("26-27", "2026-12-01")):
+        f = Path(d) / f"allstats-{season}.csv"
+        f.write_text(hdr + f"NYK,{date},BOS,BOS,P,240,110,100,REG,{season}\n"
+                           f"BOS,{date},@NYK,NYK,Q,240,100,110,REG,{season}\n")
+        files[season] = f
+    real = (b._all_allstats_paths, b.allstats_path, b._build_game_index)
+    builds = []
+    b._all_allstats_paths = lambda: [(files["25-26"], "REG"), (files["26-27"], "REG")]
+    b.allstats_path = lambda season, gtype: files[season] if gtype == "REG" else Path(d) / "none.csv"
+    b._build_game_index = lambda paths: builds.append(paths) or real[2](paths)
+    b._GAME_INDEX_CACHE.clear()
+    b._GAME_INDEX_COMBINED.clear()
+    try:
+        every = b.get_boxscore_games(season=None, team="BOS")
+        check("all seasons, newest first", [g["date"] for g in every] == ["2026-12-01", "2026-01-05"])
+        n = len(builds)
+        b.get_boxscore_games(season="26-27", team=None)
+        b.get_boxscore_games(season=None, team="NYK")
+        # A one-entry cache rebuilt every file here: the homepage asks by
+        # season, a team page for every season, and each evicted the other.
+        check("a season request doesn't make all seasons rebuild", len(builds) == n)
+        f = files["26-27"]
+        f.write_text(f.read_text() + "MIA,2026-12-02,ATL,ATL,R,240,99,90,REG,26-27\n")
+        st = f.stat()
+        os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+        after = b.get_boxscore_games(season=None, team=None)
+        check("a new box score re-reads only its own file", len(builds) == n + 1)
+        check("and shows up", after[0]["home_team"] == "MIA")
+    finally:
+        b._all_allstats_paths, b.allstats_path, b._build_game_index = real
+        b._GAME_INDEX_CACHE.clear()
+        b._GAME_INDEX_COMBINED.clear()
 
 if FAILS:
     print(f"\n{len(FAILS)} FAILED")
