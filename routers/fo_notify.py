@@ -1,8 +1,8 @@
-"""Front office channel notifications: a team's own feed in its `#spurs-fo`.
+"""Front office notifications: a team's own feed in its private Discord thread.
 
 Each team picks a level per option (off / post / post and ping) on
 `/teams/notifications/`. The options and their wording are in `fo_messages`,
-the channel lookup in `fo_channels`, the once-a-day jobs in `fo_jobs`, the
+the threads and who is in them in `fo_channels`, the once-a-day jobs in `fo_jobs`, the
 buttons in `fo_buttons`. This file holds the settings, the outbox and the
 thread that sends it.
 
@@ -94,7 +94,7 @@ def wants(team: str, event: str, settings: Optional[dict] = None) -> bool:
 
 
 def teams_wanting(event: str) -> list[str]:
-    """Teams with this option on and a channel to post it in."""
+    """Teams with this option on and a thread to post it in."""
     if not active():
         return []
     settings, channels = load_settings(), fo_channels.load()
@@ -131,7 +131,7 @@ def with_state(fn: Callable[[dict], object]):
 
 def emit(team: str, event: str, message: dict, *, ref: str = "", gap: int = 0,
          again: Optional[dict] = None) -> bool:
-    """Queue one message for a team's channel. Never raises.
+    """Queue one message for a team's thread. Never raises.
 
     `ref` names the thing the message is about, so `drop(ref)` can pull it when
     it stops mattering. `gap` holds a `ref` to one message per that many
@@ -233,6 +233,8 @@ def drain(now: Optional[float] = None) -> int:
         if lvl == "off" or not channel or now - item["at"] > (QUIET_MAX_AGE if item.get("held") else MAX_AGE):
             path.unlink(missing_ok=True)
             continue
+        if fo_channels.held(team, channels):   # a former member can still read it
+            continue
         if held and lvl == "ping" and event not in QUIET_EXEMPT and (settings.get(team) or {}).get("quiet", True):
             _edit(path, not_before=held, held=True)
             continue
@@ -249,7 +251,9 @@ def drain(now: Optional[float] = None) -> int:
             if item.get("gap"):
                 last[key] = now
             _record(team, None, key if item.get("gap") else None, now)
-        elif item["tries"] + 1 >= MAX_TRIES:
+            continue
+        fo_channels.recheck(team)
+        if item["tries"] + 1 >= MAX_TRIES:
             path.unlink(missing_ok=True)
             _record(team, "Discord refused the last message.", None, now)
         else:
@@ -333,9 +337,11 @@ def _run() -> None:
                     logger.warning("fo_notify: a queued job failed: %s", exc)
             if time.time() >= next_minute:
                 next_minute = time.time() + 60
-                fo_channels.refresh_if_due()
+                fo_channels.sync()
                 fo_jobs.tick()
-            drain()
+            if _pending():
+                fo_channels.sync()      # who may read it, as of right now
+                drain()
         except Exception as exc:      # the thread dying would silently end every notification
             logger.warning("fo_notify: tick failed: %s", exc)
         time.sleep(TICK_SECONDS)
@@ -355,10 +361,6 @@ class TestBody(BaseModel):
     event: str
 
 
-class ChannelBody(BaseModel):
-    channel_id: Optional[str] = None
-
-
 def _team_for(info: dict, team: str) -> str:
     team = team.upper()
     if team not in VALID_TEAMS:
@@ -373,16 +375,18 @@ def _view(team: str) -> dict:
     settings = load_settings()
     mine = settings.get(team) or {}
     bios = _load_json_shared(DATA_DIR / "player-bios.json", {}) if mine.get("watchlist") else {}
+    inside = fo_channels.in_thread(team)
     error = (_load_json(STATE_FILE, {}).get("errors") or {}).get(team)
     return {
         "team": team,
         "team_name": TEAM_NAMES[team],
-        "channel": {**fo_channels.status(team), "last_error": error},
+        "thread": {**fo_channels.status(team), "last_error": error},
         "groups": GROUPS,
         "events": [{"id": e["id"], "group": e["group"], "label": e["label"], "default": e["default"],
                     "level": level(team, e["id"], settings), "example": _public(e["example"](team))}
                    for e in EVENTS.values()],
-        "members": [{"name": m["name"], "linked": bool(m["discord_id"]), "ping": m["ping"]}
+        "members": [{"name": m["name"], "linked": bool(m["discord_id"]), "ping": m["ping"],
+                     "in_thread": m["discord_id"] in inside}
                     for m in front_office(team)],
         "watchlist": [{"slug": s, "name": _player_name(s, bios)} for s in mine.get("watchlist") or []],
         "quiet": mine.get("quiet", True),
@@ -399,17 +403,8 @@ def _public(message: dict) -> dict:
 
 
 @router.get("/api/fo-notifications")
-def list_channels(info: dict = Depends(require_admin)):
-    return {**fo_channels.overview(), "teams": {t: fo_channels.status(t) for t in sorted(VALID_TEAMS)}}
-
-
-@router.post("/api/fo-notifications/channels/refresh")
-def refresh_channels(info: dict = Depends(require_admin)):
-    if not active():
-        raise HTTPException(status_code=503, detail="Discord isn't set up on this server.")
-    fo_channels.refresh()
-    log_write(info, "refreshed the front office channel list")
-    return list_channels(info)
+def list_threads(info: dict = Depends(require_admin)):
+    return {"teams": {t: fo_channels.status(t) for t in sorted(VALID_TEAMS)}}
 
 
 @router.get("/api/fo-notifications/{team}")
@@ -468,23 +463,24 @@ def send_test(team: str, body: TestBody, info: dict = Depends(get_token_info)):
         raise HTTPException(status_code=422, detail=f"Unknown notification '{body.event}'")
     channel = fo_channels.channel_id(team)
     if not active() or not channel:
-        raise HTTPException(status_code=409, detail=fo_channels.status(team).get("problem") or "No channel is connected yet.")
+        raise HTTPException(status_code=409, detail=fo_channels.status(team).get("problem") or "The thread hasn't been made yet.")
+    if fo_channels.held(team):
+        raise HTTPException(status_code=409, detail="Someone who left the front office is still in the thread. Nothing posts until the bot has removed them.")
     if not discord_transport.send_now(channel, render(team, EVENTS[body.event]["example"](team), test=True),
                                       max_burst=MAX_BURST, burst_window=BURST_WINDOW):
-        raise HTTPException(status_code=502, detail="Discord refused the message. Check the bot can post in that channel.")
+        raise HTTPException(status_code=502, detail="Discord refused the message.")
     log_write(info, f"sent a test {body.event} notification to {team}")
     return {"ok": True}
 
 
-@router.put("/api/fo-notifications/{team}/channel")
-def set_channel(team: str, body: ChannelBody, info: dict = Depends(require_admin)):
+@router.post("/api/fo-notifications/{team}/thread")
+def sync_thread(team: str, info: dict = Depends(get_token_info)):
+    """Add everyone in the front office again, making the thread if it's gone."""
     team = _team_for(info, team)
     if not active():
         raise HTTPException(status_code=503, detail="Discord isn't set up on this server.")
-    problem = fo_channels.set_manual(team, (body.channel_id or "").strip() or None)
-    if problem:
-        raise HTTPException(status_code=422, detail=problem)
-    log_write(info, f"set {team}'s front office channel to {body.channel_id or 'automatic'}")
-    return fo_channels.status(team)
-
-
+    fo_channels.sync(team, again=True)
+    if not fo_channels.channel_id(team):       # it had been deleted: this makes the new one
+        fo_channels.sync(team, again=True)
+    log_write(info, f"re-added {team}'s front office to its notifications thread")
+    return _view(team)

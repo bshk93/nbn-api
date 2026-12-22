@@ -1,10 +1,10 @@
 """Clicks on the buttons under a front office notification.
 
-`custom_id` is `fo:{action}:{TEAM}:{trade id or player}`. Being able to see the
-channel is not permission: the clicker's Discord must be linked to a member who
+`custom_id` is `fo:{action}:{TEAM}:{trade id or player}`. Being in the
+thread is not permission: the clicker's Discord must be linked to a member who
 holds that team's role. Even then the click acts **for that one team only**, so
 someone in two front offices, or an admin, can't consent for a team whose
-channel they didn't click in.
+thread they didn't click in.
 """
 from __future__ import annotations
 

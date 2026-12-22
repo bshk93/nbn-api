@@ -1,4 +1,4 @@
-"""What the front office channel notifications say.
+"""What the front office notifications say.
 
 One builder per message, and `EVENTS`, the list of what a team can choose from.
 The settings page shows each option with an example, and the example is the

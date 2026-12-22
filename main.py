@@ -155,4 +155,4 @@ app.include_router(stream_planner.router)   # GET /api/stream-planner: rank each
 app.include_router(results_post.router)     # POST /api/discord/post-results: a night's game results to #standings-and-stats (stats/rosters)
 app.include_router(trade_locks.router)      # GET /api/trade-locks: players § 4.5 bars from a trade today, for /trade
 app.include_router(negotiation.router)      # /api/fa/threads/*: one chat per FA offer and extension proposal (nbn-today/docs/negotiation-threads-spec.md)
-app.include_router(fo_notify.router)        # /api/fo-notifications: each team's front office channel (routers/fo_notify.py)
+app.include_router(fo_notify.router)        # /api/fo-notifications: each team's private Discord thread (routers/fo_notify.py)

@@ -1,4 +1,4 @@
-"""Front office channel notifications (routers/fo_*.py).
+"""Front office notifications (routers/fo_*.py).
 
 Nothing here touches Discord or the live data directory: every file points at a
 temp directory and `send_now` records instead of posting.
@@ -49,7 +49,7 @@ MEMBERS = {
     "Adm": {"roles": ["admin"], "discord_id": "9"},
     "Lou": {"roles": ["lal"], "discord_id": "3"},
 }
-auth.load_members = fo.load_members = trc_discord.load_members = lambda: MEMBERS
+auth.load_members = fo.load_members = ch.load_members = trc_discord.load_members = lambda: MEMBERS
 
 
 def send(channel, payload, **_):
@@ -58,12 +58,27 @@ def send(channel, payload, **_):
     return UP["ok"]
 
 
+CALLS, ERR = [], {}
+
+
+def call(method, path, body=None):
+    """Discord's side: records the request, or raises what ERR holds for it."""
+    CALLS.append((method, path))
+    for (m_, tail), err in ERR.items():
+        if m_ == method and path.endswith(tail):
+            raise err
+    if path.endswith("/threads"):
+        return {"id": f"new{len(CALLS)}", "guild_id": "g", "name": body["name"], "type": body["type"]}
+    return {}
+
+
+ch._call, ch.PARENT = call, "parent"
 fo.discord_transport.send_now = send
 fo.discord_transport.DISCORD_BOT_TOKEN = "test"
 NOON, NIGHT = datetime(2026, 12, 22, 12, 0), datetime(2026, 12, 22, 23, 30)
 fo.league_now = lambda: NOON
-ch._save_json(ch.CHANNELS_FILE, {"checked_at": "x", "teams": {"SAS": {"id": "c1", "name": "spurs-fo"},
-                                                              "LAL": {"id": "c2", "name": "lakers-fo"}}})
+ch._save_json(ch.CHANNELS_FILE, {"teams": {"SAS": {"id": "c1", "name": "Spurs front office", "members": ["1", "2"]},
+                                           "LAL": {"id": "c2", "name": "Lakers front office", "members": ["3"]}}})
 SAS = {"name": "Ana", "roles": ["sas"]}
 MSG = m.msg("Title", "Body")
 
@@ -109,14 +124,14 @@ check("only changes are stored", fo.load_settings()["SAS"]["levels"] == {"trade_
 print("sending")
 fo.emit("SAS", "trade_consent", MSG)
 check("the outbox keeps itself out of the backup", (fo.OUTBOX_DIR / ".gitignore").read_text() == "*\n")
-check("sent to the team's channel", fo.drain() == 1 and SENT[0][0] == "c1")
+check("sent to the team's thread", fo.drain() == 1 and SENT[0][0] == "c1")
 check("pings linked members left on", SENT[0][1]["content"] == "<@1>" and SENT[0][1]["allowed_mentions"] == {"parse": [], "users": ["1"]})
 clear()
 fo.emit("LAL", "trade_consent", MSG)
 fo.drain()
 check("post level pings nobody", "content" not in SENT[0][1] and SENT[0][1]["allowed_mentions"]["users"] == [])
 check("an off option isn't queued", fo.emit("LAL", "awards", MSG) is False)
-check("a team with no channel isn't queued", fo.emit("BOS", "trade_consent", MSG) is False)
+check("a team with no thread isn't queued", fo.emit("BOS", "trade_consent", MSG) is False)
 clear()
 fo.emit("LAL", "trade_consent", MSG)
 fo.put_settings("LAL", fo.SettingsUpdate(levels={"trade_consent": "off"}), {"name": "Lou", "roles": ["lal"]})
@@ -148,7 +163,7 @@ fo.emit("SAS", "trade_consent", MSG)
 t = time.time()
 for i in range(fo.MAX_TRIES):
     fo.drain(now=t + i * (fo.RETRY_SECONDS + 1))
-check("gives up after its tries, and says so", not fo._pending() and fo.get_settings("SAS", SAS)["channel"]["last_error"])
+check("gives up after its tries, and says so", not fo._pending() and fo.get_settings("SAS", SAS)["thread"]["last_error"])
 UP["ok"] = True
 MORE = m.msg("More", "Several")
 fo.emit("SAS", "negotiation", MSG, ref="t", gap=1800, again=MORE)
@@ -159,32 +174,60 @@ fo.drain(now=t + 60)
 check("one per gap", len(SENT) == 1 and len(fo._pending()) == 1)
 fo.drain(now=t + 1900)
 check("the rest arrive as one", len(SENT) == 2 and SENT[1][1]["embeds"][0]["title"] == "More")
-check("a good send clears the error", not fo.get_settings("SAS", SAS)["channel"]["last_error"])
+check("a good send clears the error", not fo.get_settings("SAS", SAS)["thread"]["last_error"])
 clear()
 
-print("channels")
-check("names", [ch.team_of(n) for n in ("spurs-fo", "🏀-blazers-front-office", "general", "76ers-fo")]
-      == ["SAS", "POR", None, "PHI"])
-V, S, E = ch.VIEW_CHANNEL, ch.SEND_MESSAGES, ch.EMBED_LINKS
-hide = {"id": "g", "allow": "0", "deny": str(V)}
-let_bot = {"id": "bot", "allow": str(V | S | E), "deny": "0"}
+print("threads")
+clear(); CALLS.clear()
+SAVED = ch.load()
+ch.sync("SAS"); ch.sync("LAL")
+check("nothing to change means no calls", not CALLS)
+MEMBERS["Bea"] = {"roles": ["bos"], "discord_id": "5"}
+ch.sync()
+made = ch.load()["teams"]["BOS"]
+check("a team gets one thread, with its people in it",
+      [c for c in CALLS if c[0] == "POST"] == [("POST", "/channels/parent/threads")] and made["members"] == ["5"])
+check("it is introduced", SENT and SENT[0][0] == made["id"] and "Boston Celtics" in SENT[0][1]["embeds"][0]["title"])
+check("a team with nobody linked gets none", "CHI" not in ch.load()["teams"] and "linked" in ch.status("CHI")["problem"])
+check("an admin isn't added to a team they aren't on", not any(c[1].endswith("/9") for c in CALLS))
+clear(); CALLS.clear()
+ch.sync()
+check("and only one thread", not CALLS)
 
+MEMBERS["Bo"]["roles"] = []
+fo.emit("SAS", "trade_consent", MSG)
+ERR[("DELETE", "/2")] = ch.DiscordError(403)
+ch.sync()
+check("nothing posts while a former member is still in", ch.held("SAS") and fo.drain() == 0 and len(fo._pending()) == 1)
+check("nor does a test", refused(lambda: fo.send_test("SAS", fo.TestBody(event="trade_consent"), SAS), 409))
+ERR.clear(); CALLS.clear()
+ch.sync()
+check("a failure waits before trying again", not CALLS)
+ch._retry_at.clear()
+ch.sync()
+check("then they are removed and it posts", ch.load()["teams"]["SAS"]["members"] == ["1"] and fo.drain() == 1)
+check("a quiet thread is reopened first", CALLS[0] == ("PATCH", "/channels/c1"))
+MEMBERS["Bo"]["roles"] = ["sas"]
 
-def guild(*channels):
-    return {"id": "g", "me": "me", "roles": {"g": V | S, "bot": 0}, "my_roles": ["bot"],
-            "channels": [{"type": 0, **c} for c in channels]}
-
-
-teams, probs = ch.match([guild(
-    {"id": "1", "name": "spurs-fo", "permission_overwrites": [hide, let_bot]},
-    {"id": "2", "name": "lakers-fo", "permission_overwrites": []},
-    {"id": "3", "name": "heat-fo", "permission_overwrites": [hide]},
-    {"id": "4", "name": "bulls-fo", "permission_overwrites": [hide, let_bot]},
-    {"id": "5", "name": "chi-fo", "permission_overwrites": [hide, let_bot]})], {})
-check("a private channel the bot can use connects", teams == {"SAS": {"id": "1", "name": "spurs-fo"}}, teams)
-check("a public one is refused", "Everyone" in probs["LAL"])
-check("missing permissions are named", "View Channel" in probs["MIA"])
-check("two matches connect to neither", "More than one" in probs["CHI"])
+ERR[("PUT", "/2")] = ch.DiscordError(404, 10013)
+ch.sync(); CALLS.clear(); ch.sync()
+v = fo.get_settings("SAS", SAS)
+check("someone Discord won't add is shown, not retried", not CALLS and
+      [x["in_thread"] for x in v["members"]] == [True, False, False])
+ERR.clear()
+v = fo.sync_thread("SAS", SAS)
+check("the button tries everyone again", [x["in_thread"] for x in v["members"]] == [True, True, False])
+check("another team can't press it", refused(lambda: fo.sync_thread("LAL", SAS), 403))
+ERR[("PATCH", "/c1")] = ch.DiscordError(404, ch.UNKNOWN_CHANNEL)
+v = fo.sync_thread("SAS", SAS)
+check("a deleted thread is replaced", v["thread"]["connected"] and ch.channel_id("SAS") not in (None, "c1"))
+ERR.clear()
+ERR[("POST", "/threads")] = ch.DiscordError(403)
+ch._save("SAS", None); ch.sync()
+check("missing permission is explained", "permissions" in ch.status("SAS")["problem"] and not ch.channel_id("SAS"))
+ERR.clear(); ch._retry_at.clear(); clear()
+MEMBERS.pop("Bea")
+ch._save_json(ch.CHANNELS_FILE, SAVED)
 
 print("buttons")
 DONE = []
