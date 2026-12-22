@@ -22,6 +22,12 @@ player page's Edit History section calls it unauthenticated, scoped with
 nothing there renders the endpoint with no `key`, which is the query that
 would dump the whole league's contract-diff history at once.
 
+**A correction made by script records its reason.** Call
+`audit.begin_request("SCRIPT", "<why, in a sentence>")` before writing: the
+sentence lands in `path`, and the player's Edit History shows it under the
+change (any `SCRIPT`/`CLI` path with a space in it; a bare script name isn't
+shown). The five cap corrections of 2026-12-22 are the example.
+
 Three properties it must keep:
 
 | Property | Why |

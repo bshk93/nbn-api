@@ -151,6 +151,13 @@ pp.POOPOO_FILE = TMP / "torn.json"
 torn = pp.summary()
 check("half-written file: available false", torn["available"] is False)
 
+off_path = TMP / "off.json"
+off_path.write_text(json.dumps({k: v for k, v in FIXTURE.items() if k != "teams"}))
+pp.POOPOO_FILE = off_path
+off = pp.summary()
+check("comparison off: available false, not 'all match'",
+      off["available"] is False and off["teams"] == [])
+
 print("team filter")
 pp.POOPOO_FILE = fixture_path
 check("filters to one team", [t["team"] for t in pp.summary("BKN")["teams"]] == ["BKN"])
@@ -159,7 +166,9 @@ check("a team with nothing on file is empty, not an error",
 
 print("against the live report")
 pp.POOPOO_FILE = REAL_FILE
-if REAL_FILE.exists():
+if REAL_FILE.exists() and "teams" not in json.loads(REAL_FILE.read_text()):
+    check("live report has the comparison off", pp.summary()["available"] is False)
+elif REAL_FILE.exists():
     live = pp.summary()
     check("live report is available", live["available"] is True)
     check("all 30 teams", len(live["teams"]) == 30)

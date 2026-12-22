@@ -1,5 +1,8 @@
 """The sheet-vs-site reconciliation, sliced small enough for a team page.
 
+Off by default since 2026-12-22: the job writes no `teams` unless it is run with
+`--sheet`, and this answers `available: false` until then.
+
 `poopoo.json` is the whole reconciliation: every team's full sheet snapshot and
 site snapshot, the draft-pick report, and a bio audit over ~1,000 players. It is
 1.1 MB on disk, 583 KB minified. `/poopoo` loads all of it because it renders
@@ -115,6 +118,12 @@ def summary(team: Optional[str] = None) -> dict:
         # whole, so the next 10-minute run fixes it; say so rather than 500.
         logger.warning("poopoo: %s is not valid JSON", POOPOO_FILE)
         return {"available": False, "season": None, "generated_at": None,
+                "checked_at": None, "teams": []}
+
+    # The sheet comparison is off by default since 2026-12-22, and the report
+    # then carries no `teams`. An empty list would read as "every team matches".
+    if "teams" not in doc:
+        return {"available": False, "season": doc.get("season"), "generated_at": None,
                 "checked_at": None, "teams": []}
 
     checked_at = datetime.fromtimestamp(
