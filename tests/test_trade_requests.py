@@ -441,6 +441,24 @@ notes = team_notes_during(lambda: tr.withdraw_trade_request(gone["id"], tr.Withd
 check("both teams hear a withdrawal, who and why",
       len(notes) == 2 and all("phxOwner withdrew" in text and "nah" in text for _, text in notes), notes)
 
+print("\nthe list only checks open requests")
+opened = tr.create_trade_request(body_2team(), PHX_GM)
+CHECKED = []
+_real_live_check = tr._live_check
+tr._live_check = lambda item: CHECKED.append(item["id"]) or _real_live_check(item)
+listed = {i["id"]: i for i in tr.list_trade_requests(info=TRC_HEAD)}
+finished = [i for i in listed.values() if i["status"] in tr._TERMINAL_STATUSES]
+check("every open request is checked, no finished one is",
+      opened["id"] in CHECKED and sorted(CHECKED) == sorted(set(listed) - {i["id"] for i in finished}), CHECKED)
+check("a finished request keeps the validation shape, unjudged",
+      finished and all(i["validation"]["legal"] is None
+                       and set(i["validation"]) == set(listed[opened["id"]]["validation"]) for i in finished))
+CHECKED.clear()
+light = tr.list_trade_requests(checks=False, info=TRC_HEAD)
+check("checks=false lists the same requests without checking any",
+      not CHECKED and {i["id"] for i in light} == set(listed) and not any("validation" in i for i in light))
+tr._live_check = _real_live_check
+
 if FAILS:
     print(f"{len(FAILS)} FAILED: {FAILS}")
     sys.exit(1)

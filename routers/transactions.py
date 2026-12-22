@@ -4948,9 +4948,11 @@ def _trade_limit_counts(season: str, draft_days: set[str],
     seen_numbers: set[tuple[str, str]] = set()
     ledger = sorted((t for t in _load_transactions() if t.get("type") == "trade" and t.get("date")),
                     key=lambda t: (t["date"], t.get("created_at") or ""))
+    # Read once: without it _season_for_date rereads league-state.json per trade.
+    rollovers = _league_rollovers()
     for txn in ledger:
         date = txn["date"]
-        if _season_for_date(date) != season or date in draft_days:
+        if _season_for_date(date, rollovers) != season or date in draft_days:
             continue
         m = _TRADE_NUMBER_RE.match(txn.get("description") or "")
         number = m.group(1) if m else _TRADE_NUMBER_BY_TXN.get(txn.get("id") or "")

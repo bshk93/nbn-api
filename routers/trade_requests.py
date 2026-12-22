@@ -131,6 +131,13 @@ def _approve_count(item: dict) -> int:
 
 
 def _public_view(item: dict) -> dict:
+    """The request with its live check. A finished request isn't checked:
+    today's rosters say nothing about a deal that's already done or dead, and
+    each check costs about 0.13s, so the list would slow with every trade.
+    It keeps the block's shape, with `legal` None for "not judged"."""
+    if item["status"] in _TERMINAL_STATUSES:
+        return {**item, "validation": {"legal": None, "checks": [], "ownership_problems": [],
+                                       "release_problems": [], "fact_sheet": None}}
     return {**item, "validation": _live_check(item)}
 
 
@@ -178,7 +185,9 @@ def _tell_parties(item: dict, text: str) -> None:
 
 @router.get("/api/trade-requests")
 def list_trade_requests(team: Optional[str] = None, status: Optional[str] = None,
-                        info: dict = Depends(get_token_info)):
+                        info: dict = Depends(get_token_info), checks: bool = True):
+    """`checks=false` leaves out the `validation` block, for a caller that
+    only counts requests (the sidebar badge, on every page)."""
     items = [i for i in _load_store()["items"] if _can_see(info, i)]
     if team:
         t = team.upper()
@@ -186,7 +195,7 @@ def list_trade_requests(team: Optional[str] = None, status: Optional[str] = None
     if status:
         items = [i for i in items if i["status"] == status]
     items = sorted(items, key=lambda i: i["created_at"], reverse=True)
-    return [_public_view(i) for i in items]
+    return [_public_view(i) for i in items] if checks else items
 
 
 @router.get("/api/trade-requests/{request_id}")
