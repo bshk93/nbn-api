@@ -218,8 +218,9 @@ SECTION_REVIEW: dict[str, str] = {
     "3.8":  "a declared tier is checked against tenure derived from the "
             "ledger, but the ledger still has gaps, and where it has no answer "
             "the declaration stands with a warning",
-    "3.10": "renounce and rescind are checked; the hold amounts themselves are "
-            "priced from the fact sheet and reviewed",
+    "3.10": "renounce and rescind are checked; the hold on an unsigned "
+            "first-round pick is priced and charged automatically; other hold "
+            "amounts are priced from the fact sheet and reviewed",
     "3.11": "the max is checked against the scale, but the 25/30/35% tier a "
             "player qualifies for is not derived from service time",
     "3.12": "the scale is enforced; re-pricing an existing minimum deal when "
@@ -245,7 +246,7 @@ SECTION_REVIEW: dict[str, str] = {
             "acquisition record many rostered players are still missing; for "
             "those it runs off the team's own statement of when the deal began",
     "6.3":  "the window is checked; the approval process around it is human",
-    "7.1":  "the rookie scale and draft rights are checked; the rest of the "
+    "7.1":  "the rookie scale, draft rights and the unsigned-pick hold are checked; the rest of the "
             "draft format is run by hand",
     "7.3":  "the second-apron pick freeze is not computed",
     "7.4":  "a stash is checked for unsigned rights and a stated reason, and a "

@@ -341,6 +341,8 @@ Records that a team is keeping an unsigned pick past the § 7.1 signing deadline
 
 ---
 
+**The § 7.1 hold a stash removes.** An unsigned first-round pick with no stash carries a cap hold of 120% of his slot's rookie scale. Nothing is stored on the bio: `_draft_rights_hold` works it out from `rookie-scale.json` (whose figures are already the 120% ones), so signing, stashing or renouncing him clears it with no separate step. It is in `_compute_team_salary` and not in `_compute_team_salary_ex_holds`, like a UFA/RFA hold. In a trade it is not outgoing or incoming salary, but it moves with the rights and takes up cap room on the new team (`_trade_draft_holds`). It applies to his first season, and to a later one only once that league year starts. Load the new draft's scale before the draft: a pick with no scale on file prices at 0, and `/api/cap-history/current` lists his `hold` as null.
+
 ### `set_hard_cap_level` — Manually set/clear a team's hard cap
 
 Sets a team's season hard-cap level directly, going through the transaction log instead of the silent `PUT /api/team-state/{team}` side door (which leaves no reason/author trail — see the "17 teams with empty hard_cap_reason" audit finding). Unlike the automatic trigger path (`_maybe_set_hard_cap`, used internally by `sign`/`trade` for BAE/NTMLE/TMLE absorption), this can also lower or clear the level. No automatic triggers are wired to this type yet (e.g. sign-and-trade, mid-season buyout re-sign — rulebook §1.4 rows C/D remain manual).

@@ -441,7 +441,7 @@ def _renounce_eligibility(player: str, bios: dict, cur_season: str, txn_date: st
 
     `cutoff` is the earliest UFA/RFA hold season: everything from there on is
     hold bookkeeping rather than real pay, so it's what the apply path trims to.
-    For unsigned draft rights (no hold, no salary, `hold_type` "DRAFT_RIGHTS")
+    For unsigned draft rights (nothing stored on the bio, `hold_type` "DRAFT_RIGHTS")
     it's just `next_season` — the trim is a no-op since there's nothing to trim.
     """
     out = {"ok": False, "team": None, "cutoff": None, "hold_type": None, "reason": ""}
@@ -459,9 +459,10 @@ def _renounce_eligibility(player: str, bios: dict, cur_season: str, txn_date: st
     bio = bios[player]
     holds = (bio.get("cap_holds") or {})
 
-    # Unsigned draft rights (§ 7.1's "retaining unsigned draft rights") carry no
-    # cap hold at all — no salary, no cap_holds entry — since the player has
-    # never signed a contract. The rights themselves are what's given up, so
+    # Unsigned draft rights (§ 7.1's "retaining unsigned draft rights") have no
+    # salary and no cap_holds entry, since the player has never signed a
+    # contract. A first-rounder's § 7.1 hold is worked out from the rookie scale
+    # (`_draft_rights_hold`), so it goes when he leaves the roster. The rights themselves are what's given up, so
     # they're renounceable on that basis alone rather than needing a UFA/RFA
     # hold to point at.
     if bio.get("type") == "draft-rights":
@@ -1858,6 +1859,54 @@ def _rookie_scale_contract(draft_year: Optional[int], draft_round: Optional[int]
     }
 
 
+def _draft_rights_hold_due(bio: dict, season: str) -> bool:
+    """Whether § 7.1's cap hold applies to `bio` in `season`: an unsigned
+    first-round pick who hasn't been stashed. Second-rounders and stashed picks
+    carry none (§ 3.10).
+
+    It applies from the pick's first season, and in a later one only once that
+    league year has arrived with him still unsigned. A future season doesn't
+    get one, since he'll have signed or been given up by then."""
+    year = bio.get("draft_year")
+    if (bio.get("type") != "draft-rights" or bio.get("draft_round") != 1
+            or bio.get("stash") or not year):
+        return False
+    first = f"{year % 100:02d}-{(year + 1) % 100:02d}"
+    return season == first or first < season <= _current_league_year()
+
+
+def _draft_rights_hold(bio: dict, season: str) -> int:
+    """§ 7.1's cap hold on an unsigned first-round pick, or 0.
+
+    `rookie-scale.json` already holds the 120% figures, so the hold is Year 1 as
+    stored. A pick whose draft has no scale on file prices at 0, because there
+    is nothing to price it from; `cap_history._draft_rights` reports that case
+    as None rather than 0. Signed players return before the scale is read, as
+    this runs for every rostered player."""
+    if not _draft_rights_hold_due(bio, season):
+        return 0
+    scale = _rookie_scale_contract(bio.get("draft_year"), bio.get("draft_round"), bio.get("draft_pick"))
+    return scale["amounts"][0] if scale else 0
+
+
+def _trade_draft_holds(details, bios: dict, season: str) -> dict[str, int]:
+    """Net § 7.1 hold each team takes on in a trade, keyed by team.
+
+    The hold follows the rights but is not outgoing or incoming salary (§ 3.10),
+    so it stays out of `_trade_flows` and reaches only the cap-room side of the
+    math. `_apply_trade` doesn't need it: it reads the rosters after the trade."""
+    net: dict[str, int] = {}
+    for xfer in details.transfers:
+        for asset in xfer.assets:
+            if asset.type != "player" or not asset.slug:
+                continue
+            hold = _draft_rights_hold(bios.get(asset.slug, {}), season)
+            if hold:
+                net[xfer.from_team.upper()] = net.get(xfer.from_team.upper(), 0) - hold
+                net[xfer.to_team.upper()] = net.get(xfer.to_team.upper(), 0) + hold
+    return net
+
+
 # ── § 3.1 qualifying offers ───────────────────────────────────────────────────
 #
 # A contract's trailing `RFA` tag only says the player *can* be made a
@@ -2767,7 +2816,8 @@ def _pending_offer_hold(team: str, season: str) -> int:
 
 def _compute_team_salary(team: str, bios: dict, season: str) -> int:
     """Sum all active salary + dead cap for a team in a given season, plus any
-    § 3.15 hold from an offer sheet this team currently has outstanding.
+    § 3.15 hold from an offer sheet this team currently has outstanding and the
+    § 7.1 hold on each unsigned first-round pick.
 
     Deliberately does NOT include the § 2.1a Empty Roster Charge. Most callers
     use this as the *baseline* of a projection and then apply their own charge
@@ -2784,6 +2834,7 @@ def _compute_team_salary(team: str, bios: dict, season: str) -> int:
             slug = row.get("SLUG", "").strip()
             bio = bios.get(slug, {})
             total += _parse_dollar((bio.get("salaries") or {}).get(season, ""))
+            total += _draft_rights_hold(bio, season)
     dc_path = DATA_DIR / f"{team.lower()}-deadcap.csv"
     if dc_path.exists():
         _, dc_rows = read_csv(dc_path)
@@ -2794,7 +2845,8 @@ def _compute_team_salary(team: str, bios: dict, season: str) -> int:
 
 def _compute_team_salary_ex_holds(team: str, bios: dict, season: str) -> int:
     """Team Salary used for apron-level and league Hard Cap comparisons —
-    excludes pure free-agent cap holds (UFA/RFA). A hold is a placeholder that
+    excludes pure free-agent cap holds (UFA/RFA) and the § 7.1 hold on an
+    unsigned first-round pick. A hold is a placeholder that
     reserves a roster spot during free agency, not a real salary obligation, so
     it doesn't count toward which apron tier a team sits in, nor toward the
     league Hard Cap (§ 1.3: "active player salaries plus dead cap" — a hold is
@@ -3425,7 +3477,9 @@ def _signee_existing_hold(team: str, player: str, bios: dict, season: str) -> tu
     ex-holds salary unless it's a pure UFA/RFA hold (already excluded) — so
     callers back it out to avoid double-counting hold + new contract (rulebook
     § 3.10: the hold is replaced, not stacked, by the signed contract's Year 1
-    figure).
+    figure). An unsigned first-round pick's § 7.1 hold behaves like a UFA/RFA
+    one here: it is in Team Salary, not in the ex-holds figure, and signing him
+    replaces it.
 
     Shared by `_validate_sign`, `_validate_offer_sheet` and the simulator's
     fact sheet so all three back out the same figure.
@@ -3437,6 +3491,9 @@ def _signee_existing_hold(team: str, player: str, bios: dict, season: str) -> tu
     if not any(r.get("SLUG", "").strip() == player for r in roster_rows):
         return 0, False
     bio = bios.get(player, {})
+    pick_hold = _draft_rights_hold(bio, season)
+    if pick_hold:
+        return pick_hold, True
     return (
         _parse_dollar((bio.get("salaries") or {}).get(season, "")),
         (bio.get("cap_holds") or {}).get(season) in _FA_HOLD_TYPES,
@@ -3481,7 +3538,7 @@ def _signing_books(team: str, player: str, salaries: Optional[dict],
         is_fa_hold=is_fa_hold,
         new_sal=new_sal,
         # Both salary figures include dead cap, so the difference is exactly
-        # the UFA/RFA holds.
+        # the holds: UFA/RFA, unsigned first-round picks and offer sheets.
         other_holds=(current - current_ex_holds) - (existing_hold if is_fa_hold else 0),
         standard_after=standard_after,
         erc_after=erc_after,
@@ -4391,7 +4448,8 @@ def _renounce_fact_sheet(details: RenounceDetails, ctx: dict) -> dict:
         return sheet
 
     cap = (ctx["cap_levels"].get(season) or {}).get("cap")
-    hold = _parse_dollar((bio.get("salaries") or {}).get(elig["cutoff"], ""))
+    hold = (_draft_rights_hold(bio, season) if elig["hold_type"] == "DRAFT_RIGHTS"
+            else _parse_dollar((bio.get("salaries") or {}).get(elig["cutoff"], "")))
     before = _compute_team_salary(team, bios, season)
     before_count = _count_standard_roster(team)
     bird = _bird_tenure(details.player, team, season, bio)
@@ -4448,7 +4506,10 @@ def _validate_rescind_renounce(details: RescindRenounceDetails, ctx: dict) -> li
 
     bios = ctx["bios"]; season = ctx["cur_season"]
     cap = (ctx["cap_levels"].get(season) or {}).get("cap")
-    restored = _parse_dollar((snap.get("salaries") or {}).get(season, ""))
+    # The snapshot holds the fields a renounce trims; the draft slot that prices
+    # a § 7.1 hold is still on the bio.
+    restored = (_parse_dollar((snap.get("salaries") or {}).get(season, ""))
+                or _draft_rights_hold({**(bios.get(player) or {}), "stash": None, **snap}, season))
     if not cap or not restored:
         return checks
 
@@ -5085,12 +5146,16 @@ def _validate_trade(details: TradeIn, ctx: dict) -> list[CheckResult]:
 
     # ── Salary matching (§ 4.2 / § 4.3) + hard cap ─────────────────────────────
     charge_decisive: dict[str, bool] = {}
+    draft_holds = _trade_draft_holds(details, bios, season)
     for team in teams:
         out = outgoing.get(team, 0)
         match_out = matching_outgoing.get(team, 0)
         inc = incoming.get(team, 0)
         match_inc = matching_incoming.get(team, 0)
-        current = _compute_team_salary(team, bios, season)
+        # Any § 7.1 hold moving in the trade takes up (or frees) cap room, so
+        # it counts here as if already moved. `_apply_trade` reads the rosters
+        # after the trade and gets the same figure.
+        current = _compute_team_salary(team, bios, season) + draft_holds.get(team, 0)
         current_ex_holds = _compute_team_salary_ex_holds(team, bios, season)
         delta = inc - out
         charge = erc_charge.get(team, 0)
@@ -7585,6 +7650,7 @@ def _trade_fact_sheet(details, ctx: dict) -> dict:
     bios = ctx["bios"]; season = ctx["cur_season"]
     outgoing, incoming, out_players, in_players = _trade_flows(details, bios, season)
 
+    draft_holds = _trade_draft_holds(details, bios, season)
     teams: dict[str, dict] = {}
     for team in sorted(set(outgoing) | set(incoming) | set(out_players) | set(in_players)):
         out = outgoing.get(team, 0)
@@ -7653,7 +7719,7 @@ def _trade_fact_sheet(details, ctx: dict) -> dict:
             # Empty Roster Charge (§ 2.1a) is folded in here too, so the sim's
             # displayed "New salary" / apron-room figures match exactly what
             # _validate_trade judged — no parallel, divergent cap math.
-            "projected_salary": current - out + inc + charge,
+            "projected_salary": current - out + inc + charge + draft_holds.get(team, 0),
             "projected_salary_ex_holds": projected_ex_holds,
             "players_out": out_players.get(team, []),
             "players_in": in_players.get(team, []),

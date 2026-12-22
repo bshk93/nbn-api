@@ -45,6 +45,7 @@ from .storage import _current_league_year, _load_json, _parse_dollar, read_csv
 from . import season_calendar
 from .league_time import league_today_str
 from .transactions import (_compute_team_salary, _compute_team_salary_ex_holds,
+                           _draft_rights_hold, _draft_rights_hold_due,
                             _is_standard_roster_slot, _real_empty_roster_charge)
 
 router = APIRouter()
@@ -102,9 +103,12 @@ def _roster_counts(team: str, bios: dict, season: Optional[str] = None) -> dict:
     return {"roster": standard, "two_way": two_way, "fa_holds": fa_holds}
 
 
-def _draft_rights(team: str, bios: dict) -> list[dict]:
-    """The team's unsigned draft rights, with any stash on record. Not cap
-    math — `cap-health.js` reads this to flag a pick left unsigned past the
+def _draft_rights(team: str, bios: dict, season: Optional[str] = None) -> list[dict]:
+    """The team's unsigned draft rights, with any stash on record and the § 7.1
+    hold each one carries in `season` (0 for none, None when one is due but the
+    draft has no rookie scale on file to price it). The hold is already inside
+    `salary` and `holds`; it is listed so pages adding up a roster themselves
+    use this figure and don't price it again. `cap-health.js` reads this to flag a pick left unsigned past the
     § 7.1 deadline with no stash, and a § 7.1 stash from an earlier season."""
     path = DATA_DIR / f"{team.lower()}-roster.csv"
     if not path.exists():
@@ -124,6 +128,8 @@ def _draft_rights(team: str, bios: dict) -> list[dict]:
             "draft_round": bio.get("draft_round"),
             "stash": ({"basis": stash.get("basis"), "season": stash.get("season")}
                       if stash else None),
+            "hold": ((_draft_rights_hold(bio, season) or None)
+                     if season and _draft_rights_hold_due(bio, season) else 0),
         })
     return out
 
@@ -234,7 +240,7 @@ def build_rows(on_date: Optional[str] = None, season: Optional[str] = None,
             # so a 16-man roster is a breach on one row and a trim owed on the
             # next. Stored per row so an old row keeps the reading of its day.
             "in_season": in_season,
-            "draft_rights": _draft_rights(team, bios),
+            "draft_rights": _draft_rights(team, bios, season),
         })
     return rows
 
