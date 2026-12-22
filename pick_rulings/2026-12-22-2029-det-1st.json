@@ -1,0 +1,42 @@
+{
+  "kind": "protected",
+  "ruling": "DET confirmed 2026-12-22 that the 1-3 band is WAS's; the ledger and the league sheet agree. Trade 48 (2026-01-22) sent the pick DET -> WAS outright; WAS sent it to OKC top-3 protected on 2026-07-13, keeping 1-3; OKC sent it to BKN top-5 protected (Trade 37, 2026-07-17). The 2026-07-19 seed had read the flat protected=3 as DET keeping 1-3.",
+  "pick": {
+    "year": 2029,
+    "round": 1,
+    "orig": "DET"
+  },
+  "bands": [
+    {
+      "min": 1,
+      "max": 3,
+      "to": "WAS",
+      "txn_ids": [
+        {"id": "63b17f73b67f3b54", "date": "2026-01-22"},
+        {"id": "a672f495c91b3201", "date": "2026-07-13"}
+      ]
+    },
+    {
+      "min": 4,
+      "max": 5,
+      "to": "OKC",
+      "txn_ids": [
+        {"id": "a672f495c91b3201", "date": "2026-07-13"},
+        {"id": "54d63681f0447ce5", "date": "2026-07-17"}
+      ]
+    },
+    {
+      "min": 6,
+      "max": 60,
+      "to": "BKN",
+      "txn_ids": [
+        {"id": "54d63681f0447ce5", "date": "2026-07-17"}
+      ]
+    }
+  ],
+  "examples": [
+    {"position": 2, "owner": "WAS"},
+    {"position": 5, "owner": "OKC"},
+    {"position": 12, "owner": "BKN"}
+  ]
+}
