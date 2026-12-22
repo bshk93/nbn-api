@@ -1526,34 +1526,28 @@ def _apply_trade(details: TradeIn, txn_date: str, info: dict,
             if _is_exempt_minimum_contract(_slug, cur_season, _validation_bios):
                 _sal = _parse_dollar((_validation_bios.get(_slug, {}).get("salaries") or {}).get(cur_season, ""))
                 matching_incoming_sal[_team] = matching_incoming_sal.get(_team, 0) - _sal
+    hard_cap_season = _trade_hard_cap_season(txn_date)
     contagion_teams = []
     for aggr_team, slugs in out_players_map.items():
-        if len(slugs) < 2 or matching_incoming_sal.get(aggr_team, 0) <= 0:
-            continue
-        inc = matching_incoming_sal[aggr_team]
-        team_current = _compute_team_salary(aggr_team, _validation_bios, cur_season)
-        team_current_ex_holds = _compute_team_salary_ex_holds(aggr_team, _validation_bios, cur_season)
-        needs_aggregation = any(
-            (lc := _check_salary_matching(
-                aggr_team,
-                _parse_dollar((_validation_bios.get(slug, {}).get("salaries") or {}).get(cur_season, "")),
-                inc, team_current, _cap_levels, cur_season,
-                team_state=None, team_salary_ex_holds_before=team_current_ex_holds,
-            )) is not None and not lc.passed
-            for slug in slugs
-        )
-        if needs_aggregation:
+        out = outgoing_sal.get(aggr_team, 0)
+        inc = incoming_sal.get(aggr_team, 0)
+        # Rosters were already written above, so these figures are post-trade,
+        # and the match is judged on where the team stood before it. Back the
+        # trade out, as the § 4.3 block below does. Until 2026-12-22 this block
+        # didn't, so a team that crossed an apron or the cap in the trade was
+        # tested against the wrong limit.
+        before = _compute_team_salary(aggr_team, _validation_bios, cur_season) + out - inc
+        before_ex_holds = _compute_team_salary_ex_holds(aggr_team, _validation_bios, cur_season) + out - inc
+        if _aggregating_legs(aggr_team, slugs, out, inc, matching_incoming_sal.get(aggr_team, 0),
+                             before, before_ex_holds, _validation_bios, _cap_levels, cur_season):
             contagion_teams.append(aggr_team)
 
     if contagion_teams:
         with _state_lock:
             state = load_team_state()
             for aggr_team in contagion_teams:
-                if aggr_team not in state:
-                    state[aggr_team] = {}
-                ts = state[aggr_team].get(cur_season, dict(DEFAULT_SEASON_STATE))
-                _maybe_set_hard_cap(ts, "second_apron", f"Salary aggregation in trade (§ 4.4 contagion, {txn_date})", txn_id=txn_id)
-                state[aggr_team][cur_season] = ts
+                _set_state_hard_cap(state, aggr_team, hard_cap_season, "second_apron",
+                                    f"Salary aggregation in trade (§ 4.4 contagion, {txn_date})", txn_id)
             save_team_state(state)
 
     # ── § 4.3 contagion: below-apron-1 trade with incoming > outgoing+$250K ──
@@ -1601,11 +1595,8 @@ def _apply_trade(details: TradeIn, txn_date: str, info: dict,
         with _state_lock:
             state = load_team_state()
             for team in apron1_contagion_teams:
-                if team not in state:
-                    state[team] = {}
-                ts = state[team].get(cur_season, dict(DEFAULT_SEASON_STATE))
-                _maybe_set_hard_cap(ts, "first_apron", f"Trade incoming exceeds outgoing +$250K (§ 4.3 contagion, {txn_date})", txn_id=txn_id)
-                state[team][cur_season] = ts
+                _set_state_hard_cap(state, team, hard_cap_season, "first_apron",
+                                    f"Trade incoming exceeds outgoing +$250K (§ 4.3 contagion, {txn_date})", txn_id)
             save_team_state(state)
 
     if details.exceptions or details.tpe_usage:
@@ -1633,12 +1624,16 @@ def _apply_trade(details: TradeIn, txn_date: str, info: dict,
                     if team not in state:
                         state[team] = {}
                     ts = state[team].get(cur_season, dict(DEFAULT_SEASON_STATE))
+                    # The usage is this season's; the hard cap can be next
+                    # season's (§ 1.4), so it is set on its own below.
+                    state[team][cur_season] = ts
                     if exc_type == "bae":
                         # Boolean-per-season, not a running balance like NTMLE/
                         # TMLE/Room — mirrors the BAE-signing bookkeeping in
                         # _apply_sign (§ 3.5), just triggered from a trade.
                         ts["bae_used"] = True
-                        _maybe_set_hard_cap(ts, "first_apron", f"BAE trade absorption ({txn_date})", txn_id=txn_id)
+                        _set_state_hard_cap(state, team, hard_cap_season, "first_apron",
+                                            f"BAE trade absorption ({txn_date})", txn_id)
                     else:
                         ts["mle_used"] = ts.get("mle_used", 0) + inc
                         # team_state stores the short form "room" — that's what
@@ -1648,10 +1643,11 @@ def _apply_trade(details: TradeIn, txn_date: str, info: dict,
                         # every `== "room"` comparison then missed.
                         ts["mle_type"] = "room" if exc_type == "room_exception" else exc_type
                         if exc_type == "ntmle":
-                            _maybe_set_hard_cap(ts, "first_apron", f"NTMLE trade absorption ({txn_date})", txn_id=txn_id)
+                            _set_state_hard_cap(state, team, hard_cap_season, "first_apron",
+                                                f"NTMLE trade absorption ({txn_date})", txn_id)
                         elif exc_type == "tmle":
-                            _maybe_set_hard_cap(ts, "second_apron", f"TMLE trade absorption ({txn_date})", txn_id=txn_id)
-                    state[team][cur_season] = ts
+                            _set_state_hard_cap(state, team, hard_cap_season, "second_apron",
+                                                f"TMLE trade absorption ({txn_date})", txn_id)
                 save_team_state(state)
 
         if details.tpe_usage:
@@ -1671,7 +1667,6 @@ def _apply_trade(details: TradeIn, txn_date: str, info: dict,
                 save_trade_exceptions(tpe_data)
 
     if details.is_sign_and_trade:
-        cur_season = _season_for_date(txn_date)
         if details.sign_and_trade_players:
             acquiring_teams = sorted({
                 xfer.to_team for xfer in details.transfers
@@ -1688,11 +1683,7 @@ def _apply_trade(details: TradeIn, txn_date: str, info: dict,
         with _state_lock:
             state = load_team_state()
             for team in acquiring_teams:
-                if team not in state:
-                    state[team] = {}
-                ts = state[team].get(cur_season, dict(DEFAULT_SEASON_STATE))
-                _maybe_set_hard_cap(ts, "first_apron", reason, txn_id=txn_id)
-                state[team][cur_season] = ts
+                _set_state_hard_cap(state, team, hard_cap_season, "first_apron", reason, txn_id)
             save_team_state(state)
 
     # ── § 4.1a: bank a Trade Exception for salary sent out and not matched ───
@@ -3387,6 +3378,48 @@ def _check_exception_absorption(
         message=(f"{team}: incoming salary ${incoming:,} absorbed via the {label} (${remaining:,} of "
                   f"${total:,} remaining before this trade) — no salary match required."),
     )
+
+
+def _trade_hard_cap_season(txn_date: str) -> str:
+    """The season a hard cap triggered by a trade on `txn_date` applies to
+    (§ 1.4). After the last regular-season game and before the league year
+    turns over, that is the following season. With no schedule on file it is
+    the trade's own season."""
+    season = _season_for_date(txn_date)
+    bounds = season_calendar.regular_season_bounds(season)
+    return _season_shift(season, 1) if bounds and txn_date > bounds[1] else season
+
+
+def _set_state_hard_cap(state: dict, team: str, season: str, level: str, reason: str,
+                        txn_id: Optional[str]) -> None:
+    """Hard-cap `team` for `season` in a loaded team-state, never loosening it."""
+    ts = state.setdefault(team, {}).setdefault(season, dict(DEFAULT_SEASON_STATE))
+    _maybe_set_hard_cap(ts, level, reason, txn_id=txn_id)
+
+
+def _aggregating_legs(team: str, out_slugs: list, outgoing: int, incoming: int, match_incoming: int,
+                      salary_before: int, ex_holds_before: int, bios: dict,
+                      cap_levels: dict, season: str) -> list[str]:
+    """§ 4.4: the outgoing players whose own salary doesn't match the incoming
+    total, when a team sends out two or more. Empty means no aggregation.
+
+    The salary figures are the team's *before* the trade. `match_incoming`
+    leaves out § 4.2's exempt minimum contracts; `incoming` is everything that
+    lands. A trade absorbed with cap room matches nothing, so it aggregates
+    nothing (§ 1.4). Shared by `_validate_trade` and `_apply_trade` so the
+    hard cap that gets set is the one the check warned about."""
+    if len(out_slugs) < 2 or match_incoming <= 0:
+        return []
+    if _cap_room_absorbed(salary_before, outgoing, incoming, cap_levels.get(season, {}).get("cap")):
+        return []
+    failing = []
+    for slug in out_slugs:
+        leg = _parse_dollar((bios.get(slug, {}).get("salaries") or {}).get(season, ""))
+        result = _check_salary_matching(team, leg, match_incoming, salary_before, cap_levels, season,
+                                        team_salary_ex_holds_before=ex_holds_before)
+        if result is not None and not result.passed:
+            failing.append(slug)
+    return sorted(failing)
 
 
 def _check_salary_matching(
@@ -5147,6 +5180,8 @@ def _validate_trade(details: TradeIn, ctx: dict) -> list[CheckResult]:
     # ── Salary matching (§ 4.2 / § 4.3) + hard cap ─────────────────────────────
     charge_decisive: dict[str, bool] = {}
     draft_holds = _trade_draft_holds(details, bios, season)
+    hard_cap_season = _trade_hard_cap_season(ctx.get("txn_date") or league_today_str())
+    cap_span = "the rest of the season" if hard_cap_season == season else f"the {hard_cap_season} season"
     for team in teams:
         out = outgoing.get(team, 0)
         match_out = matching_outgoing.get(team, 0)
@@ -5260,16 +5295,16 @@ def _validate_trade(details: TradeIn, ctx: dict) -> list[CheckResult]:
                     if (apron1 is not None and current_ex_holds < apron1 and inc > out + 250_000
                             and not _cap_room_absorbed(current, out, inc, cap)):
                         over = inc - out - 250_000
-                        already = ((ctx.get("team_state") or {}).get(team, {}).get(season, {}).get("hard_cap")
+                        already = ((ctx.get("team_state") or {}).get(team, {}).get(hard_cap_season, {}).get("hard_cap")
                                    == "first_apron")
                         checks.append(CheckResult(
                             check=f"apron1_contagion_{team.lower()}", passed=False, level="warning",
                             message=(f"{team} is below the First Apron (${current_ex_holds:,} < ${apron1:,}) "
                                      f"but incoming ${inc:,} exceeds outgoing + $250K "
                                      f"(${out + 250_000:,}) by ${over:,} — legal under standard tiered "
-                                     "matching (§ 4.2), but triggers a First Apron hard cap for the rest of "
-                                     "the season (§ 1.4, § 4.3 contagion) once submitted."
-                                     + (f" {team} is already hard-capped at the First Apron this season."
+                                     f"matching (§ 4.2), but triggers a First Apron hard cap for {cap_span} "
+                                     "(§ 1.4, § 4.3 contagion) once submitted."
+                                     + (f" {team} is already hard-capped at the First Apron for {hard_cap_season}."
                                         if already else "")),
                         ))
 
@@ -5287,17 +5322,8 @@ def _validate_trade(details: TradeIn, ctx: dict) -> list[CheckResult]:
         # season (§ 1.4, § 4.4 contagion) — flagged as a warning here.
         out_slugs = out_players.get(team, [])
         if match_inc > 0 and len(out_slugs) >= 2:
-            leg_salaries = {
-                slug: _parse_dollar((bios.get(slug, {}).get("salaries") or {}).get(season, ""))
-                for slug in out_slugs
-            }
-            failing = sorted(
-                slug for slug, sal in leg_salaries.items()
-                if (lc := _check_salary_matching(team, sal, match_inc, current, ctx["cap_levels"], season,
-                                                  team_state=ctx.get("team_state"),
-                                                  team_salary_ex_holds_before=current_ex_holds)) is not None
-                and not lc.passed
-            )
+            failing = _aggregating_legs(team, out_slugs, out, inc, match_inc, current,
+                                        current_ex_holds, bios, ctx["cap_levels"], season)
             apron2 = ctx["cap_levels"].get(season, {}).get("apron2")
             at_apron2 = apron2 is not None and current_ex_holds >= apron2
 
@@ -5314,7 +5340,7 @@ def _validate_trade(details: TradeIn, ctx: dict) -> list[CheckResult]:
                     check=f"apron2_aggregation_{team.lower()}", passed=False, level="warning",
                     message=(f"{team} is aggregating {len(out_slugs)} outgoing salaries to match ${match_inc:,} "
                              "incoming — legal below the 2nd apron, but triggers a Second Apron hard cap "
-                             "for the rest of the season (§ 1.4, § 4.4 contagion) once submitted."),
+                             f"for {cap_span} (§ 1.4, § 4.4 contagion) once submitted."),
                 ))
             else:
                 checks.append(CheckResult(
