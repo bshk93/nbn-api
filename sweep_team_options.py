@@ -14,7 +14,7 @@ import json
 import sys
 from collections import Counter
 
-from routers import discord_transport
+from routers import discord_transport, fo_notify
 from routers import transactions as T
 
 
@@ -32,6 +32,7 @@ def main() -> int:
                          indent=1))
         return 0
 
+    fo_notify.enable()   # queue front office messages; the API sends them
     done = T.sweep_team_options()
     # Posts go out on a daemon thread; without this the process exits
     # before they're sent and Discord never hears about the run.

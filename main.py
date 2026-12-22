@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from etag import ETagMiddleware
 
 from routers import audit as audit_ctx
-from routers import auth, players, roster_picks, picks_structure, transactions, boxscores, game_highs, player_insights, playoff_odds, bets, proposals, misc, tips, perry, poeltl, strikes, draft, invest, news, og, discord, trade_finder, picks_preview, suggestions, google_sheets, free_agency, roster_log_relay, waivers, inbox, poext, themes, cap_history, poopoo, schedule, coaching_settings, coaching_history, streaming_days, donations, nbnfl, irl, trade_requests, nbyen, markets, lore, game_starters, on_this_day, fair_value, stream_live, game_day, stream_notify, pickem, player_of_week, youtube_vods, injuries, tetris, headshots, quadrants, tweets, arenas, bird_rights, home, stream_sim, stream_planner, roster_entry, years_of_service, tonight, tonight_card, parse_request, picks_resolve, nfl_accounts, nfl_bets, results_post, trade_locks, negotiation
+from routers import auth, players, roster_picks, picks_structure, transactions, boxscores, game_highs, player_insights, playoff_odds, bets, proposals, misc, tips, perry, poeltl, strikes, draft, invest, news, og, discord, trade_finder, picks_preview, suggestions, google_sheets, free_agency, roster_log_relay, waivers, inbox, poext, themes, cap_history, poopoo, schedule, coaching_settings, coaching_history, streaming_days, donations, nbnfl, irl, trade_requests, nbyen, markets, lore, game_starters, on_this_day, fair_value, stream_live, game_day, stream_notify, pickem, player_of_week, youtube_vods, injuries, tetris, headshots, quadrants, tweets, arenas, bird_rights, home, stream_sim, stream_planner, roster_entry, years_of_service, tonight, tonight_card, parse_request, picks_resolve, nfl_accounts, nfl_bets, results_post, trade_locks, negotiation, fo_notify
 from routers.picks_scheduler import start_picks_horizon_scheduler
 from routers.roster_log_relay import start_roster_log_relay
 from routers.youtube_vods import start_youtube_vods
@@ -30,6 +30,8 @@ async def lifespan(app: FastAPI):
     start_roster_log_relay()
     start_youtube_vods()
     odds_refresh.enable()
+    fo_notify.enable()
+    fo_notify.start_fo_notify()
     try:
         players.reconcile_positions_now(force=True)
     except Exception as exc:
@@ -153,3 +155,4 @@ app.include_router(stream_planner.router)   # GET /api/stream-planner: rank each
 app.include_router(results_post.router)     # POST /api/discord/post-results: a night's game results to #standings-and-stats (stats/rosters)
 app.include_router(trade_locks.router)      # GET /api/trade-locks: players § 4.5 bars from a trade today, for /trade
 app.include_router(negotiation.router)      # /api/fa/threads/*: one chat per FA offer and extension proposal (nbn-today/docs/negotiation-threads-spec.md)
+app.include_router(fo_notify.router)        # /api/fo-notifications: each team's front office channel (routers/fo_notify.py)

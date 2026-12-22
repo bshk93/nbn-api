@@ -69,7 +69,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import PlainTextResponse
 
-from . import discord_transport as transport
+from . import discord_transport as transport, fo_hooks
 from .constants import DATA_DIR
 from .discord_notify import TEAM_ROLE_IDS
 from .league_time import LEAGUE_TZ, league_today
@@ -367,6 +367,8 @@ def announce(event: dict, now: Optional[datetime] = None) -> bool:
                 if kind == "stream":
                     state["stream_day"] = day
                 _save_json(STATE_FILE, state)
+                if kind == "stream":
+                    fo_hooks.stream_live(games, SITE_URL)
             return sent
     except Exception as e:  # noqa: BLE001
         log.warning("stream_notify: announce failed: %s", e)

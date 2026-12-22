@@ -13,7 +13,7 @@ import json
 import sys
 
 from routers import season_calendar
-from routers import discord_transport
+from routers import discord_transport, fo_notify
 from routers import transactions as T
 from routers.league_time import league_today_str
 
@@ -30,6 +30,7 @@ def main() -> int:
                           "holds": T._lapsed_fa_holds(T.load_player_bios(), season)}, indent=1))
         return 0
 
+    fo_notify.enable()   # queue front office messages; the API sends them
     done = T.sweep_fa_holds()
     # Posts go out on a daemon thread; without this the process exits
     # before they're sent and Discord never hears about the run.

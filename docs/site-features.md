@@ -423,8 +423,10 @@ A player on a team's trading block for 7+ days gets the team an inbox message
 naming him — one message per team, at most once every 7 days
 (`tradeblock-nudges.json`) — with two buttons per player: **Remove** (off the
 block) and **Still available** (`snoozed_until` two weeks out, then he's back
-in the nudge). `nbn-tradeblock-nudge.timer` runs `sweep_tradeblock_nudges.py`
-daily (`--dry-run` lists who'd be nudged and writes nothing). Players only;
+in the nudge). The daily pass runs on the API's own thread
+(`fo_jobs.block_reminders`): `nbn-tradeblock-nudge.timer` was never installed
+on the server, so before that nothing was ever sent. `sweep_tradeblock_nudges.py
+--dry-run` lists who'd be nudged and writes nothing. Players only;
 picks are never nudged.
 
 - **There is no permanent "keep until traded", on purpose.** The point is a

@@ -1812,9 +1812,12 @@ async def interactions(request: Request):
             return {"type": CHANNEL_MESSAGE,
                     "data": {"content": "Something went wrong.", "flags": EPHEMERAL}}
     if itype == MESSAGE_COMPONENT:
-        # TRC vote buttons on trc-alerts posts (routers/trc_discord.py).
-        from . import trc_discord
+        # Front office channel buttons (routers/fo_buttons.py), else the TRC vote
+        # buttons on trc-alerts posts (routers/trc_discord.py).
+        from . import fo_buttons, trc_discord
         try:
+            if str((payload.get("data") or {}).get("custom_id", "")).startswith("fo:"):
+                return fo_buttons.handle(payload)
             return trc_discord.handle_component(payload)
         except Exception:
             logger.exception("discord component failed")

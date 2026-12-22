@@ -43,7 +43,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel
 
-from . import inbox
+from . import fo_hooks, inbox
 from .constants import (
     DERIVED_DIR,
     DATA_DIR, CAP_LEVELS_FILE, TRANSACTIONS_FILE, VALID_TEAMS,
@@ -561,6 +561,7 @@ def _notify_waiver_claimants(released_txn_id: str, player: str, claimed_by: Opti
     public via the roster/ledger, so naming the winner to a losing claimant
     isn't a new leak."""
     for claim in _waiver_claims_for(released_txn_id):
+        fo_hooks.waiver_resolved(claim["team"], player, claimed_by)
         recipient = claim.get("created_by")
         if not recipient or recipient in ("system", "unknown"):
             continue

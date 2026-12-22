@@ -33,6 +33,7 @@ from typing import Optional
 from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Request
 from pydantic import BaseModel
 
+from . import fo_hooks
 from . import free_agency as fa
 from . import inbox
 from . import poext
@@ -417,6 +418,7 @@ def _notify(ad: _Kind, rec: dict, ctx: dict, author: str):
         inbox.notify_member(
             name, f"{author} wrote in the {title} thread", link=link, ref=ref,
             stack=lambda n, t=title: f"{n} new messages in the {t} thread")
+    fo_hooks.negotiation(rec["team"], title, author, link, ref)
 
 
 # ── endpoints ─────────────────────────────────────────────────────────────────

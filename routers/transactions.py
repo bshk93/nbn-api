@@ -27,6 +27,7 @@ from .storage import (
 from .auth import require_role, get_token_info, is_front_office
 from .discord_notify import notify_transaction, _player_name
 from .roster_move_notify import announce as announce_roster_move
+from . import fo_hooks
 from . import inbox
 from . import odds_refresh
 from . import season_calendar
@@ -2026,6 +2027,7 @@ def sweep_team_options(now: Optional[datetime] = None) -> dict:
                 inbox.notify_team(team, f"{left} left: team options are due by the end of {pretty}. "
                                         f"Still undecided: {names}. Anything not exercised by then is "
                                         f"declined automatically (§ 6.1).", link=f"/teams/{team}/")
+                fo_hooks.team_options_due(team, left, pretty, mine_opts)
                 done["notices"].append((mark, closes, team, len(mine_opts)))
             mine[mark] = now.isoformat()
             if mark == "24h":
@@ -2085,6 +2087,7 @@ def sweep_team_options(now: Optional[datetime] = None) -> dict:
         inbox.notify_team(d["team"], f"{_player_name(d['player'], bios)}'s {d['year']} team option wasn't "
                                      f"exercised in its window, so it was declined. He becomes "
                                      f"{status}.", link=f"/teams/{d['team']}/")
+        fo_hooks.team_option_declined(d["team"], d["player"], d["year"], status)
         done["declined"].append((d["team"], d["player"], d["year"]))
     return done
 
@@ -2163,6 +2166,7 @@ def sweep_fa_holds(today: Optional[str] = None) -> dict:
         inbox.notify_team(d["team"], f"{_player_name(d['player'], bios)} was still a free-agent hold "
                                      f"on opening night, so he was renounced. He's now an unsigned "
                                      f"free agent (§ 3.10).", link=f"/teams/{d['team']}/")
+        fo_hooks.fa_hold_renounced(d["team"], d["player"])
         done["renounced"].append((d["team"], d["player"]))
     return done
 
@@ -7055,6 +7059,7 @@ def notify_offer_sheet_received(stored_details: dict) -> None:
     """Tell the retaining team an offer sheet landed on their RFA. Addressed
     to the team, not a member: the office or the FAC enters it on the
     offering team's behalf, so there's no one submitter to reach."""
+    fo_hooks.offer_sheet_received(stored_details)
     inbox.notify_team(
         stored_details["retaining_team"],
         f"{stored_details['teams'][0]} submitted an offer sheet on your restricted free agent "
@@ -7400,6 +7405,7 @@ def announce_release(txn: dict, forced_checks: Optional[list[str]] = None, *,
         # imports from, so a top-level import here would be circular.
         from .waiver_notify import notify_waived
         notify_waived(stored_details["player"], team)
+        fo_hooks.released(team, stored_details["player"])
 
 
 @router.post("/api/transactions")
@@ -7587,6 +7593,7 @@ def create_transaction(body: TransactionIn, info: dict = Depends(require_role("r
                 f"{stored_details.get('retaining_team')} did not match your offer sheet for "
                 f"{stored_details.get('player')} — the player signs with you.")
         inbox.notify_team(stored_details.get("offering_team"), text, link="/transactions")
+        fo_hooks.offer_sheet_decided(stored_details)
     return txn
 
 

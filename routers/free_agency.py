@@ -27,7 +27,7 @@ from typing import Optional
 from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Request
 from pydantic import BaseModel
 
-from . import fa_notify, inbox, years_of_service
+from . import fa_notify, fo_hooks, inbox, years_of_service
 from .roster_move_notify import announce_fa_result
 from .auth import (get_token_info, has_role, load_members,
                    require_any_role, require_role)
@@ -1598,6 +1598,7 @@ def remand_offer(offer_id: str, body: RemandIn, info: dict = Depends(get_token_i
         _save_offers(offers)
     log_write(info, f"POST fa/offers/{offer_id}/remand")
     fa_notify.notify_offer_remanded(offer, entry)
+    fo_hooks.fa_offer(offer, f"Sent back: {note}")
     recipient = offer.get("submitted_by") or offer.get("created_by")
     if recipient:
         inbox.notify_member(recipient, f"Your offer for {offer['player']} was sent back: {note}",
@@ -1678,6 +1679,7 @@ def amend_offer(offer_id: str, body: AmendIn, info: dict = Depends(require_role(
         offers[idx] = offer
         _save_offers(offers)
     log_write(info, f"POST fa/offers/{offer_id}/amend — v{offer['version']}")
+    fo_hooks.fa_offer(offer, f"The FAC head entered the agreed terms: {note}")
     recipient = offer.get("submitted_by") or offer.get("created_by")
     if recipient:
         inbox.notify_member(recipient, f"The FAC head entered the agreed terms on your offer for "
@@ -1752,6 +1754,7 @@ def void_offer(offer_id: str, body: VoidIn, info: dict = Depends(get_token_info)
         _save_offers(offers)
     log_write(info, f"POST fa/offers/{offer_id}/void")
     fa_notify.notify_offer_voided(offer)
+    fo_hooks.fa_offer(offer, f"Voided: {reason}")
     recipient = offer.get("submitted_by") or offer.get("created_by")
     if recipient:
         inbox.notify_member(recipient, f"Your offer for {offer['player']} was voided: {reason}",
@@ -1801,6 +1804,7 @@ def restore_offer(offer_id: str, info: dict = Depends(get_token_info)):
         _save_offers(offers)
     log_write(info, f"POST fa/offers/{offer_id}/restore")
     fa_notify.notify_offer_restored(offer, voided)
+    fo_hooks.fa_offer(offer, "Restored. It's live again.")
     recipient = offer.get("submitted_by") or offer.get("created_by")
     if recipient:
         inbox.notify_member(recipient, f"Your offer for {offer['player']} was restored — it's live again",
@@ -2668,16 +2672,16 @@ def _notify_bidders_of_result(slug: str, round_offers: list[dict], key: str,
     else:
         outcome = "the committee chose no signing"
     for o in round_offers:
-        recipient = o.get("submitted_by") or o.get("created_by")
-        if not recipient:
-            continue
         if o is winner:
             text = (f"Your offer won the ballot for {name}. It's now an offer sheet — "
                     f"{incumbent} has 48 hours to match (§ 3.15)." if writes == "offer_sheet"
                     else f"Your offer won: {name} signs with {o['team']}.")
         else:
             text = f"Your offer for {name} didn't win — {outcome}."
-        inbox.notify_member(recipient, text, link="/free-agency")
+        fo_hooks.fa_offer(o, text)
+        recipient = o.get("submitted_by") or o.get("created_by")
+        if recipient:
+            inbox.notify_member(recipient, text, link="/free-agency")
 
 
 @router.post("/api/fa/players/{slug}/unlock")

@@ -33,7 +33,7 @@ from __future__ import annotations
 from datetime import date as _date, timedelta
 from typing import Iterable, Optional
 
-from . import inbox
+from . import fo_hooks, inbox
 from .constants import logger
 from .league_time import league_today
 from .storage import _current_league_year
@@ -146,6 +146,7 @@ def _tell_next_streamer(team: str, saved_by: Optional[str], what: str, tail: str
 
 def coaching_entered(team: str, entered_by: Optional[str]) -> None:
     """Handoff 2."""
+    fo_hooks.entered_in_2k(team, "coaching settings were entered in 2K", entered_by)
     try:
         inbox.notify_team(team, f"Your coaching settings were entered in 2K by {entered_by or 'a streamer'}",
                           link=f"/teams/{team}/", kind="games")
@@ -155,6 +156,7 @@ def coaching_entered(team: str, entered_by: Optional[str]) -> None:
 
 def positions_set(team: str, set_by: Optional[str]) -> None:
     """Handoff 2, for positions: the team's receipt."""
+    fo_hooks.entered_in_2k(team, "player positions and numbers were set in 2K", set_by)
     try:
         inbox.notify_team(team, f"Your player positions and numbers were set in 2K by {set_by or 'a streamer'}",
                           link=f"/teams/{team}/#coaching")
@@ -164,6 +166,7 @@ def positions_set(team: str, set_by: Optional[str]) -> None:
 
 def note_cleared(team: str, cleared_by: Optional[str]) -> None:
     """Handoff 2, for a note: the team's receipt."""
+    fo_hooks.entered_in_2k(team, "note to the streamer was marked clear", cleared_by)
     try:
         inbox.notify_team(team, f"Your note to the streamer was marked clear by {cleared_by or 'a streamer'}",
                           link=f"/teams/{team}/#coaching")

@@ -138,6 +138,51 @@ Relayed text carries `allowed_mentions: {"parse": []}` — the team-role pings i
 nearly every `#fa-news` signing still *render*, they just don't notify twice.
 `tests/test_roster_log_relay.py` pins all of the above.
 
+## Front office notifications (`routers/fo_*.py`)
+
+A team's own feed in its private Discord channel (`#spurs-fo`). Each team sets
+every option to Off, Post or Post + ping on `/teams/notifications/`.
+
+| File | Holds |
+|---|---|
+| `fo_messages.py` | the options (`EVENTS`), their defaults, every message's wording, and the example the page shows. The example is built by the same function as the real message, so the two can't drift |
+| `fo_notify.py` | settings, the outbox, the sending thread, `/api/fo-notifications` |
+| `fo_channels.py` | finding each team's channel and checking it is private |
+| `fo_hooks.py` | one function per place in the API that reports something |
+| `fo_jobs.py` | reminders and daily digests, once a day from 9:30am ET |
+| `fo_buttons.py` | clicks on Consent / Decline and Remove / Keep |
+
+Files in the data directory: `fo-notifications.json` (what teams chose; a
+missing option means its default), `fo-channels.json`, `fo-notify-state.json`,
+`fo-notify-seen.json` (the daily jobs' baselines) and `fo-outbox/`. The outbox
+carries its own `.gitignore`, so queued messages stay out of the data backup.
+
+Rules that must hold:
+
+- **A failed notification never fails the thing it reports.** Hooks are wrapped
+  in `_safe`, and `emit` only writes a file. The ticker thread sends it.
+- **Nothing sends unless `enable()` ran** (the server's lifespan and the two
+  sweep scripts, on a real run) and the bot token is set. Tests import these
+  routers and must not write to the live outbox.
+- **A channel @everyone can view is refused**, by name match or by hand. The
+  messages name offers and trade talks. Two channels matching one team means
+  not connected, not a guess.
+- **Opting in never posts a backlog.** The first look only takes a baseline.
+- **Seeing the channel isn't permission to click.** The Discord account must be
+  linked to a member who holds that team's role, and the click acts for that
+  team only. A click counts at once, and the message says so.
+- **Pings name members, not `@here`**: linked holders of the team role, minus
+  anyone switched off on the page.
+- **The watchlist is private.** The log says it changed, not who is on it.
+- Quiet hours (11pm to 8am ET) hold only messages that ping. `QUIET_EXEMPT`
+  lists the ones that are useless in the morning.
+
+To add an option: a message function and an `EVENTS` row in `fo_messages.py`,
+then a hook or a daily job that calls `emit`. The page picks it up by itself.
+
+The bot's role needs View Channel, Send Messages and Embed Links in each
+channel. Pinned by `tests/test_fo_notify.py`.
+
 ## Twitch live status (`routers/stream_live.py`)
 
 `GET /api/stream/live`, public, behind the homepage's live banner: whether

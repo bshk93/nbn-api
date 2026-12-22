@@ -69,7 +69,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import discord_transport as transport, odds_refresh
+from . import discord_transport as transport, fo_hooks, odds_refresh
 from .auth import require_any_role
 from .boxscore_shots import _to_webp, MAX_IMAGE_BYTES
 from .boxscores import _checked_image_ext
@@ -383,6 +383,7 @@ def build_messages(date: str, events: list[dict], names: dict) -> list[dict]:
 
 def notify(date: str, events: list[dict], names: dict) -> None:
     """Post one report's changes. Never raises; the report is already saved."""
+    fo_hooks.injuries(date, events, names)
     try:
         if not transport.configured(DISCORD_INJURY_CHANNEL):
             return

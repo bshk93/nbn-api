@@ -168,6 +168,7 @@ without reading it.
 | Injury report (`injuries.py`) | same | heal a long injury without `confirm_heals` |
 | Discord slash commands (`discord.py`) | `docs/discord-and-twitch.md` | let `_compute_starting_five` drift from `lineup.js` (`test_js_mirrors`) |
 | #roster-log mirror (`roster_log_relay.py`) | same | summarise or interpret a message; advance the cursor past an unsent one |
+| Front office notifications (`fo_*.py`) | same | post to a channel @everyone can see; send from inside a request; let a button act for a team the clicker has no role on |
 | Twitch live banner and go-live post (`stream_live.py`, `stream_notify.py`) | same | use the broadcaster's refresh token for `/streams`; post twice for one stream |
 | PDC free agency (`free_agency.py`) | `docs/free-agency-and-contracts.md` | add a field `SignDetails` doesn't take; do cap math outside `_validate_sign` |
 | Team option windows, opening-night FA holds | same | let an owner override `option_window` |

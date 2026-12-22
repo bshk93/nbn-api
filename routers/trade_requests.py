@@ -22,7 +22,7 @@ from pydantic import BaseModel
 
 import season_clock
 
-from . import inbox, trc_notify
+from . import fo_hooks, inbox, trc_notify
 from .constants import TRADE_REQUESTS_FILE
 from .storage import _load_json, _save_json, log_write
 from .auth import get_token_info, has_role, require_role, is_front_office
@@ -181,6 +181,7 @@ def _tell_parties(item: dict, text: str) -> None:
             inbox.notify_team(p, text, link=trc_notify.trade_path(item))
         except Exception:
             logger.exception("trade request inbox notice failed")
+    fo_hooks.trade_update(item, text)
 
 
 @router.get("/api/trade-requests")
@@ -263,6 +264,7 @@ def create_trade_request(body: TradeValidateInput, info: dict = Depends(get_toke
             text = (f"A trade involving {', '.join(parties)} has been proposed "
                     f"— your team's consent is needed.")
         inbox.notify_team(p, text, link=trc_notify.trade_path(item))
+    fo_hooks.trade_proposed(item)
 
     return _public_view(item)
 
@@ -291,6 +293,7 @@ def consent_trade_request(request_id: str, info: dict = Depends(get_token_info))
         item["updated_at"] = now
         _save_store(store)
     log_write(info, f"POST trade-requests/{request_id}/consent")
+    fo_hooks.trade_consented(item, owned)
 
     if ready_for_ballot:
         text = (f"The {trc_notify.trade_name(item)} has every "

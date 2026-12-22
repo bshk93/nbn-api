@@ -1,0 +1,305 @@
+"""Front office channel notifications (routers/fo_*.py).
+
+Nothing here touches Discord or the live data directory: every file points at a
+temp directory and `send_now` records instead of posting.
+
+    venv/bin/python3 tests/test_fo_notify.py
+"""
+from __future__ import annotations
+
+import sys
+import tempfile
+import time
+from datetime import date, datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from fastapi import HTTPException  # noqa: E402
+
+from routers import (auth, fo_buttons, fo_channels as ch, fo_hooks, fo_jobs, fo_messages as m,  # noqa: E402
+                     fo_notify as fo, trade_requests as tr, trc_discord, trc_notify)
+
+FAILS = []
+
+
+def check(name, cond, extra=""):
+    print(f"  [{'ok' if cond else 'FAIL'}] {name}{(' — ' + str(extra)) if extra and not cond else ''}")
+    if not cond:
+        FAILS.append(name)
+
+
+def refused(fn, code):
+    try:
+        fn()
+    except HTTPException as e:
+        return e.status_code == code
+    return False
+
+
+tmp = tempfile.TemporaryDirectory()
+D = Path(tmp.name)
+fo.SETTINGS_FILE, fo.STATE_FILE, fo.OUTBOX_DIR = D / "settings.json", D / "state.json", D / "outbox"
+ch.CHANNELS_FILE, fo_jobs.SEEN_FILE = D / "channels.json", D / "seen.json"
+fo.log_write = lambda *a, **k: LOG.append(a[1])
+LOG, SENT, UP = [], [], {"ok": True}
+MEMBERS = {
+    "Ana": {"roles": ["sas"], "discord_id": "1"},
+    "Bo": {"roles": ["sas"], "discord_id": "2"},
+    "Cy": {"roles": ["sas"]},
+    "Adm": {"roles": ["admin"], "discord_id": "9"},
+    "Lou": {"roles": ["lal"], "discord_id": "3"},
+}
+auth.load_members = fo.load_members = trc_discord.load_members = lambda: MEMBERS
+
+
+def send(channel, payload, **_):
+    if UP["ok"]:
+        SENT.append((channel, payload))
+    return UP["ok"]
+
+
+fo.discord_transport.send_now = send
+fo.discord_transport.DISCORD_BOT_TOKEN = "test"
+NOON, NIGHT = datetime(2026, 12, 22, 12, 0), datetime(2026, 12, 22, 23, 30)
+fo.league_now = lambda: NOON
+ch._save_json(ch.CHANNELS_FILE, {"checked_at": "x", "teams": {"SAS": {"id": "c1", "name": "spurs-fo"},
+                                                              "LAL": {"id": "c2", "name": "lakers-fo"}}})
+SAS = {"name": "Ana", "roles": ["sas"]}
+MSG = m.msg("Title", "Body")
+
+
+def clear():
+    SENT.clear()
+    for p, _ in fo._pending():
+        p.unlink()
+
+
+print("off until enabled")
+check("emit does nothing", fo.emit("SAS", "trade_consent", MSG) is False and not fo.OUTBOX_DIR.exists())
+fo.enable()
+
+print("the options")
+on = {e["id"] for e in m.EVENTS.values() if e["default"] != "off"}
+first_two = {e["id"] for e in m.EVENTS.values() if e["group"] in [g["id"] for g in m.GROUPS[:2]]}
+check("exactly the first two groups are on by default", on == first_two, on ^ first_two)
+for eid, e in m.EVENTS.items():
+    ex = e["example"]("SAS")
+    payload = fo.render("SAS", ex, test=True)
+    ids = [b["custom_id"] for r in ex["buttons"] for b in r]
+    if not (ex["title"] and ex["body"] and "None" not in ex["body"] and all(len(i) <= 100 for i in ids)
+            and len(payload.get("components") or []) <= 5):
+        check(f"{eid} has a good example", False, ex)
+    if ids:
+        check(f"{eid}'s test buttons are off", all(b.get("disabled") for r in payload["components"]
+                                                   for b in r["components"] if b["style"] != 5))
+
+print("settings")
+v = fo.get_settings("sas", SAS)
+check("view has every option with an example", len(v["events"]) == len(m.EVENTS) and all(x["example"]["body"] for x in v["events"]))
+check("front office is literal role holders", [x["name"] for x in v["members"]] == ["Ana", "Bo", "Cy"])
+check("another team can't read it", refused(lambda: fo.get_settings("LAL", SAS), 403))
+check("another team can't write it", refused(lambda: fo.put_settings("LAL", fo.SettingsUpdate(quiet=False), SAS), 403))
+check("unknown option refused", refused(lambda: fo.put_settings("SAS", fo.SettingsUpdate(levels={"x": "off"}), SAS), 422))
+check("unknown level refused", refused(lambda: fo.put_settings("SAS", fo.SettingsUpdate(levels={"awards": "loud"}), SAS), 422))
+check("outsider can't be put on the ping list", refused(lambda: fo.put_settings("SAS", fo.SettingsUpdate(members={"Lou": True}), SAS), 422))
+v = fo.put_settings("SAS", fo.SettingsUpdate(levels={"trade_consent": "ping"}, members={"Bo": False}), SAS)
+check("a change is kept", next(x for x in v["events"] if x["id"] == "trade_consent")["level"] == "ping")
+check("only changes are stored", fo.load_settings()["SAS"]["levels"] == {"trade_consent": "ping"})
+
+print("sending")
+fo.emit("SAS", "trade_consent", MSG)
+check("the outbox keeps itself out of the backup", (fo.OUTBOX_DIR / ".gitignore").read_text() == "*\n")
+check("sent to the team's channel", fo.drain() == 1 and SENT[0][0] == "c1")
+check("pings linked members left on", SENT[0][1]["content"] == "<@1>" and SENT[0][1]["allowed_mentions"] == {"parse": [], "users": ["1"]})
+clear()
+fo.emit("LAL", "trade_consent", MSG)
+fo.drain()
+check("post level pings nobody", "content" not in SENT[0][1] and SENT[0][1]["allowed_mentions"]["users"] == [])
+check("an off option isn't queued", fo.emit("LAL", "awards", MSG) is False)
+check("a team with no channel isn't queued", fo.emit("BOS", "trade_consent", MSG) is False)
+clear()
+fo.emit("LAL", "trade_consent", MSG)
+fo.put_settings("LAL", fo.SettingsUpdate(levels={"trade_consent": "off"}), {"name": "Lou", "roles": ["lal"]})
+fo.drain()
+check("switching off stops what was waiting", not SENT and not fo._pending())
+fo.put_settings("LAL", fo.SettingsUpdate(levels={"trade_consent": "post"}), {"name": "Lou", "roles": ["lal"]})
+fo.emit("SAS", "trade_consent", MSG, ref="trade:1")
+fo.emit("LAL", "trade_consent", MSG, ref="trade:1")
+fo.drop("trade:1", "SAS")
+check("drop is per team", [i["team"] for _, i in fo._pending()] == ["LAL"])
+clear()
+
+print("quiet hours")
+fo.league_now = lambda: NIGHT
+fo.emit("SAS", "trade_consent", MSG)
+fo.emit("LAL", "trade_consent", MSG)
+fo.drain(now=NIGHT.timestamp())
+check("a ping waits, a plain post doesn't", [c for c, _ in SENT] == ["c2"])
+check("it waits until 8am", fo._pending()[0][1]["not_before"] == datetime(2026, 12, 23, 8, 0).timestamp())
+fo.league_now = lambda: datetime(2026, 12, 23, 8, 1)
+fo.drain(now=datetime(2026, 12, 23, 8, 1).timestamp())
+check("then goes out", [c for c, _ in SENT] == ["c2", "c1"])
+fo.league_now = lambda: NOON
+clear()
+
+print("Discord down, and repeats")
+UP["ok"] = False
+fo.emit("SAS", "trade_consent", MSG)
+t = time.time()
+for i in range(fo.MAX_TRIES):
+    fo.drain(now=t + i * (fo.RETRY_SECONDS + 1))
+check("gives up after its tries, and says so", not fo._pending() and fo.get_settings("SAS", SAS)["channel"]["last_error"])
+UP["ok"] = True
+MORE = m.msg("More", "Several")
+fo.emit("SAS", "negotiation", MSG, ref="t", gap=1800, again=MORE)
+fo.drain(now=t)
+fo.emit("SAS", "negotiation", MSG, ref="t", gap=1800, again=MORE)
+fo.emit("SAS", "negotiation", MSG, ref="t", gap=1800, again=MORE)
+fo.drain(now=t + 60)
+check("one per gap", len(SENT) == 1 and len(fo._pending()) == 1)
+fo.drain(now=t + 1900)
+check("the rest arrive as one", len(SENT) == 2 and SENT[1][1]["embeds"][0]["title"] == "More")
+check("a good send clears the error", not fo.get_settings("SAS", SAS)["channel"]["last_error"])
+clear()
+
+print("channels")
+check("names", [ch.team_of(n) for n in ("spurs-fo", "🏀-blazers-front-office", "general", "76ers-fo")]
+      == ["SAS", "POR", None, "PHI"])
+V, S, E = ch.VIEW_CHANNEL, ch.SEND_MESSAGES, ch.EMBED_LINKS
+hide = {"id": "g", "allow": "0", "deny": str(V)}
+let_bot = {"id": "bot", "allow": str(V | S | E), "deny": "0"}
+
+
+def guild(*channels):
+    return {"id": "g", "me": "me", "roles": {"g": V | S, "bot": 0}, "my_roles": ["bot"],
+            "channels": [{"type": 0, **c} for c in channels]}
+
+
+teams, probs = ch.match([guild(
+    {"id": "1", "name": "spurs-fo", "permission_overwrites": [hide, let_bot]},
+    {"id": "2", "name": "lakers-fo", "permission_overwrites": []},
+    {"id": "3", "name": "heat-fo", "permission_overwrites": [hide]},
+    {"id": "4", "name": "bulls-fo", "permission_overwrites": [hide, let_bot]},
+    {"id": "5", "name": "chi-fo", "permission_overwrites": [hide, let_bot]})], {})
+check("a private channel the bot can use connects", teams == {"SAS": {"id": "1", "name": "spurs-fo"}}, teams)
+check("a public one is refused", "Everyone" in probs["LAL"])
+check("missing permissions are named", "View Channel" in probs["MIA"])
+check("two matches connect to neither", "More than one" in probs["CHI"])
+
+print("buttons")
+DONE = []
+ITEM = {"id": "r1", "status": "awaiting_consent", "parties": ["SAS", "LAL"], "consents": {"SAS": {}, "LAL": {}},
+        "created_by": "Lou", "trade": {"transfers": []}}
+tr._load_store = lambda: {"items": [{"id": "other"}, ITEM]}
+tr.consent_trade_request = lambda rid, info: DONE.append(("consent", rid, info))
+tr.withdraw_trade_request = lambda rid, body, info: DONE.append(("withdraw", rid, info))
+consent = m.trade_consent("SAS", ["SAS", "LAL"], "legs", "Lou", "r1", "/x")
+
+
+def click(did, custom_id):
+    return fo_buttons.handle({"member": {"user": {"id": did}}, "data": {"custom_id": custom_id},
+                              "message": {"embeds": [{"description": "d"}], "components": fo.components(consent)}})
+
+
+check("an unlinked clicker is refused", click("77", "fo:consent:SAS:r1")["type"] == 4 and not DONE)
+check("another team is refused", click("3", "fo:consent:SAS:r1")["type"] == 4 and not DONE)
+check("an admin outside the team is refused", click("9", "fo:consent:SAS:r1")["type"] == 4 and not DONE)
+r = click("1", "fo:consent:SAS:r1")
+check("a member consents for that team only", DONE == [("consent", "r1", {"name": "Ana", "roles": ["sas"]})], DONE)
+left = [b for row in r["data"]["components"] for b in row["components"]]
+check("the message says so and drops its buttons", r["type"] == 7 and "Ana gave SAS's consent" in r["data"]["embeds"][0]["description"]
+      and [b["style"] for b in left] == [5], left)
+click("1", "fo:decline:SAS:r1")
+check("decline withdraws", DONE[-1][0] == "withdraw")
+ITEM["status"] = "balloting"
+n = len(DONE)
+click("1", "fo:decline:SAS:r1")
+check("a stale button changes nothing", len(DONE) == n)
+ITEM["status"] = "awaiting_consent"
+check("the message explains the buttons", "at once" in consent["body"] or "right away" in consent["body"], consent["body"])
+
+print("hooks")
+clear()
+fo_hooks._name = lambda s: {"doe-john": "John Doe"}.get(s, s)
+trc_notify.load_player_bios = lambda: {}
+fo_hooks.trade_proposed(ITEM)
+check("a proposal reaches every party", sorted(i["team"] for _, i in fo._pending()) == ["LAL", "SAS"])
+fo_hooks.trade_consented(ITEM, ["LAL"])
+check("consent on the site drops the waiting ask", [i["team"] for _, i in fo._pending()] == ["SAS"])
+fo_hooks.trade_update({**ITEM, "status": "withdrawn"}, "gone")
+check("a withdrawal replaces the ask with the news", [i["event"] for _, i in fo._pending()] == ["trade_updates"] * 2)
+clear()
+fo_hooks.waiver_resolved("LAL", "doe-john", "SAS")
+fo_hooks.offer_sheet_received({"retaining_team": "SAS", "teams": ["LAL"], "player": "doe-john"})
+fo_hooks.offer_sheet_decided({"retaining_team": "SAS", "offering_team": "LAL", "player": "doe-john", "outcome": "matched"})
+fo_hooks.team_options_due("SAS", "24 hours", "Tuesday, Jun 30", [{"slug": "doe-john", "year": "27-28"}])
+fo_hooks.fa_offer({"team": "SAS", "player": "doe-john"}, "Sent back: more money")
+fo_hooks.extension({"team": "SAS", "player": "doe-john"}, "Voting closed: approved")
+fo_hooks.negotiation("SAS", "John Doe", "Ana", "/x", "thread:1")
+got = [(i["team"], i["event"]) for _, i in fo._pending()]
+# LAL's result ones are in group 2, so on; a team's own chat message is not echoed back to it.
+check("each lands on the right team", sorted(got) == sorted([
+    ("LAL", "waiver_claims"), ("SAS", "offer_sheet"), ("LAL", "offer_sheet_result"),
+    ("SAS", "team_options"), ("SAS", "fa_offers"), ("SAS", "extensions")]), got)
+check("players are named, not slugged", all("doe-john" not in str(i["msg"]) for _, i in fo._pending()))
+clear()
+fo_hooks.negotiation("SAS", "John Doe", "Lou", "/x", "thread:1")
+check("the committee's message is told", len(fo._pending()) == 1)
+clear()
+fo.put_settings("SAS", fo.SettingsUpdate(levels={"watchlist": "post", "injuries": "post", "game_live": "post"}), SAS)
+s = fo.load_settings()
+s["SAS"]["watchlist"] = ["doe-john"]
+fo._save_json(fo.SETTINGS_FILE, s)
+fo_hooks.released("BOS", "doe-john")
+fo_hooks.released("BOS", "someone-else")
+fo_hooks.stream_live([("SAS", "BOS")], "https://nbn.today")
+fo_hooks.injuries("2026-12-22", [
+    {"slug": "doe-john", "team": "SAS", "kind": "new", "before": None,
+     "after": {"status": "Out", "injury": "Ankle", "duration": "2 weeks"}},
+    {"slug": "x", "team": "SAS", "kind": "healed", "before": {"injury": "Knee"}, "after": None}], {"doe-john": "John Doe"})
+check("watchlist, stream and injuries", [i["event"] for _, i in fo._pending()] == ["watchlist", "game_live", "injuries"],
+      [i["event"] for _, i in fo._pending()])
+fo_hooks.trade_proposed({})
+check("a broken hook doesn't raise", True)
+clear()
+
+print("daily jobs")
+rp = fo_jobs.roster_problems
+check("in season over 15", rp({"roster": 16, "two_way": 2}, in_season=True, days_to_opening=None))
+check("15 is fine", not rp({"roster": 15, "two_way": 2}, in_season=True, days_to_opening=None))
+check("13 is short", rp({"roster": 13, "two_way": 0}, in_season=False, days_to_opening=90))
+check("offseason 17 is fine until opening night is near",
+      not rp({"roster": 17, "two_way": 0}, in_season=False, days_to_opening=60)
+      and rp({"roster": 17, "two_way": 0}, in_season=False, days_to_opening=10))
+lp = fo_jobs.lineup_problems
+mins = {"minutes": {"0": {"slug": "a", "minutes": 30}, "1": {"slug": "b", "minutes": 20}}}
+check("a clean lineup", lp(mins, {"a", "b"}, {}, str) == [])
+check("an injured and a departed player", len(lp(mins, {"a"}, {"a": {"status": "Out", "injury": "Knee", "duration": "x"}}, str)) == 2)
+check("no minutes set", len(lp({}, {"a"}, {}, str)) == 1)
+check("fits by position and age", fo_jobs.fits({"wants_positions": ["C"], "wants_assets": ["young"]}, "player", {"pos": ["C"], "age": 21})
+      and not fo_jobs.fits({"wants_positions": ["C"], "wants_assets": ["young"]}, "player", {"pos": ["PG"], "age": 21})
+      and not fo_jobs.fits(None, "pick", {}))
+TOLD, NOW = [], {"v": {"a": 1}}
+fo_jobs.CHANGES = {"job": (("awards",), lambda: NOW["v"], lambda old, now: TOLD.append(set(now) - set(old)))}
+fo_jobs._changes("job")
+check("no one opted in: no baseline", not fo_jobs.SEEN_FILE.exists())
+fo.put_settings("SAS", fo.SettingsUpdate(levels={"awards": "post"}), SAS)
+fo_jobs.baseline_new()
+fo_jobs._changes("job")
+check("opting in posts no backlog", TOLD == [set()], TOLD)
+NOW["v"] = {"a": 1, "b": 1}
+fo_jobs._changes("job")
+check("then only what's new", TOLD[-1] == {"b"})
+ran = []
+fo_jobs.DAILY = {"bad": lambda: 1 / 0, "good": lambda: ran.append(1)}
+fo_jobs.league_now = lambda: datetime(2026, 12, 22, 9, 0)
+fo_jobs.tick()
+fo_jobs.league_now = lambda: datetime(2026, 12, 22, 9, 31)
+fo_jobs.tick()
+fo_jobs.tick()
+check("daily jobs run once, after 9:30, past a failure", ran == [1], ran)
+
+check("the watchlist is never logged by name", not any("doe-john" in x for x in LOG))
+tmp.cleanup()
+print(f"\n{len(FAILS)} failed" if FAILS else "\nall passed")
+sys.exit(1 if FAILS else 0)

@@ -23,7 +23,7 @@ from datetime import date
 from .constants import DATA_DIR
 from .league_time import league_today
 from .storage import _load_json, _save_json
-from . import inbox
+from . import fo_hooks, inbox
 from . import roster_picks as rp
 
 TRADEBLOCK_NUDGES_FILE = DATA_DIR / "tradeblock-nudges.json"
@@ -95,6 +95,7 @@ def sweep_tradeblock_nudges(today: date | None = None, dry_run: bool = False) ->
             actions.append({"kind": "tradeblock_snooze", "label": f"{p} still available",
                             "short": "Still available", "group": p, "team": team, "player": p})
         inbox.notify_team(team, text, link="/trade/#desk", actions=actions)
+        fo_hooks.block_reminder(team, [(p, _age(d)) for p, d in stale], rp.SNOOZE_DAYS // 7)
         sent[team] = today.isoformat()
 
     if not dry_run:
