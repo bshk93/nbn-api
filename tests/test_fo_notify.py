@@ -72,7 +72,7 @@ def call(method, path, body=None):
     return {}
 
 
-ch._call, ch.PARENT = call, "parent"
+ch._call, ch.PARENT, ch.TRIAL = call, "parent", ()
 fo.discord_transport.send_now = send
 fo.discord_transport.DISCORD_BOT_TOKEN = "test"
 NOON, NIGHT = datetime(2026, 12, 22, 12, 0), datetime(2026, 12, 22, 23, 30)
@@ -226,6 +226,24 @@ ERR[("POST", "/threads")] = ch.DiscordError(403)
 ch._save("SAS", None); ch.sync()
 check("missing permission is explained", "permissions" in ch.status("SAS")["problem"] and not ch.channel_id("SAS"))
 ERR.clear(); ch._retry_at.clear(); clear()
+MEMBERS.pop("Bea")
+ch._save_json(ch.CHANNELS_FILE, SAVED)
+
+CALLS.clear()
+ch.TRIAL = ("Ana",)
+MEMBERS["Bea"] = {"roles": ["bos"], "discord_id": "5"}
+ch._save("SAS", {**ch._entry("SAS"), "members": ["1"]}); ch._save("LAL", None)
+CALLS.clear(); ch.sync()
+check("a trial touches only its own members", not CALLS and not ch.channel_id("LAL") and "tested" in ch.status("BOS")["problem"])
+from routers import tradeblock_nudge as tn  # noqa: E402
+NUDGED, real_nudge = [], tn.sweep_tradeblock_nudges
+tn.sweep_tradeblock_nudges = lambda: NUDGED.append(1)
+fo_jobs.DAILY["block_reminders"]()
+check("and sends no inbox reminders", not NUDGED)
+ch.TRIAL = ()
+fo_jobs.DAILY["block_reminders"]()
+check("which start at launch", NUDGED == [1])
+tn.sweep_tradeblock_nudges = real_nudge
 MEMBERS.pop("Bea")
 ch._save_json(ch.CHANNELS_FILE, SAVED)
 

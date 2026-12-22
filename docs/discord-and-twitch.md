@@ -172,6 +172,9 @@ Rules that must hold:
   name offers and trade talks.
 - **Someone who leaves a thread isn't dragged back.** "Add everyone again" on
   the settings page does that.
+- **Not launched yet.** `TRIAL` in `fo_channels.py` limits threads to the
+  members it names and holds the daily trade block inbox nudge. Empty it to
+  launch.
 - **`fo-channels.json` holds the thread ids.** Lose it and every team gets a
   second thread.
 - **Opting in never posts a backlog.** The first look only takes a baseline.

@@ -35,6 +35,9 @@ CHANNELS_FILE = DATA_DIR / "fo-channels.json"
 API = "https://discord.com/api/v10"
 # #fo-notifications. Set the variable to nothing to turn the whole feature off.
 PARENT = os.environ.get("DISCORD_FO_CHANNEL", "1584977554987548672").strip()
+# Until launch, only these members get a thread, and only their teams get posts.
+# To launch, make this empty: every front office is added within a minute.
+TRIAL: tuple[str, ...] = ("bryn",)
 PRIVATE_THREAD = 12
 ARCHIVE_MINUTES = 10080        # a week, Discord's longest. A new post reopens it.
 RETRY_SECONDS = 300
@@ -58,8 +61,8 @@ def wanted(team: str, members: Optional[dict] = None) -> set[str]:
     """Discord ids that belong in this team's thread. Literal role holders:
     admins hold every permission but aren't in every front office."""
     members = load_members() if members is None else members
-    return {str(m["discord_id"]) for m in members.values()
-            if m.get("discord_id") and team.lower() in (m.get("roles") or [])}
+    return {str(m["discord_id"]) for name, m in members.items()
+            if (not TRIAL or name in TRIAL) and m.get("discord_id") and team.lower() in (m.get("roles") or [])}
 
 
 # ── Reading the stored threads ────────────────────────────────────────────────
@@ -94,6 +97,7 @@ def status(team: str) -> dict:
     problem = got.get("problem")
     if not connected and not problem:
         problem = ("The thread hasn't been made yet." if wanted(team)
+                   else "This is still being tested and hasn't opened to your team yet." if TRIAL
                    else "Nobody in this front office has linked their Discord. Run /link in the server first.")
     url = f"https://discord.com/channels/{got['guild']}/{got['id']}" if connected and got.get("guild") else None
     return {"connected": connected, "name": got.get("name"), "url": url, "problem": problem}

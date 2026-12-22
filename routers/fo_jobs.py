@@ -19,7 +19,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Callable, Optional
 
-from . import fo_messages as m, fo_notify
+from . import fo_channels, fo_messages as m, fo_notify
 from .constants import DATA_DIR, ROSTER_MAX, ROSTER_MIN, ROSTER_OFFSEASON_MAX, TWO_WAY_MAX, logger
 from .league_time import league_now
 from .storage import _current_league_year, _load_json, _load_json_shared, _save_json, _season_start, read_csv
@@ -469,6 +469,8 @@ def baseline_new() -> None:
 def block_reminders() -> None:
     """Also sends the inbox nudge: the timer that was meant to run this daily
     was never installed on the server. A second run the same week does nothing."""
+    if fo_channels.TRIAL:       # it reaches every team's inbox, so it waits for launch
+        return
     from .tradeblock_nudge import sweep_tradeblock_nudges
     sweep_tradeblock_nudges()
 
