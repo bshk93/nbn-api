@@ -1,0 +1,24 @@
+{
+  "kind": "protected",
+  "ruling": "Applied 2026-12-22 on the trade record. NYK sent the 2027 LAC 2nd (its 39-60 band, from TOR in Trade 74) to LAC on 2026-06-20 with Jarace Walker and Max Strus; LAC already held 31-38 back from HOU (Trade 50, 2025-01-15). The 2026-07-19 seed, written from a sheet that predated the draft-day trade, put NYK's band back. LAC owns the whole pick.",
+  "pick": {
+    "year": 2027,
+    "round": 2,
+    "orig": "LAC"
+  },
+  "bands": [
+    {
+      "min": 31,
+      "max": 60,
+      "to": "LAC",
+      "txn_ids": [
+        {"id": "e9cc5ae47362a3b9", "date": "2025-01-15"},
+        {"id": "bcdeb3b7d06bfe33", "date": "2026-06-20"}
+      ]
+    }
+  ],
+  "examples": [
+    {"position": 35, "owner": "LAC"},
+    {"position": 50, "owner": "LAC"}
+  ]
+}
