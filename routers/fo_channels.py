@@ -35,9 +35,9 @@ CHANNELS_FILE = DATA_DIR / "fo-channels.json"
 API = "https://discord.com/api/v10"
 # #fo-notifications. Set the variable to nothing to turn the whole feature off.
 PARENT = os.environ.get("DISCORD_FO_CHANNEL", "1584977554987548672").strip()
-# Until launch, only these members get a thread, and only their teams get posts.
-# To launch, make this empty: every front office is added within a minute.
-TRIAL: tuple[str, ...] = ("bryn",)
+# Name members here to limit threads and posts to them, for a trial. Empty means
+# every front office (launched 2026-12-22).
+TRIAL: tuple[str, ...] = ()
 PRIVATE_THREAD = 12
 ARCHIVE_MINUTES = 10080        # a week, Discord's longest. A new post reopens it.
 RETRY_SECONDS = 300
