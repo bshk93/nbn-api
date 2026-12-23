@@ -1,3 +1,4 @@
+import csv
 import json
 import os
 import re
@@ -6,7 +7,9 @@ import subprocess
 import sys
 import threading
 import uuid
+from array import array
 from datetime import datetime, timedelta, timezone
+from itertools import zip_longest
 from pathlib import Path
 from typing import Optional
 
@@ -981,29 +984,40 @@ def _gamelog_row(r: dict, season: str) -> dict:
     }
 
 
-# path -> ((mtime_ns, size), headers, {PLAYER upper: [row tuples, file order]}).
+# path -> ((inode, mtime_ns, size), headers, {PLAYER upper: row byte offsets}).
 # One entry per raw file, rebuilt only when that file changes: a closed season
 # is read once per process, the current one once per commit. The gamelog used
 # to parse every file (157k rows) on each request, 1.4s with the GIL held.
 #
-# Rows are kept as tuples in header order with every cell interned per file,
-# not as the dicts DictReader returns: the dicts held every box score ever
-# played at ~1.6KB a row, 252 MB, the biggest single thing in the API on a
-# 2 GB box (2026-11-15). Interned tuples are 54 MB, since most cells are small
-# numbers, dates and team codes that repeat.
+# Only where each row starts is kept, and a request reads its own player's
+# rows off disk. Holding the rows themselves cost 252 MB as dicts, then 56 MB
+# as interned tuples (2026-11-15), on a 2 GB box; the offsets are about 1 MB.
 _GAMELOG_INDEX: dict = {}
 _gamelog_index_lock = threading.Lock()
 
 
+def _csv_lines(f):
+    """The rest of a binary file as text lines, leaving f.tell() usable."""
+    return (line.decode("utf-8") for line in iter(f.readline, b""))
+
+
 def _player_rows(path, name: str) -> list[dict]:
     """One player's rows from one raw file, without building anyone else's."""
-    headers, index = _gamelog_index(path)
-    return [dict(zip(headers, vals)) for vals in index.get(name, ())]
+    # The index is matched to this open file, not to the path: a commit swaps
+    # the file underneath, and old offsets into a new file would be garbage.
+    with path.open("rb") as f:
+        headers, index = _gamelog_index(path, f)
+        rows = []
+        for offset in index.get(name, ()):
+            f.seek(offset)
+            vals = next(csv.reader(_csv_lines(f)))
+            rows.append(dict(zip_longest(headers, vals[:len(headers)])))
+        return rows
 
 
-def _gamelog_index(path) -> tuple[tuple, dict]:
-    st = path.stat()
-    sig = (st.st_mtime_ns, st.st_size)
+def _gamelog_index(path, f) -> tuple[tuple, dict]:
+    st = os.fstat(f.fileno())
+    sig = (st.st_ino, st.st_mtime_ns, st.st_size)
     hit = _GAMELOG_INDEX.get(str(path))
     if hit is not None and hit[0] == sig:
         return hit[1], hit[2]
@@ -1011,17 +1025,25 @@ def _gamelog_index(path) -> tuple[tuple, dict]:
         hit = _GAMELOG_INDEX.get(str(path))
         if hit is not None and hit[0] == sig:
             return hit[1], hit[2]
-        headers, rows = read_csv(path)
-        headers = tuple(headers)
-        pool: dict = {}
-        out: dict = {}
-        for r in rows:
-            vals = tuple(pool.setdefault(v, v) if isinstance(v, str) else v
-                         for v in (r.get(h) for h in headers))
-            out.setdefault(r.get("PLAYER", "").strip().upper(), []).append(vals)
-        del rows, pool
+        headers, out = _build_gamelog_index(f)
         _GAMELOG_INDEX[str(path)] = (sig, headers, out)
         return headers, out
+
+
+def _build_gamelog_index(f) -> tuple[tuple, dict]:
+    f.seek(0)
+    reader = csv.reader(_csv_lines(f))
+    headers = tuple(next(reader, ()))
+    out: dict = {}
+    if "PLAYER" not in headers:
+        return headers, out
+    col = headers.index("PLAYER")
+    offset = f.tell()
+    for vals in reader:
+        if len(vals) > col:
+            out.setdefault(vals[col].strip().upper(), array("I")).append(offset)
+        offset = f.tell()
+    return headers, out
 
 
 def _gamelog_files() -> list:
@@ -1055,27 +1077,28 @@ def get_player_gamelog(slug: str):
     return results
 
 
-# (path, mtime_ns) -> {team: {name: [game rows, newest first]}}. One season's
-# regular-season file, read once per change rather than once per request.
+# (path, mtime_ns) -> {team: {name: season line}}. One season's regular-season
+# file, read once per change rather than once per request. The finished lines
+# are kept, not the rows behind them, which were 14 MB by December.
 _TEAM_LINES_CACHE: dict = {}
 
 
-def _team_rows_by_player(path) -> dict:
+def _team_lines_by_player(path) -> dict:
     key = (str(path), path.stat().st_mtime_ns if path.exists() else None)
     hit = _TEAM_LINES_CACHE.get(key)
     if hit is not None:
         return hit
-    out: dict = {}
+    games: dict = {}
     if path.exists():
         _, rows = read_csv(path)
         for r in rows:
             team = r.get("TEAM", "").strip().upper()
             name = r.get("PLAYER", "").strip().upper()
             if team and name:
-                out.setdefault(team, {}).setdefault(name, []).append(r)
-        for players in out.values():
-            for games in players.values():
-                games.sort(key=lambda r: r.get("DATE", ""), reverse=True)
+                games.setdefault(team, {}).setdefault(name, []).append(r)
+    out = {team: {name: _season_line(sorted(rs, key=lambda r: r.get("DATE", ""), reverse=True))
+                  for name, rs in players.items()}
+           for team, players in games.items()}
     _TEAM_LINES_CACHE.clear()  # only the latest file state is worth keeping
     _TEAM_LINES_CACHE[key] = out
     return out
@@ -1103,13 +1126,13 @@ def team_season_lines(team: str, season: str | None = None, bios: dict | None = 
     """slug -> per-game line for `team` this season. The endpoint below and
     the homepage bundle (`routers/home.py`) both read it."""
     season = season or _current_league_year()
-    players = _team_rows_by_player(allstats_path(season, "REG")).get(team.upper(), {})
+    players = _team_lines_by_player(allstats_path(season, "REG")).get(team.upper(), {})
     names = _bios_by_name(bios)
     out = {}
-    for name, games in players.items():
+    for name, line in players.items():
         slug = names.get(name, ("", ""))[0]
         if slug:
-            out[slug] = _season_line(games)
+            out[slug] = line
     return out
 
 

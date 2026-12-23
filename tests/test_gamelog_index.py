@@ -75,8 +75,8 @@ try:
 
     print("gamelog: files are parsed once, and again only when they change")
     reads = []
-    real = boxscores.read_csv
-    boxscores.read_csv = lambda p: (reads.append(p.name), real(p))[1]
+    real = boxscores._build_gamelog_index
+    boxscores._build_gamelog_index = lambda f: (reads.append(Path(f.name).name), real(f))[1]
     try:
         boxscores.get_player_gamelog("tatum-jayson")
         boxscores.get_player_gamelog("brown-jaylen")
@@ -93,8 +93,28 @@ try:
         (tmp / "allstats-playoffs-26.csv").write_text(HEAD + "\n"
             "BOS,2026-04-19,NYK,\"TATUM, JAYSON\",41,38,12,5,1,2,PLAYOFF\n")
         check("a new file is picked up", len(boxscores.get_player_gamelog("tatum-jayson")) == 6)
+
+        print("gamelog: a file swapped mid-request is read as it was when opened")
+        po = tmp / "allstats-playoffs-26.csv"
+        with po.open("rb") as f:
+            new = tmp / "swap.tmp"
+            new.write_text(HEAD + "\nNYK,2026-04-18,BOS,\"AAA, BBB\",1,2,3,4,5,6,PLAYOFF\n" + po.read_text().split("\n", 1)[1])
+            os.replace(new, po)
+            boxscores._player_rows(po, "TATUM, JAYSON")  # caches the new file's offsets
+            _, index = boxscores._gamelog_index(po, f)
+            f.seek(index["TATUM, JAYSON"][0])
+            check("old file, old offsets", f.readline().startswith(b"BOS,2026-04-19"))
+        check("next request sees the new file",
+              boxscores.get_player_gamelog("tatum-jayson") == scan("TATUM, JAYSON", tmp))
+        po.write_text(HEAD + "\n\nBOS,2026-04-19,NYK,\"TATUM, JAYSON\",41,38,12\n"
+                      "BOS,2026-04-21,NYK,\"Dončić, Luka\",41,38,12,5,1,2,PLAYOFF\n"
+                      "BOS,2026-04-23,NYK,\"TATUM, JAYSON\",41,39,12,5,1,2,PLAYOFF\n")
+        os.utime(po, ns=(st.st_atime_ns, st.st_mtime_ns + 9_000_000))
+        rows = boxscores._player_rows(po, "TATUM, JAYSON")
+        check("blank line, short row and accents keep their places",
+              rows == [r for r in read_csv(po)[1] if r["PLAYER"] == "TATUM, JAYSON"])
     finally:
-        boxscores.read_csv = real
+        boxscores._build_gamelog_index = real
 
     print("GET /api/rosters/slugs")
     r = roster_picks.get_roster_slugs()
