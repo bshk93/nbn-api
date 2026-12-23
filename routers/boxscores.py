@@ -20,6 +20,7 @@ from pydantic import BaseModel
 import allstats_files
 import season_clock
 from stats_build import checks as stats_checks
+from stats_build.pipeline import played
 
 from .constants import (
     DATA_DIR, PLAYER_BIOS_FILE, PENDING_BOXSCORES_DIR, MANUAL_QUEUE_FILE,
@@ -1071,7 +1072,8 @@ def get_player_gamelog(slug: str):
     results = []
     for path, season in _gamelog_files():
         for r in _player_rows(path, player_name):
-            results.append(_gamelog_row(r, season))
+            if played(r):       # a 0-minute bench row isn't a game
+                results.append(_gamelog_row(r, season))
 
     results.sort(key=lambda r: r["date"], reverse=True)
     return results

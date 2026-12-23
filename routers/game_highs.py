@@ -29,7 +29,7 @@ from typing import Callable, Iterable, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
-from stats_build.pipeline import PLAYER_FIXES, _season_label, counts, player_slug
+from stats_build.pipeline import PLAYER_FIXES, _season_label, counts, played, player_slug
 
 from .constants import DATA_DIR, VALID_TEAMS
 from .storage import read_csv
@@ -117,7 +117,8 @@ def iter_games(data_dir: Path) -> Iterable[dict]:
     for season, playoffs, path in iter_raw_files(data_dir):
         with path.open(newline="", encoding="utf-8") as fh:
             for r in csv.DictReader(fh):
-                if not counts(r):           # the Cup final: no highs, no records
+                # The Cup final (no highs, no records) and 0-minute bench rows.
+                if not counts(r) or not played(r):
                     continue
                 r["SEASON"] = season
                 r["gametype"] = "PLAYOFF" if playoffs else "REG"

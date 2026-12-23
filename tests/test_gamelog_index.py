@@ -27,18 +27,18 @@ def check(name, cond):
 
 
 def scan(name, data_dir):
-    """The gamelog as it was computed before the index: every file, every row."""
+    """The gamelog as it was computed before the index: every file, every row he played in."""
     out = []
     for path in sorted(data_dir.glob("allstats-??-??.csv")):
         season = path.stem[len("allstats-"):]
         for r in read_csv(path)[1]:
-            if r.get("PLAYER", "").strip().upper() == name:
+            if r.get("PLAYER", "").strip().upper() == name and r.get("M") != "0":
                 out.append(boxscores._gamelog_row(r, season))
     for path in sorted(data_dir.glob("allstats-playoffs-??.csv")):
         end = path.stem[len("allstats-playoffs-"):]
         season = f"{str(int(end) - 1).zfill(2)[-2:]}-{end}"
         for r in read_csv(path)[1]:
-            if r.get("PLAYER", "").strip().upper() == name:
+            if r.get("PLAYER", "").strip().upper() == name and r.get("M") != "0":
                 out.append(boxscores._gamelog_row(r, season))
     out.sort(key=lambda r: r["date"], reverse=True)
     return out
@@ -53,7 +53,8 @@ tmp = Path(tempfile.mkdtemp())
 (tmp / "allstats-25-26.csv").write_text(HEAD + "\n"
     "BOS,2025-11-02,ATL,\"TATUM, JAYSON\",35,28,10,4,1,0,REG\n")
 (tmp / "allstats-playoffs-25.csv").write_text(HEAD + "\n"
-    "BOS,2025-04-20,ORL,\"TATUM, JAYSON\",40,33,11,6,2,1,PLAYOFF\n")
+    "BOS,2025-04-20,ORL,\"TATUM, JAYSON\",40,33,11,6,2,1,PLAYOFF\n"
+    "BOS,2025-04-22,ORL,\"TATUM, JAYSON\",0,0,0,0,0,0,PLAYOFF\n")   # a DNP: not in the log
 (tmp / "bos-roster.csv").write_text("SLUG\ntatum-jayson\n\nbrown-jaylen\n")
 
 BIOS = {"tatum-jayson": {"name": "TATUM, JAYSON"}, "brown-jaylen": {"name": "Brown, Jaylen"},

@@ -156,6 +156,8 @@ def _stints(rows: list[dict]) -> tuple[dict, dict]:
     games = {(g["SEASON"], g["DATE"], g["TEAM"], g["OPP"]): g for g in advanced.team_games(rows)}
     stints: dict = {}
     for r in rows:
+        if not advanced.pipeline.played(r):
+            continue
         g = games.get((r["SEASON"], r["DATE"], r.get("TEAM"), (r.get("OPP") or "").replace("@", "")))
         if g is None:
             continue

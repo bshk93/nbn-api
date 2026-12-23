@@ -194,6 +194,8 @@ def player_context(data_dir: Path) -> list[list]:
     for kind, rows in _labelled_rows(data_dir):
         games = {(g["SEASON"], g["DATE"], g["TEAM"], g["OPP"]): g for g in team_games(rows)}
         for r in rows:
+            if not pipeline.played(r):
+                continue
             g = games.get((r["SEASON"], r["DATE"], r.get("TEAM"),
                            (r.get("OPP") or "").replace("@", "")))
             if g is None:

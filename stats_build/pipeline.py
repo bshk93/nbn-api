@@ -207,6 +207,18 @@ def counts(row: dict) -> bool:
     return (row.get("gametype") or "").strip().upper() not in EXHIBITION_GAMETYPES
 
 
+def played(row: dict) -> bool:
+    """False for a bench player's 0-minute row, which is not a game played.
+
+    2K leaves a DNP off the sheet's stats, but the 2026 Finals were entered
+    with them (81 rows). They stay in the file and still earn a ring and a
+    playoff appearance: only games played, and what divides by it, skip them.
+    A blank M is unknown, not zero.
+    """
+    m = (row.get("M") or "").strip()
+    return m in ("", "NA") or float(m) > 0
+
+
 def load_allstats(data_dir: Path, playoffs: bool = False) -> list[tuple[str, list[dict[str, str]]]]:
     """Every season file on disk, as (season label, rows), in filename order.
 
@@ -461,7 +473,7 @@ def team_players(reg: list[dict], team: str, limit: int = 100):
     """
     by_player: dict[str, list[dict]] = defaultdict(list)
     for r in reg:
-        if r["TEAM"] == team:
+        if r["TEAM"] == team and played(r):
             by_player[r["PLAYER"]].append(r)
 
     rows = []
@@ -617,7 +629,8 @@ def player_seasons(rows: list[dict], data_dir: Path, playoff_rows: list[dict] | 
 
     grouped: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
     for r in rows:
-        grouped[(r["PLAYER"], r["SEASON"], r["TEAM"])].append(r)
+        if played(r):
+            grouped[(r["PLAYER"], r["SEASON"], r["TEAM"])].append(r)
 
     out = []
     seen_players = set()
@@ -1556,7 +1569,7 @@ def hall_of_fame(data_dir: Path, reg_rows: list[dict], playoff_rows: list[dict],
             totals[player]["GMSC_WEIGHTED"] += (
                 gmsc * (1.25 if (r.get("WL") or "").strip() == "W" else 0.75)
                 * gametype_weight * length_weight)
-        totals[player]["G"] += 1
+        totals[player]["G"] += played(r)
         for col in ("M", "P", "R", "A", "S", "B"):
             v = _stat(r, col)
             if v is not None:

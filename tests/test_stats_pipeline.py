@@ -12,6 +12,8 @@ Slices ported: h2h-alltime, h2h-playoffs.
 import csv
 import pathlib
 import sys
+import tempfile
+from pathlib import Path
 
 from stats_build import pipeline
 from tests.r_oracle import r_snapshot
@@ -87,6 +89,25 @@ check("a missing stat sorts last, as R puts NA last even under desc()",
       highs[-1][3] == "C")
 check("the away @ is kept here — game highs show it, unlike h2h", highs[1][5] == "@TOR")
 check("a regular-season row has no ROUND or GAME", highs[0][7] is None and highs[0][8] is None)
+
+print("\na 0-minute bench row is not a game played")
+with tempfile.TemporaryDirectory() as td:
+    po = [{"SEASON": "25-26 Playoffs", "DATE": f"2026-06-{10 + n}", "TEAM": "ORL", "OPP": "PHX", "WL": "W",
+           "ROUND": "4", "GAME": str(n), "PLAYER": player, "P": pts, **dict.fromkeys(
+               ("R", "OR", "DR", "A", "S", "B", "TO", "PF", "FGM", "FGA", "3PM", "3PA", "FTM", "FTA"), "0"),
+           "M": m}
+          for n in range(1, 17)
+          for player, m, pts in (("STARTER, SAM", "30", "20"), ("BENCH, BEN", "0", "0"),
+                                 ("SPOT, SID", "10" if n == 1 else "0", "4" if n == 1 else "0"))]
+    cols, built = pipeline.player_seasons(po, Path(td))
+    g = {r[0]: r[cols.index("G")] for r in built}
+    check("only games with minutes count", g == {"Starter, Sam": 16, "Spot, Sid": 1})
+    cols, hof = pipeline.hall_of_fame(Path(td), [], po)
+    hof = {r[0]: dict(zip(cols, r)) for r in hof}
+    check("nor in the HOF table's G", (hof["SPOT, SID"]["G"], hof["BENCH, BEN"]["G"]) == (1, 0))
+    check("he still gets his ring and playoff appearance",
+          (hof["BENCH, BEN"]["RINGS"], hof["BENCH, BEN"]["PLAYOFF_APPS"]) == (1, 1))
+check("a blank M is unknown, not zero", pipeline.played({"M": ""}) and not pipeline.played({"M": "0"}))
 
 print("\nplayer name fixes")
 check("an alias is corrected", pipeline.PLAYER_FIXES["KANTER, ENES"] == "FREEDOM, ENES")
