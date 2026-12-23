@@ -148,6 +148,43 @@ def main():
         T._load_transactions = orig_load
         T._BIRD_LEDGER_CACHE.update({"key": None, "index": {}})
 
+    print("\nbackfilled offer sheets")
+    def hist(date, team, text, id_):
+        return {"id": id_, "type": "sign", "date": date, "description": text,
+                "details": {"player": "p", "team": team, "historical": True}}
+
+    drafted = {"draft_team": "PHX", "draft_year": 2021}
+    offer = hist("2025-07-16", "TOR", "Jalen Suggs has signed a $140,000,000 3+1 PO offer sheet with "
+                 "the Toronto Raptors. The phoenix suns have 48 hours to match", "o")
+
+    def ledger_tenure(ledger, team):
+        T._load_transactions = lambda: ledger
+        try:
+            T._BIRD_LEDGER_CACHE.update({"key": None, "index": {}})
+            return T._bird_tenure("p", team, SEASON, drafted)
+        finally:
+            T._load_transactions = orig_load
+            T._BIRD_LEDGER_CACHE.update({"key": None, "index": {}})
+
+    for text in ("The Phoenix Suns have matched the offer sheet for Jalen Suggs.",
+                 "The Phoenix Suns have elected to match the Raptors offer for Jalen Suggs.",
+                 "The Phoenix Suns match the offer sheet extended to Jalen Suggs.",
+                 offer["description"] + "\n\nThe Phoenix Suns elect to match"):
+        match = hist("2025-07-16", "PHX", text, "m")
+        for ledger in ([offer, match], [match, offer]):  # same day, either file order
+            r = ledger_tenure(ledger, "PHX")
+            check(f"a matched sheet leaves the clock running ({text[-32:]!r})",
+                  (r["tier"], r["seasons"]) == ("QVFA", 5))
+    worded = hist("2025-07-16", "TOR", "Jalen Suggs has signed an offer sheet with the Toronto Raptors. "
+                  "The Phoenix Suns have 48 hours to match the offer sheet.", "w")
+    check("an offer that says 'to match the offer sheet' isn't read as the match",
+          T._matched_historical_offer_ids([worded, match]) == {"w"})
+    r = ledger_tenure([offer], "TOR")
+    check("an unmatched sheet still moves the player", (r["tier"], r["seasons"]) == ("Non-QVFA", 1))
+    later = hist("2025-07-20", "MIA", "Jalen Suggs signs with the Miami Heat. Toronto declined to match", "n")
+    check("a later signing that isn't a match drops nothing",
+          T._matched_historical_offer_ids([offer, later]) == set())
+
     print("\ndeclaration checks")
     bios = {"p": {}}
 

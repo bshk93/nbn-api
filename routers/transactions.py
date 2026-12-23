@@ -2230,6 +2230,45 @@ def _open_offer_sheets() -> list[dict]:
     return open_offers
 
 
+# A backfilled match post: "have matched", "elect(ed) to match", "match the offer
+# sheet". An offer post also says "match" ("have 48 hours to match the offer
+# sheet", "a decision on whether to match") and must not hit.
+_HISTORICAL_MATCH_RE = re.compile(
+    r"\b(?:have|has)\s+matched\b|\belect(?:s|ed)?\s+to\s+match\b|"
+    r"(?<!to )\bmatch(?:es)?\s+the\b[^.\n]*\boffer\b", re.I)
+_HISTORICAL_MATCH_WINDOW_DAYS = 14
+
+
+def _matched_historical_offer_ids(ledger: list[dict]) -> set[str]:
+    """Ids of backfilled offer sheets another team matched.
+
+    The backfill stores an offer sheet as a `sign` with the offering team, and
+    the match as a second `sign` with the player's own team. The first one never
+    happened: read as a signing it moves the player away and back, which
+    restarts a § 3.8 clock that should have run on (Suggs, Bane, Cole Anthony
+    and Aaron Wiggins all read too low until 2026-12-23).
+    """
+    signs: dict[str, list[tuple]] = {}
+    for txn in ledger:
+        details = txn.get("details") or {}
+        if (txn.get("type") == "sign" and details.get("historical") and txn.get("date")
+                and details.get("player") and details.get("team")):
+            text = txn.get("description") or ""
+            signs.setdefault(details["player"], []).append(
+                (datetime.fromisoformat(txn["date"][:10]), details["team"].upper(), txn.get("id"),
+                 bool(_HISTORICAL_MATCH_RE.search(text)), "offer sheet" in text.lower()))
+    matched: set[str] = set()
+    for entries in signs.values():
+        for m_date, m_team, _, is_match, _ in entries:
+            if not is_match:
+                continue
+            for o_date, o_team, o_id, o_is_match, is_offer in entries:
+                if (is_offer and not o_is_match and o_team != m_team
+                        and 0 <= (m_date - o_date).days <= _HISTORICAL_MATCH_WINDOW_DAYS):
+                    matched.add(o_id)
+    return matched
+
+
 def _player_acquisition_index() -> dict[str, list[tuple]]:
     """Per-player acquisition timeline built from the transaction ledger, as
     ``{slug: [(date, kind, team), ...]}`` sorted by date, where `kind` is
@@ -2270,10 +2309,11 @@ def _player_acquisition_index() -> dict[str, list[tuple]]:
         t["id"]: (t.get("details") or {})
         for t in ledger if t.get("type") == "offer_sheet" and t.get("id")
     }
+    matched_offers = _matched_historical_offer_ids(ledger)
     for txn in ledger:
         date = txn.get("date")
         details = txn.get("details") or {}
-        if not date:
+        if not date or txn.get("id") in matched_offers:
             continue
         ttype = txn.get("type")
         if ttype in ("sign", "sign_pick"):

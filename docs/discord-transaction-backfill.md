@@ -1,4 +1,7 @@
-# Discord transaction backfill (in progress)
+# Discord transaction backfill
+
+**State as of 2026-12-23 (session 5):** done except for the short list under
+"Session 5" below. The older counts in this file are history.
 
 Goal: pull historical trade-announcement messages out of the league's old Discord
 channels and log them so they show up on player profiles (`/players?p=slug` ->
@@ -434,6 +437,37 @@ channels hold 25 conversion posts before `LIVE_SIGN_CUTOFF`.
 
 "Pelle Larson" resolved only by fuzzy match (to `larsson-pelle`, correct) and
 was submitted by hand after review.
+
+## Session 5 (2026-12-23): the rest of the trades and signings
+
+- **Trades: 13 entered.** Ten move a 2027+ pick, five have three or more teams
+  (two are both). Only trades moving nothing but already-drafted picks are left
+  out, which is by design. Two use the `swap` asset: 2020-12-29 Trade 59 (2027
+  TOR/PHI 1sts) and 2023-01-26 Trade 67 (2028 BOS/TOR 2nds).
+- **Signings, options and conversions: 180 entered**, through the promoted file.
+- **Match posts that name no player.** In August 2024 five were just "The Utah
+  Jazz elect to match", so the parser had nothing to resolve. Entered by hand:
+  McDaniels (ATL), Nesmith (WAS), Anthony (ATL), Wiggins (UTA), Toppin (LAC).
+- **A matched offer sheet is no longer read as a signing.** The offer is stored
+  as a `sign` with the offering team, so the player seemed to leave and come
+  back, and his Bird clock restarted. `_matched_historical_offer_ids` in
+  `routers/transactions.py` drops the offer when another team's match follows
+  within 14 days. The ledger rows stay as they are.
+- **June option posts belong to the next season.** `_season_from_date` gives a
+  June date the season that is ending. The entries from this session were
+  corrected by hand. **74 older ones are still a season early**: 43 from June
+  2022 (21-22, should be 22-23), 14 from June 2023, 17 from June 2024. Fixing
+  the function changes the submitter's state keys, so a rerun would enter
+  duplicates unless the state file is rekeyed too.
+
+Left out:
+
+- Simons's WAS extension (2025-02-18) and Butler's UTA extension (2025-05-05):
+  `extension` has no `historical` path.
+- "JaJuan" signing with IND, 2024-04-01: nobody could be identified.
+- About 60 players with no page on the site. Several share a surname with
+  someone who has one (Cheick Diallo, Justin Robinson, Chris Smith, Jaylen
+  Martin, Ethan Thompson, Kadary Richmond); don't match those by surname.
 
 ## Open item unrelated to the backfill itself
 
