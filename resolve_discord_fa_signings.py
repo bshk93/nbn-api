@@ -321,6 +321,16 @@ def _season_from_date(date_str: str) -> str:
     return f"{y % 100:02d}-{(y + 1) % 100:02d}" if m >= 7 else f"{(y - 1) % 100:02d}-{y % 100:02d}"
 
 
+def _option_season(stated: str, date_str: str) -> str:
+    """The season an option decision is for: `stated` (from the post, "" when it
+    names none), but never one that is already over. By June the season is
+    played, so the decision is for the next one, whatever the post says: the
+    June 2022 posts all read "2021-22 team option" and meant 22-23."""
+    season = stated or _season_from_date(date_str)
+    y, m = int(date_str[:4]), int(date_str[5:7])
+    return max(season, f"{y % 100:02d}-{(y + 1) % 100:02d}") if m >= 6 else season
+
+
 # A signing clause can name more than one player: "sign Reggie Perry and
 # Immanuel Quickley", "sign Killian Tillie and Josh Hall to rookie scale
 # deals", "signing Jordan Nwora (pick 48) and Markus Howard(pick 51)", or --
@@ -414,7 +424,7 @@ def resolve_options(content: str, date: str, name_map: dict, by_last: dict) -> l
     for m in TEAM_OPTION_DUAL_RE.finditer(content):
         decision = "accept" if m.group("decision").lower().startswith("accept") else "decline"
         ym = EXPLICIT_YEAR_RE.search(content[m.start():m.end() + 20])
-        year = _season_str(ym.group(1), ym.group(2)) if ym else _season_from_date(date)
+        year = _option_season(_season_str(ym.group(1), ym.group(2)) if ym else "", date)
         for pgroup in ("p1", "p2"):
             slug, note = resolve_player(m.group(pgroup), name_map, by_last)
             out.append({
@@ -429,7 +439,7 @@ def resolve_options(content: str, date: str, name_map: dict, by_last: dict) -> l
             continue
         decision = "accept" if m.group("decision").lower().startswith("accept") else "decline"
         year_range = m.group("year") or m.group("season_year")
-        year = _season_str_from_range(year_range) if year_range else _season_from_date(date)
+        year = _option_season(_season_str_from_range(year_range) if year_range else "", date)
         for raw_player in _split_players(m.group("p_list")):
             slug, note = resolve_player(raw_player, name_map, by_last)
             out.append({
@@ -444,7 +454,7 @@ def resolve_options(content: str, date: str, name_map: dict, by_last: dict) -> l
             continue
         decision = "accept" if m.group("decision").lower().startswith("accept") else "decline"
         slug, note = resolve_player(m.group("player"), name_map, by_last)
-        year = _season_str_from_range(m.group("year")) if m.group("year") else _season_from_date(date)
+        year = _option_season(_season_str_from_range(m.group("year")) if m.group("year") else "", date)
         out.append({
             "kind": "option", "slug": slug, "note": note,
             "raw_player": m.group("player").strip(),
@@ -458,7 +468,7 @@ def resolve_options(content: str, date: str, name_map: dict, by_last: dict) -> l
             continue
         decision = "accept" if m.group("decision").lower().startswith("accept") else "decline"
         slug, note = resolve_player(m.group("player"), name_map, by_last)
-        year = _season_str_from_range(m.group("year")) if m.group("year") else _season_from_date(date)
+        year = _option_season(_season_str_from_range(m.group("year")) if m.group("year") else "", date)
         out.append({
             "kind": "option", "slug": slug, "note": note,
             "raw_player": m.group("player").strip(),
@@ -475,7 +485,7 @@ def resolve_options(content: str, date: str, name_map: dict, by_last: dict) -> l
         if m:
             slug, note = resolve_player(m.group("player"), name_map, by_last)
             ym = EXPLICIT_YEAR_RE.search(line)
-            year = _season_str(ym.group(1), ym.group(2)) if ym else _season_from_date(date)
+            year = _option_season(_season_str(ym.group(1), ym.group(2)) if ym else "", date)
             out.append({
                 "kind": "option", "slug": slug, "note": note,
                 "raw_player": m.group("player").strip(),
@@ -486,7 +496,7 @@ def resolve_options(content: str, date: str, name_map: dict, by_last: dict) -> l
         if m:
             slug, note = resolve_player(m.group("player"), name_map, by_last)
             ym = EXPLICIT_YEAR_RE.search(line)
-            year = _season_str(ym.group(1), ym.group(2)) if ym else _season_from_date(date)
+            year = _option_season(_season_str(ym.group(1), ym.group(2)) if ym else "", date)
             out.append({
                 "kind": "option", "slug": slug, "note": note,
                 "raw_player": m.group("player").strip(),

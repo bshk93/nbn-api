@@ -453,12 +453,12 @@ was submitted by hand after review.
   back, and his Bird clock restarted. `_matched_historical_offer_ids` in
   `routers/transactions.py` drops the offer when another team's match follows
   within 14 days. The ledger rows stay as they are.
-- **June option posts belong to the next season.** `_season_from_date` gives a
-  June date the season that is ending. The entries from this session were
-  corrected by hand. **74 older ones are still a season early**: 43 from June
-  2022 (21-22, should be 22-23), 14 from June 2023, 17 from June 2024. Fixing
-  the function changes the submitter's state keys, so a rerun would enter
-  duplicates unless the state file is rekeyed too.
+- **June option posts belong to the next season.** The parser gave a June post
+  the season that was ending, or believed a June 2022 post that said "2021-22".
+  `_option_season` now never returns a season that is over. The 74 options
+  already filed a season early (43 from June 2022, 14 from June 2023, 17 from
+  June 2024) were corrected in the ledger the same day, and their records in
+  the resolved and submitted files were rekeyed, so a rerun enters nothing.
 
 Left out:
 
