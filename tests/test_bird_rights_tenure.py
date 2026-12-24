@@ -129,6 +129,22 @@ def main():
     with_events([("2025-06-30", "sign", "MIL")])
     check("the contract start agrees", T._contract_start("p", "MIL", {})["season"] == "25-26")
 
+    # Draft rights are not a contract, so a stashed pick has no service.
+    rights = {"draft_team": "SAS", "draft_year": 2022, "type": "draft-rights"}
+    stashed = [("2022-06-21", "trade", "MIL"), ("2022-09-25", "stash", "MIL")]
+    t = tenure(stashed, "MIL", rights)
+    check("unsigned draft rights build no tenure", t["tier"] == "Non-QVFA" and t["seasons"] == 0)
+    check("...held by the team they were traded to", t["terminal_team"] == "MIL")
+    check("...the same with no stash on file",
+          tenure([], "SAS", rights)["seasons"] == 0)
+    with_events(stashed)
+    check("...and no contract has started", T._contract_start("p", "MIL", rights)["season"] is None)
+    signed = {**rights, "type": "player"}
+    t = tenure(stashed + [("2025-07-10", "sign", "MIL")], "MIL", signed)
+    check("a stashed pick's clock starts when they sign", t["seasons"] == 1)
+    t = tenure(stashed + [("2023-07-10", "sign", "MIL"), ("2025-07-10", "sign", "MIL")], "MIL", signed)
+    check("...and a later re-signing continues it", t["seasons"] == 3)
+
     check("no records at all -> unknown, not Non-QVFA",
           tenure([], "BOS")["tier"] is None)
 

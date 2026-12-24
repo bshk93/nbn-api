@@ -2313,8 +2313,9 @@ def _player_acquisition_index() -> dict[str, list[tuple]]:
     ``{slug: [(date, kind, team), ...]}`` sorted by date, where `kind` is
     "sign" (starts a new tenure clock), "trade" (carries the clock to a new
     team), "release" (breaks it), "convert" (a two-way conversion: starts a
-    new contract for `_contract_start`, never a Bird clock) or "extension"
-    (§ 4.5 trade-freeze lookup only — see below).
+    new contract for `_contract_start`, never a Bird clock), "stash" (still
+    unsigned, so no clock has started yet) or "extension" (§ 4.5 trade-freeze
+    lookup only — see below).
 
     Cached against the ledger file's (mtime, size): the simulator revalidates
     on a 250ms debounce while the user types, and re-parsing a ~2MB
@@ -2376,6 +2377,9 @@ def _player_acquisition_index() -> dict[str, list[tuple]]:
             # agency, so § 3.8 tenure runs on and `_bird_tenure` skips it.
             if details.get("player") and details.get("team"):
                 index.setdefault(details["player"], []).append((date, "convert", details["team"].upper()))
+        elif ttype == "stash":
+            if details.get("player"):
+                index.setdefault(details["player"], []).append((date, "stash", (details.get("team") or "").upper()))
         elif ttype in ("offer_sheet", "offer_sheet_decision"):
             # A RESOLVED offer sheet is a signing, and § 3.8 has to see it. It
             # didn't until 2026-08-08, which silently stranded every player who
@@ -2469,9 +2473,15 @@ def _bird_tenure(slug: str, team: str, season: str, bio: dict) -> dict:
     terminal: Optional[str] = None
     basis = "unknown"
     evidence = ""
+    # Drafted but not under contract. § 3.8 counts service, so holding a
+    # player's draft rights builds none: a stashed pick's clock starts at the
+    # first signing, not the draft.
+    unsigned = False
     for date, kind, ev_team in events:
-        if kind in ("sign", "draft"):
-            if terminal == ev_team and start_season is not None:
+        if kind == "stash":
+            unsigned = True
+        elif kind in ("sign", "draft"):
+            if terminal == ev_team and start_season is not None and not unsigned:
                 # Re-signing with your own team CONTINUES the clock. § 3.8 is
                 # explicitly about "a team re-signing their own free agents",
                 # and rights accrue while the player "remains with the same
@@ -2485,6 +2495,7 @@ def _bird_tenure(slug: str, team: str, season: str, bio: dict) -> dict:
                 basis = "ledger" if kind == "sign" else "draft"
                 evidence = (f"signed with {ev_team} on {date}" if kind == "sign"
                             else f"drafted by {ev_team} in {date[:4]}")
+                unsigned = False
         elif kind == "trade":
             if terminal is not None:
                 terminal = ev_team      # clock start unchanged — rights travel (§ 6.2)
@@ -2514,6 +2525,9 @@ def _bird_tenure(slug: str, team: str, season: str, bio: dict) -> dict:
                 "terminal_team": terminal}
 
     seasons = max(0, _season_start(season) - _season_start(start_season))
+    if unsigned or bio.get("type") == "draft-rights":
+        seasons = 0
+        evidence += ", not signed yet"
     tier = "QVFA" if seasons >= 3 else "EQVFA" if seasons >= 2 else "Non-QVFA"
     return {"tier": tier, "seasons": seasons, "basis": basis,
             "evidence": evidence, "terminal_team": terminal}
@@ -2560,6 +2574,9 @@ def _contract_start(slug: str, team: str, bio: dict) -> dict:
             start_season, terminal, basis = None, None, "unknown"
             evidence = f"released on {date}"
 
+    if bio.get("type") == "draft-rights":
+        return {"season": None, "basis": "unknown",
+                "evidence": evidence + ", not signed yet" if evidence else "not signed yet"}
     if start_season is None or terminal != team:
         return {"season": None, "basis": basis,
                 "evidence": evidence or "no signing, trade or draft record on file"}
