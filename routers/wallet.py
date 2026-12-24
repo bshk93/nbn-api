@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import math
 import os
 import threading
 from datetime import datetime, timezone
@@ -165,6 +166,16 @@ def balance(member: str) -> float:
     return float(balances().get(member, 0.0))
 
 
+def clean_amount(amount: float) -> float:
+    """An NB¥ amount a member typed, in whole cents. Refuses (422) NaN, infinity
+    and anything that rounds to nothing. Call it before the amount is used for
+    anything: a stake of 0.004 cost nothing and still paid out, and every
+    comparison with NaN is False, so it gets past caps and balance checks."""
+    if not math.isfinite(amount) or round(amount, 2) <= 0:
+        raise HTTPException(status_code=422, detail="Amount must be at least NB¥0.01")
+    return round(amount, 2)
+
+
 def post(lines: list[dict], *, allow_negative: bool = False) -> dict[str, float]:
     """Apply several movements atomically. Each line is
     `{member, delta, kind, reason, ref?, via?}`. Either every line lands or none does.
@@ -182,6 +193,10 @@ def post(lines: list[dict], *, allow_negative: bool = False) -> dict[str, float]
         require_enabled(ln["kind"])
         if not isinstance(ln["delta"], (int, float)) or ln["delta"] == 0:
             raise ValueError(f"bad delta in {ln!r}")
+        # A NaN balance would pass every later overdraft check; a debit that
+        # rounds to zero would hand over whatever it paid for.
+        if not math.isfinite(ln["delta"]) or (ln["delta"] < 0 and round(ln["delta"], 2) == 0):
+            raise HTTPException(status_code=422, detail="Amount must be at least NB¥0.01")
     ts = datetime.now(timezone.utc).isoformat()
     with lock:
         bal = balances()

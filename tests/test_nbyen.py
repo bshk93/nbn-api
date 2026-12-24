@@ -121,6 +121,13 @@ except HTTPException as e:
 check("a paused kind is a 423", ok)
 check("try_credit on a paused kind pays nothing and doesn't raise",
       wallet.try_credit("Ann", 5, "perry", "x") == (0.0, 1000))
+for bad in (float("nan"), float("-inf"), -0.004):
+    try:
+        give("Ann", bad)
+        ok = False
+    except HTTPException as e:
+        ok = e.status_code == 422
+    check(f"a post of {bad} is a 422 and moves nothing", ok and B("Ann") == 1000)
 check("every line carries a kind", all("kind" in r for r in wallet.read_ledger()))
 check("balances equal the ledger summed", consistent())
 
@@ -141,6 +148,11 @@ give("Ben", 1000)
 r = c.post(f"/api/bets/{bet['id']}/wager", json={"option_id": home, "amount": 250}, headers=H("Ann"))
 check("a wager over the per-bet cap is refused", r.status_code == 422 and B("Ann") == 1000)
 check("the cap is 200", bets.NBY_MAX_WAGER == 200)
+for bad in ("0.004", "NaN", "Infinity", "-Infinity", "-5", "0"):
+    r = c.post(f"/api/bets/{bet['id']}/wager", content='{"option_id": "%s", "amount": %s}' % (home, bad),
+               headers={**H("Ann"), "Content-Type": "application/json"})
+    check(f"a stake of {bad} is refused and leaves no wager",
+          r.status_code == 422 and B("Ann") == 1000 and not bets._load_bets()[-1]["wagers"])
 c.post(f"/api/bets/{bet['id']}/wager", json={"option_id": home, "amount": 100}, headers=H("Ann"))
 c.post(f"/api/bets/{bet['id']}/wager", json={"option_id": away, "amount": 60}, headers=H("Ben"))
 check("wagers are debited", B("Ann") == 900 and B("Ben") == 940)

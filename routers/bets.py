@@ -321,8 +321,7 @@ def create_bet(body: BetCreate, info: dict = Depends(require_role("bookie"))):
 
 @router.post("/api/bets/{bet_id}/wager")
 def place_wager(bet_id: str, body: WagerIn, info: dict = Depends(get_token_info)):
-    if body.amount <= 0:
-        raise HTTPException(status_code=422, detail="amount must be positive")
+    body.amount = wallet.clean_amount(body.amount)
     with _bets_lock:
         bets     = _load_bets()
         bet      = next((b for b in bets if b["id"] == bet_id), None)

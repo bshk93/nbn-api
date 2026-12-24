@@ -33,6 +33,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fastapi import HTTPException  # noqa: E402
+import routers.wallet as wallet  # noqa: E402
 import routers.invest as inv  # noqa: E402
 import routers.league_time as league_time  # noqa: E402
 import routers.schedule as schedule  # noqa: E402
@@ -68,6 +69,7 @@ def _post(member, delta, reason, ref=None):
 
 
 inv.wallet = SimpleNamespace(
+    clean_amount=wallet.clean_amount,
     enabled=lambda kind: True, require_enabled=lambda kind: None,
     balances=lambda: dict(BAL), balance=lambda m: BAL.get(m, 0.0),
     debit=lambda m, amt, kind, reason, ref=None: _post(m, -amt, reason, ref),
@@ -291,6 +293,22 @@ BAL["alice"] = 1000
 inv.short_shares(body(team="BOS", nbyen=500), ME)
 pos = inv._load_holdings()["alice"]["BOS"]["short"]
 check("a short can't be worth less than zero", inv._short_equity(pos["shares"], pos["avg_open_price"], pos["avg_open_price"] * 3) == 0)
+
+print("\nAmounts that aren't amounts")
+reset_market()
+BAL["alice"] = 1000
+inv.buy_shares(body(team="BOS", nbyen=100), ME)
+held, bal = inv._load_holdings(), BAL["alice"]
+for label, fn, kw in [("a NaN buy", inv.buy_shares, {"nbyen": float("nan")}),
+                      ("a sub-cent buy", inv.buy_shares, {"nbyen": 0.004}),
+                      ("a NaN sale", inv.sell_shares, {"shares": float("nan")})]:
+    try:
+        fn(body(team="BOS", **kw), ME)
+        ok = False
+    except HTTPException as e:
+        ok = e.status_code in (400, 422)
+    check(f"{label} is refused and changes nothing",
+          ok and inv._load_holdings() == held and BAL["alice"] == bal)
 
 print("\nOld trades")
 reset_market()

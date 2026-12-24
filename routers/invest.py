@@ -34,6 +34,7 @@ no counterparty: profit is minted and losses are burned. The rules:
 import csv
 import io
 import json
+import math
 import threading
 from datetime import datetime, timezone
 from typing import Optional
@@ -981,7 +982,7 @@ def _open_position(body, info: dict, side: str) -> dict:
         raise HTTPException(status_code=400, detail="No price data for team")
     _check_ticker_open(team, prices_hist)
 
-    amount = round(body.nbyen, 2)
+    amount = wallet.clean_amount(body.nbyen)
     fee    = _fee(amount)
     shares = amount / price
     member = info["name"]
@@ -1027,7 +1028,7 @@ def _close_position(body, info: dict, side: str) -> dict:
     team = body.team.upper()
     if team not in VALID_TEAMS and team not in INDEX_META:
         raise HTTPException(status_code=400, detail="Unknown team or index")
-    if body.shares <= 0:
+    if not math.isfinite(body.shares) or body.shares <= 0:
         raise HTTPException(status_code=400, detail="Shares must be positive")
     _check_market_open()
 
