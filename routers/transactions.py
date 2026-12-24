@@ -717,7 +717,8 @@ def _apply_offer_sheet(details: OfferSheetDetails, txn_date: str, info: dict,
     # count is a proxy — this doesn't check that each year is actually
     # guaranteed (see `guaranteed`/NON_GTD), same manual-review caveat as the
     # minimum-contract cap-hit check above.
-    if len(details.contract.salaries) < 2:
+    holds = details.contract.cap_holds or {}
+    if sum(1 for y in details.contract.salaries if holds.get(y) not in _FA_HOLD_TYPES) < 2:
         raise HTTPException(status_code=422, detail="Offer sheet must cover at least 2 guaranteed years (§ 3.15)")
 
     # Only one live offer per player: § 3.15 gives the incumbent 48 hours to
@@ -4042,8 +4043,9 @@ def _check_minimum_salary(contract, player: str, bios: dict, season: str,
     if contract.type == "two-way":
         return None
     check_name = "minimum_salary"
-    is_one_year_min = signing_method == "minimum" and len(contract.salaries or {}) == 1
-    one_year = _is_one_year_deal(contract.salaries, getattr(contract, "cap_holds", None))
+    holds = getattr(contract, "cap_holds", None) or {}
+    one_year = _is_one_year_deal(contract.salaries, holds)
+    is_one_year_min = signing_method == "minimum" and one_year
     proration = _minimum_proration(txn_date) if one_year else None
     # In-season, but the days can't be counted: no schedule for that league
     # year, or the signing came after its last game.
@@ -4053,6 +4055,8 @@ def _check_minimum_salary(contract, player: str, bios: dict, season: str,
                  and not (bounds and txn_date <= bounds[1]))
 
     for yr, raw in sorted((contract.salaries or {}).items()):
+        if holds.get(yr) in _FA_HOLD_TYPES:
+            continue        # the hold's amount, not a contract year
         full_floor = _min_salary_floor(yr, cap_levels)
         if not full_floor:
             continue        # no scale configured at or before this season
@@ -4158,7 +4162,8 @@ def _check_minimum_contract_cap_hit(details: SignDetails, bios: dict, season: st
     if details.signing_method != "minimum":
         return None
     salaries = details.contract.salaries or {}
-    if len(salaries) != 1 or season not in salaries:
+    if (not _is_one_year_deal(salaries, details.contract.cap_holds)
+            or season not in salaries):
         return None
     expected = _one_year_min_cap_hit(bios.get(details.player, {}), season, cap_levels,
                                      details.contract)

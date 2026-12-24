@@ -916,8 +916,9 @@ def _check_contract_raises(
         pct = 0.08 if bird_pct else 0.05
     pct_label = f"{pct * 100:.0f}%"
 
-    _HOLD_TYPES = {"UFA", "RFA", "PLAYER_OPT", "TEAM_OPT"}
-    hold_years = {yr for yr, ht in (contract.cap_holds or {}).items() if ht in _HOLD_TYPES}
+    # Only a UFA/RFA season is outside the deal. An option year is a year of
+    # it: until 2026-12-24 those were skipped too, so any salary cleared.
+    hold_years = {yr for yr, ht in (contract.cap_holds or {}).items() if ht in _FA_HOLD_TYPES}
 
     years = sorted(
         (yr for yr in contract.salaries if yr >= cur_season and yr not in hold_years),
@@ -1409,11 +1410,15 @@ def _is_exempt_minimum_contract(slug: str, season: str, bios: dict) -> bool:
     available for players signed through this system — a historical/
     backfilled deal has no `contracts` entry, so it's conservatively treated
     as non-exempt (no regression from before this existed).
+
+    A trailing UFA/RFA season carries the hold, not a contract year, so it
+    isn't counted.
     """
     for entry in (bios.get(slug, {}).get("contracts") or []):
         salaries = entry.get("salaries") or {}
         if season in salaries and entry.get("signing_method") == "minimum":
-            return len(salaries) <= 2
+            holds = entry.get("cap_holds") or {}
+            return sum(1 for y in salaries if holds.get(y) not in _FA_HOLD_TYPES) <= 2
     return False
 
 

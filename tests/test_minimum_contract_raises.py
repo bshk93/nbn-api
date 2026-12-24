@@ -218,6 +218,18 @@ def main():
           run({"26-27": 30_000_000, "27-28": 71_000_000}, bio=VET,
               holds={"27-28": "UFA"}) is None)
 
+    print("\nan option year is held to the ladder")
+    for tag in ("PLAYER_OPT", "TEAM_OPT"):
+        r = run({"26-27": 2_100_000, "27-28": 40_000_000}, bio=VET, holds={"27-28": tag})
+        check(f"$2.1M into a $40M {tag} is an error", r is not None and not r.passed)
+        check(f"a 5% raise into a {tag} is fine",
+              run({"26-27": 10_000_000, "27-28": 10_500_000}, bio=VET, holds={"27-28": tag}) is None)
+    r = run({"26-27": 10_000_000, "27-28": 10_500_000, "28-29": 15_750_000}, bio=VET,
+            holds={"27-28": "PLAYER_OPT", "28-29": "UFA"})
+    check("the hold after an option year still isn't a step", r is None)
+    r = run({"26-27": SCALE["0"], "27-28": SCALE["1"]}, bio=ROOKIE, holds={"27-28": "TEAM_OPT"})
+    check("a minimum deal's option year still follows the scale", r is not None and r.passed)
+
     print("\n" + ("=" * 40))
     if FAILS:
         print(f"FAILED: {FAILS}")

@@ -64,6 +64,17 @@ def test_pure_function():
     check("1-year minimum contract is exempt",
           tx._is_exempt_minimum_contract("p", "26-27", bios_1yr) is True)
 
+    held = {"p": {"contracts": [
+        {"signing_method": "minimum",
+         "salaries": {"26-27": "$2,449,421", "27-28": "$2,664,402", "28-29": "$3,463,723"},
+         "cap_holds": {"27-28": "PLAYER_OPT", "28-29": "UFA"}},
+    ]}}
+    check("2 years plus a hold season is still a 2-year deal",
+          tx._is_exempt_minimum_contract("p", "26-27", held) is True)
+    held["p"]["contracts"][0]["cap_holds"]["28-29"] = "TEAM_OPT"
+    check("...but a third year on an option counts",
+          tx._is_exempt_minimum_contract("p", "26-27", held) is False)
+
     bios_2yr = {"p": {"contracts": [
         {"signing_method": "minimum", "salaries": {"26-27": "$3,066,143", "27-28": "$3,450,720"}},
     ]}}
