@@ -138,11 +138,14 @@ class ReleaseDetails(BaseModel):
     # Stretch provision (rulebook §5.1 method 2): spread the total remaining
     # dead-cap obligation evenly across this many seasons starting at the
     # release season, instead of the default original-payment-schedule method.
-    # The rulebook formula is (2 * remaining contract years) + 1, but this is
-    # taken as an explicit input rather than auto-derived, since "remaining
-    # years" is ambiguous across NON_GTD/option contracts — the submitter
-    # states the stretch length the team actually elected.
+    # Only (2 * remaining contract years) + 1 is legal; `_validate_release`
+    # refuses any other length.
     stretch_years: Optional[int] = None
+
+
+class ReleaseValidateInput(ReleaseDetails):
+    # The office can date a release back; the schedule follows that date.
+    txn_date: Optional[str] = None
 
 
 class RenounceDetails(BaseModel):

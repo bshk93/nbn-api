@@ -38,7 +38,7 @@ MODULES = [
     "test_game_starters", "test_sixth_man", "test_on_this_day", "test_player_insights",
     "test_players_slugs_filter", "test_playoff_odds", "test_fair_value",
     "test_drive_backup", "test_declared_experience", "test_years_of_service",
-    "test_two_way_release", "test_trade_releases", "test_signing_releases",
+    "test_two_way_release", "test_release_dead_cap", "test_trade_releases", "test_signing_releases",
     "test_apply_extension", "test_extension_trade_freeze", "test_trade_locks", "test_nbnfl",
     "test_signing_books", "test_split_players", "test_trc_discord", "test_injuries",
     "test_tetris", "test_quadrants", "test_headshots", "test_tweets", "test_js_mirrors", "test_tradeblock_names", "test_private_writes", "test_ratings_changes_race", "test_txn_package", "test_create_player_lock", "test_migrate_dead_type", "test_arenas",

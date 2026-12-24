@@ -49,7 +49,7 @@ from .constants import (
     DATA_DIR, CAP_LEVELS_FILE, TRANSACTIONS_FILE, VALID_TEAMS,
     _txn_lock, _deadcap_lock,
 )
-from .storage import read_csv, write_csv, _season_for_date
+from .storage import read_csv, write_csv, _parse_dollar, _season_for_date
 from .auth import get_token_info, require_role, has_role, _resolve_token
 from .players import load_player_bios
 from .roster_picks import load_team_state
@@ -432,7 +432,8 @@ def _apply_waiver_transfer(release_txn: dict, claim: dict, txn_date: str, info: 
     `_apply_sign` (spec § 4 step 4) — reuses its roster/bio write and its
     mle-bucket/hard-cap bookkeeping rather than duplicating that logic. Then
     reverses the releasing team's dead cap: the obligation is now the
-    claiming team's, not theirs."""
+    claiming team's, not theirs. Only this release's share comes off, since the
+    row can also hold what they owe him from an earlier one."""
     d = release_txn["details"]
     player = d["player"]
     old_team = d["team"]
@@ -451,8 +452,16 @@ def _apply_waiver_transfer(release_txn: dict, claim: dict, txn_date: str, info: 
     if dc_path.exists():
         with _deadcap_lock:
             headers, rows = read_csv(dc_path)
-            rows = [r for r in rows if r.get("SLUG", "").strip() != player]
-            write_csv(dc_path, headers, rows)
+            kept = []
+            for r in rows:
+                if r.get("SLUG", "").strip() == player:
+                    for season, amount in (d.get("dead_cap") or {}).items():
+                        left = _parse_dollar(r.get(season) or "") - _parse_dollar(amount)
+                        r[season] = f"${left:,}" if left > 0 else ""
+                    if not any(_parse_dollar(v or "") for k, v in r.items() if k != "SLUG"):
+                        continue
+                kept.append(r)
+            write_csv(dc_path, headers, kept)
 
 
 def _log_waiver_clear(release_txn: dict, outcome: str, info: dict, *,

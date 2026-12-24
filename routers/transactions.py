@@ -71,7 +71,7 @@ from .txn.rules import (  # noqa: F401
 from .txn.models import (  # noqa: F401
     CheckResult, ContractIn, SignDetails, ExtensionDetails,
     PickIn, PickDetails, TransactionIn, OptionDetails,
-    GuaranteeDetails, ReleaseDetails, RenounceDetails, RescindRenounceDetails,
+    GuaranteeDetails, ReleaseDetails, ReleaseValidateInput, RenounceDetails, RescindRenounceDetails,
     QualifyingOfferDetails, AcceptQualifyingOfferDetails, OfferSheetDetails, OfferSheetDecisionDetails,
     VoidPlayerDetails, StashDetails, SetHardCapDetails, ConvertTwoWayDetails,
     SignPickDetails, TradeAsset, TradeTransfer, TradeIn,
@@ -304,6 +304,75 @@ def _apply_guarantee(details: GuaranteeDetails, info: dict) -> Optional[str]:
     return team
 
 
+def _release_dead_cap(bio: dict, cur_season: str, txn_date: str) -> dict[str, str]:
+    """§ 5.2: what the team still owes a released player, by season, on the
+    contract's own payment schedule."""
+    holds_map = bio.get("cap_holds") or {}
+    guaranteed = bio.get("guaranteed") or {}
+    guarantee_dates = bio.get("guarantee_dates") or {}
+    dead_cap: dict[str, str] = {}
+    for season, salary in (bio.get("salaries") or {}).items():
+        if season < cur_season:
+            continue
+        hold_type = holds_map.get(season)
+        if hold_type in ("TEAM_OPT", "UFA", "RFA"):
+            continue
+        if hold_type == "NON_GTD":
+            schedule = (bio.get("guarantee_schedule") or {}).get(season)
+            if schedule:
+                dead = _dead_cap_from_schedule(schedule, salary, txn_date)
+                if dead:
+                    dead_cap[season] = dead
+            else:
+                gtd_date = guarantee_dates.get(season)
+                if gtd_date and txn_date >= gtd_date:
+                    dead_cap[season] = salary
+                elif guaranteed.get(season):
+                    dead_cap[season] = guaranteed[season]
+            continue
+        dead_cap[season] = guaranteed.get(season, salary)
+    # A two-way's $0 years leave no dead cap, and a $0 row in the deadcap CSV
+    # would only be noise (§ 2.2).
+    return {s: v for s, v in dead_cap.items() if _parse_dollar(v)}
+
+
+def _stretch_length(dead_cap: dict[str, str]) -> int:
+    """§ 5.1: double the remaining contract years, plus one. The years counted
+    are the ones the team owes money on."""
+    return 2 * len(dead_cap) + 1
+
+
+def _stretched_dead_cap(dead_cap: dict[str, str], cur_season: str, years: int) -> dict[str, str]:
+    """§ 5.1's stretch: the same total spread evenly over `years` seasons from
+    the release season. The rounding remainder lands on the last one."""
+    total = sum(_parse_dollar(v) for v in dead_cap.values())
+    if total <= 0:
+        return dead_cap
+    per_year = total // years
+    out: dict[str, str] = {}
+    season = cur_season
+    for i in range(years):
+        out[season] = f"${total - per_year * (years - 1) if i == years - 1 else per_year:,}"
+        season = _season_after(season)
+    return out
+
+
+def _release_fact_sheet(player: str, ctx: dict) -> dict:
+    """Both § 5.1 payment schedules, season by season, for the release forms."""
+    season = ctx["cur_season"]
+    owed = _release_dead_cap(ctx["bios"].get(player) or {}, season, ctx["txn_date"])
+    years = _stretch_length(owed)
+    return {
+        "season": season,
+        "remaining_years": len(owed),
+        "total": sum(_parse_dollar(v) for v in owed.values()),
+        "original": {s: _parse_dollar(v) for s, v in sorted(owed.items())},
+        "stretch_years": years if owed else None,
+        "stretch": {s: _parse_dollar(v)
+                    for s, v in _stretched_dead_cap(owed, season, years).items()} if owed else {},
+    }
+
+
 def _apply_release(details: ReleaseDetails, txn_date: str, info: dict) -> tuple[str, dict, str, dict]:
     """Removes player from roster, converts guaranteed salary to dead cap.
     Returns (team, dead_cap, terminated_salary, snapshot).
@@ -335,51 +404,11 @@ def _apply_release(details: ReleaseDetails, txn_date: str, info: dict) -> tuple[
     guaranteed = bio.get("guaranteed", {})
     guarantee_dates = bio.get("guarantee_dates", {})
 
-    dead_cap: dict[str, str] = {}
-    for season, salary in bio.get("salaries", {}).items():
-        if season < cur_season:
-            continue
-        hold_type = holds_map.get(season)
-        if hold_type in ("TEAM_OPT", "UFA", "RFA"):
-            continue
-        if hold_type == "NON_GTD":
-            schedule = bio.get("guarantee_schedule", {}).get(season)
-            if schedule:
-                dead = _dead_cap_from_schedule(schedule, salary, txn_date)
-                if dead:
-                    dead_cap[season] = dead
-            else:
-                gtd_date = guarantee_dates.get(season)
-                if gtd_date and txn_date >= gtd_date:
-                    dead_cap[season] = salary
-                elif guaranteed.get(season):
-                    dead_cap[season] = guaranteed[season]
-            continue
-        dead_cap[season] = guaranteed.get(season, salary)
-    # A two-way's $0 years leave no dead cap, and a $0 row in the deadcap CSV
-    # would only be noise (§ 2.2).
-    dead_cap = {s: v for s, v in dead_cap.items() if _parse_dollar(v)}
-
-    # Stretch provision (§5.1 method 2): re-flatten the same total obligation
-    # computed above evenly across `stretch_years` seasons starting at the
-    # release season, instead of the original per-season payment schedule.
-    if details.stretch_years:
-        total = sum(_parse_dollar(v) for v in dead_cap.values())
-        if total > 0:
-            n = details.stretch_years
-            per_year = total // n
-            seasons = []
-            s = cur_season
-            for _ in range(n):
-                seasons.append(s)
-                s = _season_after(s)
-            stretched: dict[str, str] = {}
-            running = 0
-            for i, season in enumerate(seasons):
-                amt = total - running if i == n - 1 else per_year
-                running += amt
-                stretched[season] = f"${amt:,}"
-            dead_cap = stretched
+    dead_cap = _release_dead_cap(bio, cur_season, txn_date)
+    if details.stretch_years is not None:
+        if details.stretch_years < 1:
+            raise HTTPException(status_code=422, detail="A stretch must cover at least one season.")
+        dead_cap = _stretched_dead_cap(dead_cap, cur_season, details.stretch_years)
 
     # Preserve earnings history: keep every season already played (<= cur_season)
     # plus any future season that's guaranteed (the player still collects it, as
@@ -417,8 +446,15 @@ def _apply_release(details: ReleaseDetails, txn_date: str, info: dict) -> tuple[
                 _, dc_rows = read_csv(dc_path)
             else:
                 dc_rows = []
-            dc_rows = [r for r in dc_rows if r.get("SLUG", "").strip() != details.player]
-            dc_rows.append({"SLUG": details.player, **dead_cap})
+            # Added to what the team already owes him from an earlier release,
+            # never written over it.
+            owed = next((r for r in dc_rows if r.get("SLUG", "").strip() == details.player), None)
+            if owed is None:
+                dc_rows.append({"SLUG": details.player, **dead_cap})
+            else:
+                for season, amount in dead_cap.items():
+                    prior = _parse_dollar(owed.get(season) or "")
+                    owed[season] = f"${prior + _parse_dollar(amount):,}" if prior else amount
             season_keys = sorted({
                 k for row in dc_rows for k in row
                 if k != "SLUG" and re.fullmatch(r'\d{2}-\d{2}', k)
@@ -4377,6 +4413,26 @@ def _validate_release(details: ReleaseDetails, ctx: dict) -> list[CheckResult]:
         check="release_eligible", passed=True,
         message=f"{name} is under contract through {max(real_contract_years)} — releasable under § 5.1.",
     ))
+
+    if details.stretch_years is not None:
+        owed = _release_dead_cap(bio, cur_season, ctx["txn_date"])
+        allowed = _stretch_length(owed)
+        if not owed:
+            checks.append(CheckResult(
+                check="stretch_length", passed=False, level="error",
+                message=f"{name} is owed nothing after a release, so there is nothing to stretch (§ 5.1).",
+            ))
+        elif details.stretch_years != allowed:
+            checks.append(CheckResult(
+                check="stretch_length", passed=False, level="error",
+                message=(f"A stretch of {name}'s deal must run {allowed} seasons, not {details.stretch_years}: "
+                         f"{len(owed)} remaining, doubled, plus one (§ 5.1)."),
+            ))
+        else:
+            checks.append(CheckResult(
+                check="stretch_length", passed=True,
+                message=f"{len(owed)} remaining, doubled, plus one: a {allowed}-season stretch (§ 5.1).",
+            ))
 
     after = _standard_count_after_departure(team, bios.get(details.player) or {})
     if after < ROSTER_CHARGE_MIN:
@@ -8560,16 +8616,18 @@ def self_option(body: SelfOptionIn, info: dict = Depends(get_token_info)):
 
 
 @router.post("/api/validate/release")
-def validate_release(body: ReleaseDetails):
+def validate_release(body: ReleaseValidateInput):
     """Non-mutating § 5.1 check of a release. Shares `_validate_release` with
     `POST /api/transactions` and `POST /api/self/release`. Public, no auth,
-    same terms as `/api/validate/renounce`. No fact sheet: dead cap can only
-    hold a team's cap number flat or lower it, so there's no cap-room
-    figure that would tell a different story than the check messages do."""
+    same terms as `/api/validate/renounce`. The fact sheet is the dead cap by
+    season under each payment method, from the code the release itself runs."""
     ctx = _validation_ctx()
+    if body.txn_date:
+        ctx["txn_date"] = body.txn_date
+        ctx["cur_season"] = _season_for_date(body.txn_date)
     if body.player not in ctx["bios"]:
         raise HTTPException(400, f"Unknown player '{body.player}'.")
-    return _validation_result(_validate_release(body, ctx), {})
+    return _validation_result(_validate_release(body, ctx), _release_fact_sheet(body.player, ctx))
 
 
 @router.post("/api/self/release")
