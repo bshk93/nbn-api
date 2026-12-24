@@ -65,6 +65,19 @@ check("and is the title favourite", max(out["teams"], key=lambda r: r["title"])[
 check("the same seed gives the same answer", po.simulate(results, schedule, priors, sims=50, seed=3)
       == po.simulate(results, schedule, priors, sims=50, seed=3))
 
+print("playoff carry")
+def titles(carry, bonus=None):
+    was, po.PLAYOFF_CARRY = po.PLAYOFF_CARRY, carry
+    try:
+        r = po.simulate(results, schedule, {**priors, "BOS": 8.0}, sims=1500, seed=11, playoff_bonus=bonus)
+    finally:
+        po.PLAYOFF_CARRY = was
+    return {x["team"]: x for x in r["teams"]}["BOS"]
+full, half, none = titles(1.0), titles(0.5), titles(0.0)
+check("less carry, lower title odds for the best team", full["title"] > half["title"] > none["title"])
+check("the regular season is untouched", full["proj_w"] == half["proj_w"] == none["proj_w"])
+check("a playoff bonus counts in full whatever the carry", titles(0.0, {"BOS": 8.0})["title"] > none["title"] + 0.1)
+
 print("roster prior")
 pri = po.roster_priors({"AAA": 80.0, "BBB": 76.0, "CCC": 78.0, "DDD": None})
 check("centred on the league", abs(pri["AAA"] + pri["BBB"] + pri["CCC"]) < 1e-9)

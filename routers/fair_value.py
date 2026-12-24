@@ -179,7 +179,7 @@ from season_clock import season_shift, season_starting
 
 router = APIRouter()
 
-MODEL = "fv10"
+MODEL = "fv11"
 
 # ── The model's constants. Every figure is NB¥. ──────────────────────────────
 
@@ -261,7 +261,8 @@ CAP_GROWTH = fin.CAP_GROWTH     # aprons for seasons not on file yet, per season
 # and 8 keeps one title run from counting as much as five seasons of them. At
 # 8, a unit of staff edge moves the series logit 3.96 ± 2.26; it rests mostly
 # on PHX, so half is used. The sim's series logit moves 0.194 a point a game,
-# so that is 10.2 points a unit: PHX's +0.22 is about +2.2 a game.
+# so that is 10.2 points a unit: PHX's +0.22 is about +2.2 a game. These are
+# points on the court, so `playoff_odds.PLAYOFF_CARRY` doesn't shrink them.
 PLAYOFF_EDGE_SHRINK = 8
 SERIES_LOGIT_PER_DIFF = 0.0575  # what a point of season differential is worth in a series
 PLAYOFF_EDGE_POINTS = 10.2

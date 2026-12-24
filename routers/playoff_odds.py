@@ -24,6 +24,12 @@ The model, in full:
   HOME_EDGE and GAME_SD were measured from every NBN regular-season game
   20-21 to 25-26 (+2.0 home margin; 20 points spread, about 18 of it noise).
 
+  In a playoff series only PLAYOFF_CARRY of the rating gap counts. NBN's
+  regular season says less about its playoffs than the plain model assumes:
+  the best margin of the year won none of the six titles 21 to 26. Home edge
+  and `playoff_bonus` count in full, and the play-in is played as a regular
+  game.
+
   Format, as NBN plays it: seeds 1–6 go straight in; 7–10 play in (7 v 8, the
   winner is the 7 seed; 9 v 10, and its winner plays 7 v 8's loser for the 8
   seed). Then best-of-seven rounds, 2-2-1-1-1, home court to the better seed
@@ -64,6 +70,11 @@ HOME_EDGE = 2.0
 GAME_SD = 18.0
 PRIOR_SD = 5.5          # spread of the roster prior, in points per game
 PRIOR_GAMES = 13.0      # GAME_SD² / PRIOR_SD², rounded: the prior is worth this many games
+# How much of a rating gap carries into a playoff series. Fit on the 90 series
+# 21 to 26 (season margins put through this file's series odds): series winners
+# fit best at 0.35, the 467 single games at 0.7, and both are worse at 1.0
+# (series log-likelihood -64.9, against -61.0 at 0.5).
+PLAYOFF_CARRY = 0.5
 SIMS = 5000
 MINUTES = [36, 34, 32, 30, 28, 24, 18, 14]   # weights for a roster's top eight OVRs
 
@@ -266,7 +277,8 @@ def simulate(results: list[dict], schedule: list[dict], priors: dict[str, float]
         bonus = playoff_bonus or {}
 
         def p_series(h, a):
-            return _phi((true[h] + bonus.get(h, 0.0) - true[a] - bonus.get(a, 0.0) + HOME_EDGE) / GAME_SD)
+            gap = PLAYOFF_CARRY * (true[h] - true[a]) + bonus.get(h, 0.0) - bonus.get(a, 0.0)
+            return _phi((gap + HOME_EDGE) / GAME_SD)
 
         def series(hi, lo):
             # 2-2-1-1-1. Playing all seven decides the same winner as stopping at four.
