@@ -260,6 +260,53 @@ r = validate("bogus", [offer("o1")], {"GSW": 100_000_000})
 check("an invalid outcome scores nothing", r == [])
 
 
+# ── what a match charges, and the offer's own terms ──────────────────────────
+print("\nmatch funding")
+_saved = {n: getattr(txn, n) for n in ("_apply_sign", "load_player_bios", "save_player_bios", "log_write", "_bird_tenure")}
+signed = []
+txn._apply_sign = lambda d, *a, **k: signed.append(d)
+txn.load_player_bios = lambda: {"curry-stephen": {"name": "CURRY, STEPHEN"}}
+txn.save_player_bios = txn.log_write = lambda *a, **k: None
+txn._bird_tenure = lambda *a, **k: {"tier": "EQVFA"}
+try:
+    for outcome in ("matched", "not_matched"):
+        o = offer("o1")
+        o["details"]["signing_method"] = "ntmle"
+        fake_ledger([o])
+        txn._apply_offer_sheet_decision(
+            OfferSheetDecisionDetails(offer_id="o1", outcome=outcome), "2026-08-09", {})
+    check("a match is paid by the incumbent's Bird rights, not the offer's NTMLE",
+          (signed[0].team, signed[0].signing_method, signed[0].bird_rights_type) == ("GSW", "bird_rights", "EQVFA"),
+          signed[0])
+    check("a pass still charges the offering team's NTMLE",
+          (signed[1].team, signed[1].signing_method) == ("LAL", "ntmle"), signed[1])
+finally:
+    for _n, _f in _saved.items():
+        setattr(txn, _n, _f)
+
+
+def terms(y2):
+    d = txn.OfferSheetDetails(player="curry-stephen", offering_team="LAL", contract={
+        "type": "player", "salaries": {"26-27": "$10,000,000", "27-28": y2}})
+    was = txn._offer_sheet_signing_team
+    txn._offer_sheet_signing_team = lambda _d: ("LAL", "GSW")
+    fake_ledger([])
+    try:
+        return txn._validate_offer_sheet(d, {
+            "bios": {"curry-stephen": {"name": "CURRY, STEPHEN"}}, "cur_season": "26-27",
+            "cap_levels": CAP_LEVELS, "team_state": {}, "txn_date": "2026-08-09"})
+    finally:
+        txn._offer_sheet_signing_team = was
+
+
+def raise_errors(y2):
+    return [c.message for c in terms(y2) if not c.passed and "raise" in c.check]
+
+
+check("an offer sheet raise over 5% is refused", raise_errors("$30,000,000"))
+check("an offer sheet raise of 5% is fine", not raise_errors("$10,500,000"), raise_errors("$10,500,000"))
+
+
 print()
 if FAILS:
     print(f"FAILED: {FAILS}")

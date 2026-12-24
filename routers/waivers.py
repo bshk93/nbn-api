@@ -35,6 +35,7 @@ Claims are sealed (spec § 2): nothing here ever tells one team what another
 team has bid, or whether anyone else has bid at all.
 """
 import json
+import logging
 import secrets
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -68,6 +69,8 @@ from .transactions import (
 from .league_time import league_today_str
 from season_clock import season_shift
 from .constants import SITE_DIR as _SITE_DIR
+
+log = logging.getLogger("nbn-api")
 
 router = APIRouter()
 
@@ -636,7 +639,14 @@ def _sweep_waivers() -> None:
             release_txn = _find_release(txn_id, txns)
             if release_txn is None:
                 continue
-            note = _resolve_one_waiver(release_txn, txns)
+            # GET /api/waivers sweeps first, so one waiver that raises must not
+            # take the page down or hold up the others. It stays unresolved
+            # and is tried again on the next read.
+            try:
+                note = _resolve_one_waiver(release_txn, txns)
+            except Exception:
+                log.exception("waiver sweep: could not resolve %s", txn_id)
+                note = None
             if note:
                 notes.append(note)
             txns = _load_transactions()  # re-read: the resolution just appended to it

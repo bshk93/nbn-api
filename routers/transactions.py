@@ -60,7 +60,7 @@ from .txn.rules import (  # noqa: F401
     _one_year_min_cap_hit, _empty_roster_charge, _real_empty_roster_charge, _FA_HOLD_TYPES,
     _hard_cap_check, _universal_hard_cap_check, _salary_match_limit, _check_contract_raises,
     _tpe_bankable, _check_bae_eligibility, _mle_zone_from_salary, _resolve_mle_bucket,
-    _check_bae_absorption, _exception_absorption_split, _cap_room_absorbed, _check_trailing_hold,
+    _check_bae_absorption, _check_room_lock, _exception_absorption_split, _cap_room_absorbed, _check_trailing_hold,
     _min_scale_for_season, _min_salary_floor, _minimum_year_ceiling, _prorate,
     _check_declared_experience, _min_salary_for, _check_max_salary, _check_early_bird_year1,
     _check_early_bird_length, _check_non_bird_year1, _release_contract_years,
@@ -777,14 +777,25 @@ def _apply_offer_sheet_decision(details: "OfferSheetDecisionDetails", txn_date: 
         _, releases = _signing_release_checks(offering_team, offer.get("releases") or [], offer["player"],
                                               load_player_bios(), _season_for_date(txn_date))
 
+    # The offer's method is the offering team's money. A match is the incumbent
+    # keeping its own free agent, which Bird rights pay for (§ 3.15): charging
+    # the offer's method took the exception off the wrong team.
+    signing_method, bird_rights_type = offer.get("signing_method"), offer.get("bird_rights_type")
+    if details.outcome == "matched":
+        season = _season_for_date(txn_date)
+        tier = _bird_tenure(offer["player"], retaining_team, season,
+                            load_player_bios().get(offer["player"]) or {}).get("tier")
+        signing_method = "bird_rights"
+        bird_rights_type = tier if tier in _BIRD_TIER_RANK else None
+
     contract = ContractIn(**offer["contract"]) if isinstance(offer["contract"], dict) else offer["contract"]
     _apply_sign(
         SignDetails(
             player=offer["player"],
             team=signing_team,
             contract=contract,
-            signing_method=offer.get("signing_method"),
-            bird_rights_type=offer.get("bird_rights_type"),
+            signing_method=signing_method,
+            bird_rights_type=bird_rights_type,
         ),
         txn_date, info, txn_id=txn_id,
     )
@@ -3272,6 +3283,9 @@ def _check_signing_method_funding(
         return None
     resolved, amount_key, label = bucket
 
+    if (r := _check_room_lock(team, resolved, ts, check_name)):
+        return r
+
     # § 3.3: the NTMLE is unavailable at or above the First Apron.
     if resolved == "ntmle":
         apron1 = cl.get("apron1")
@@ -3404,6 +3418,10 @@ def _check_exception_absorption(
             check=check_name, passed=False, level="error",
             message=f"{team}: unknown exception type {exception_type!r}.",
         )
+
+    if (r := _check_room_lock(team, exception_type,
+                              get_season_state(team_state or {}, team, season), check_name)):
+        return r
 
     apron1 = cl.get("apron1")
     apron2 = cl.get("apron2")
@@ -3852,12 +3870,15 @@ def _validate_sign(details: SignDetails, ctx: dict) -> list[CheckResult]:
 
 def _check_signing_eligibility(player: str, team: str, season: str,
                                bios: dict) -> Optional[CheckResult]:
-    """Who can be signed at all: not retired, and not already under contract
-    to somebody else.
+    """Who can be signed at all: not retired, and not already under contract.
 
     A player carrying a UFA/RFA cap hold is a free agent whose rights their
     team holds (§ 3.10), so re-signing them is exactly what a `sign` is for —
-    only a real, non-hold contract elsewhere blocks it.
+    only a real, non-hold contract blocks it. That includes a contract with
+    the signing team: `_apply_sign` replaces the salaries on file, so a second
+    `sign` would wipe out the live deal. On his own team a player needs a
+    salary this season to count as under contract, since a roster entry with
+    no salary and no hold is a free agent whose hold was never entered.
     """
     bio = bios.get(player) or {}
     if bio.get("retired"):
@@ -3876,6 +3897,16 @@ def _check_signing_eligibility(player: str, team: str, season: str,
                     f"agent — acquire them by trade, or wait for the contract to expire (§ 3.1)."
                 ),
             )
+    elif (holder and bio.get("type") != "draft-rights"
+          and (bio.get("salaries") or {}).get(season)
+          and (bio.get("cap_holds") or {}).get(season) not in _FA_HOLD_TYPES):
+        route = ("convert the two-way deal instead (§ 6.1)" if bio.get("type") == "two-way"
+                 else "use an extension (§ 6.2), or wait for the contract to expire")
+        return CheckResult(
+            check="signing_eligibility", passed=False, level="error",
+            message=(f"{bio.get('name') or player} is already under contract to {team} for {season}. "
+                     f"A new signing would replace that deal (§ 3.1) — {route}."),
+        )
     return None
 
 
@@ -4785,6 +4816,16 @@ def _validate_offer_sheet(details: OfferSheetDetails, ctx: dict) -> list[CheckRe
 
     r = _check_bird_rights_declaration(details.player, team, details.bird_rights_type, season, bios,
                                        method=details.signing_method)
+    if r:
+        checks.append(r)
+
+    # § 3.13 / § 3.11, as a signing. The 8% ladder needs Bird rights, which the
+    # offering team never holds, so an offer sheet always gets 5%.
+    r = _check_contract_raises(details.contract, bird_pct=False, cur_season=season,
+                               bio=bios.get(details.player) or {}, cap_levels=ctx["cap_levels"])
+    if r:
+        checks.append(r)
+    r = _check_max_salary(details, bios, season, ctx["cap_levels"])
     if r:
         checks.append(r)
 

@@ -75,6 +75,20 @@ def main():
         check("a team may re-sign a player it already rosters",
               T._check_signing_eligibility("owned", "OKC", SEASON, bios) is None)
 
+        # A live deal with the signing team blocks too: the new one replaces it.
+        def own(**bio):
+            return T._check_signing_eligibility("owned", "OKC", SEASON, {"owned": bio})
+        r = own(salaries={SEASON: "$20,000,000"})
+        check("a team can't sign over its own player's live contract",
+              r is not None and r.level == "error" and "extension" in r.message)
+        r = own(type="two-way", salaries={SEASON: "$0"})
+        check("...nor over a live two-way", r is not None and "convert" in r.message)
+        check("its own free agent on a hold is signable",
+              own(salaries={SEASON: "$30,000,000"}, cap_holds={SEASON: "UFA"}) is None)
+        check("an expired deal doesn't block", own(salaries={"25-26": "$5,000,000"}) is None)
+        check("draft rights don't block",
+              own(type="draft-rights", salaries={SEASON: "$1,000,000"}) is None)
+
         # § 3.10: a UFA/RFA hold is a free agent whose rights the team holds,
         # so another team signing them outright is legal.
         check("a UFA cap hold elsewhere does NOT block a signing",

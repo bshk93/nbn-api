@@ -269,7 +269,32 @@ def test_two_way_claim_checks_slots():
         w._count_two_way_roster = real
 
 
+def test_sweep_survives_a_bad_waiver():
+    saved = {n: getattr(w, n) for n in ("_load_transactions", "_resolve_one_waiver", "_fire_waiver_notification")}
+    fired = []
+
+    def resolve(txn, txns):
+        if txn["id"] == "bad":
+            raise ValueError("broken record")
+        return {"id": txn["id"]}
+    w._load_transactions = lambda: [release_txn("bad", created_at="2026-11-01T00:00:00Z"),
+                                    release_txn("good", created_at="2026-11-01T00:00:00Z")]
+    w._resolve_one_waiver = resolve
+    w._fire_waiver_notification = lambda note: fired.append(note["id"])
+    w.log.disabled = True
+    try:
+        w._sweep_waivers()
+        check("a waiver that raises doesn't stop the sweep", fired == ["good"], fired)
+    except ValueError as e:
+        check("a waiver that raises doesn't stop the sweep", False, e)
+    finally:
+        w.log.disabled = False
+        for n, f in saved.items():
+            setattr(w, n, f)
+
+
 def main():
+    test_sweep_survives_a_bad_waiver()
     test_h2h_record()
     test_relevant_record_season()
     test_priority_order()

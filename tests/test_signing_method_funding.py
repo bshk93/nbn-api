@@ -62,6 +62,16 @@ def main():
     check("...reports no room rather than a negative figure",
           r is not None and "no room" in r.message)
 
+    print("\nroom lock (§ 3.2)")
+    locked = {"mle_type": "room", "mle_used": 0}
+    for m in ("ntmle", "tmle"):
+        r = run(m, 2000000, 150000000, state=locked)
+        check(f"a room team can't declare {m}", r is not None and "locked" in r.message)
+    check("...but a generic mle still draws the Room Exception",
+          run("mle", 2000000, 150000000, state=locked) is None)
+    check("an NTMLE team can still declare ntmle",
+          run("ntmle", 2000000, 150000000, state={"mle_type": "ntmle", "mle_used": 0}) is None)
+
     print("\nunrenounced holds — the DET signing was actually legal")
     # DET had really renounced $64,405,760 of holds on the league sheet; none of
     # it had been entered here, so a legal signing read as unfundable. The gate
