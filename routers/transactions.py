@@ -55,7 +55,8 @@ from .txn.rules import (  # noqa: F401
     _ROOKIE_QO_BUMP, _finishes_rookie_scale, _last_contract_ns, _qo_years_exp,
     _qo_amount, _qo_record, _qo_status, _qo_target_season,
     _close_end, _offer_sheet_outcome_team, _offer_deadline, _offer_hold_amount,
-    _YEAR_RE_TXN, _season_start_of, _compute_fa_hold_amount, _minimum_contract_hold,
+    _YEAR_RE_TXN, _season_start_of, _signing_season_of, _OFFSEASON_START,
+    _compute_fa_hold_amount, _minimum_contract_hold,
     _one_year_min_cap_hit, _empty_roster_charge, _real_empty_roster_charge, _FA_HOLD_TYPES,
     _hard_cap_check, _universal_hard_cap_check, _salary_match_limit, _check_contract_raises,
     _tpe_bankable, _check_bae_eligibility, _mle_zone_from_salary, _resolve_mle_bucket,
@@ -2461,7 +2462,7 @@ def _bird_tenure(slug: str, team: str, season: str, bio: dict) -> dict:
     # resolve to the team that actually holds them now.
     d_team, d_year = bio.get("draft_team"), bio.get("draft_year")
     if d_team and d_year:
-        events.append((f"{int(d_year)}-07-01", "draft", str(d_team).upper()))
+        events.append((f"{int(d_year)}-{_OFFSEASON_START}", "draft", str(d_team).upper()))
     events.sort(key=lambda e: e[0])
 
     start_season: Optional[str] = None
@@ -2480,7 +2481,7 @@ def _bird_tenure(slug: str, team: str, season: str, bio: dict) -> dict:
                 # whole mechanism.
                 evidence += f", re-signed with {ev_team} on {date}"
             else:
-                start_season, terminal = _season_start_of(date), ev_team
+                start_season, terminal = _signing_season_of(date), ev_team
                 basis = "ledger" if kind == "sign" else "draft"
                 evidence = (f"signed with {ev_team} on {date}" if kind == "sign"
                             else f"drafted by {ev_team} in {date[:4]}")
@@ -2534,7 +2535,7 @@ def _contract_start(slug: str, team: str, bio: dict) -> dict:
     events = list(_player_acquisition_index().get(slug, []))
     d_team, d_year = bio.get("draft_team"), bio.get("draft_year")
     if d_team and d_year:
-        events.append((f"{int(d_year)}-07-01", "draft", str(d_team).upper()))
+        events.append((f"{int(d_year)}-{_OFFSEASON_START}", "draft", str(d_team).upper()))
     events.sort(key=lambda e: e[0])
 
     start_season: Optional[str] = None
@@ -2543,7 +2544,7 @@ def _contract_start(slug: str, team: str, bio: dict) -> dict:
     evidence = ""
     for date, kind, ev_team in events:
         if kind in ("sign", "convert", "draft"):
-            start_season, terminal = _season_start_of(date), ev_team
+            start_season, terminal = _signing_season_of(date), ev_team
             basis = "draft" if kind == "draft" else "ledger"
             evidence = {"sign": f"signed with {ev_team} on {date}",
                         "convert": f"converted to a standard deal by {ev_team} on {date}",
@@ -5966,7 +5967,7 @@ def _extension_frame(slug: str, team: str, bio: dict, cur_season: str,
         bound = None
         for date, kind, ev_team in sorted(events, key=lambda e: e[0]):
             if kind in ("trade", "release") or (kind == "sign" and ev_team != team):
-                bound = _season_start_of(date)
+                bound = _signing_season_of(date) if kind == "sign" else _season_start_of(date)
         if bound and _season_start(attested_contract_start) < _season_start(bound):
             attestation_contradicted = True
         start_season = attested_contract_start

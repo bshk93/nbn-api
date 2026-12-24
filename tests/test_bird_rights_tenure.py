@@ -112,6 +112,23 @@ def main():
     check("...while a July acquisition starts the next one",
           tenure([("2024-07-02", "trade", "MIL")], "MIL")["seasons"] == 2)
 
+    # A signing from the draft to June 30 is for the coming season: the ended
+    # one was over before the player joined. Dadiet read as 3 seasons on 2.
+    t = tenure([("2024-06-27", "sign", "MIL")], "MIL")
+    check("a draft-week signing starts the coming season", t["tier"] == "EQVFA" and t["seasons"] == 2)
+    check("...the same for a June 30 free agent",
+          tenure([("2024-06-30", "sign", "MIL")], "MIL")["seasons"] == 2)
+    check("...but a signing before the season ends still counts it",
+          tenure([("2024-05-14", "sign", "MIL")], "MIL")["seasons"] == 3)
+    drafted = {"draft_team": "MIL", "draft_year": 2024}
+    check("drafted and signed in June agree with drafted alone",
+          tenure([("2024-06-27", "sign", "MIL")], "MIL", drafted)["seasons"]
+          == tenure([], "MIL", drafted)["seasons"] == 2)
+    t = tenure([("2024-06-27", "trade", "LAL")], "LAL", drafted)
+    check("a draft-night trade follows the draft", t["seasons"] == 2 and t["basis"] == "draft")
+    with_events([("2025-06-30", "sign", "MIL")])
+    check("the contract start agrees", T._contract_start("p", "MIL", {})["season"] == "25-26")
+
     check("no records at all -> unknown, not Non-QVFA",
           tenure([], "BOS")["tier"] is None)
 

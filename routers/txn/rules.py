@@ -693,6 +693,24 @@ def _season_start_of(date: str) -> str:
     return season_starting(y if m >= 7 else y - 1)
 
 
+# The day after the latest June finish a playoffs has had (2026-06-18). The
+# draft and the signings that follow it come from here on.
+_OFFSEASON_START = "06-19"
+
+
+def _signing_season_of(date: str) -> str:
+    """The first season a signing (or the draft) dated `date` is for. The same
+    as `_season_start_of`, except that from the draft to June 30 the season is
+    already over, so the signing is for the next one. Dating those to the ended
+    season gave every draft-week signing an extra year of § 3.8 tenure.
+
+    Not for trades: a player traded in late June did serve the ended season.
+    """
+    if _OFFSEASON_START <= date[5:10] < "07-01":
+        return season_starting(int(date[:4]))
+    return _season_start_of(date)
+
+
 def _compute_fa_hold_amount(
     prev_salary: str,
     bird_tier: str,
