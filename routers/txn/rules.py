@@ -1411,6 +1411,77 @@ def _check_early_bird_year1(details: SignDetails, bios: dict, season: str,
     )
 
 
+def _check_early_bird_length(details: SignDetails) -> Optional[CheckResult]:
+    """§ 3.8: an Early Bird signing covers at least 2 seasons, not counting an
+    option year. A trailing UFA/RFA line is the hold the deal rolls into, not a
+    season of it."""
+    if details.bird_rights_type != "EQVFA" or details.signing_method not in ("bird_rights", "sign_and_trade"):
+        return None
+    if details.contract.type == "two-way":
+        return None
+    holds = details.contract.cap_holds or {}
+    not_counted = _FA_HOLD_TYPES | {"PLAYER_OPT", "TEAM_OPT"}
+    years = [y for y in (details.contract.salaries or {}) if holds.get(y) not in not_counted]
+    if len(years) >= 2:
+        return CheckResult(
+            check="early_bird_length", passed=True,
+            message=f"Covers {len(years)} seasons before any option; § 3.8 Early Bird deals need at least 2.",
+        )
+    return CheckResult(
+        check="early_bird_length", passed=False, level="error",
+        message=("§ 3.8 Early Bird deals must cover at least 2 seasons, not counting an option year. "
+                 "Add a season, or use another tier or exception the deal fits."),
+    )
+
+
+def _check_non_bird_year1(details: SignDetails, bios: dict, season: str,
+                          cap_levels: dict) -> Optional[CheckResult]:
+    """§ 3.8: a Non-Bird signing's Year 1 salary can't exceed the greatest of
+    120% of the player's previous salary, 120% of his minimum and, for a
+    restricted free agent, his qualifying offer.
+
+    With the previous salary or the minimum unknown, the limit isn't fully
+    known, so going over what is known is a warning.
+    """
+    if details.bird_rights_type != "Non-QVFA" or details.signing_method not in ("bird_rights", "sign_and_trade"):
+        return None
+    salaries = details.contract.salaries or {}
+    if details.contract.type == "two-way" or season not in salaries:
+        return None
+    bio = bios.get(details.player) or {}
+    year1 = _parse_dollar(salaries[season])
+    prior_season = _season_shift(season, -1)
+    prior_raw = (bio.get("salaries") or {}).get(prior_season)
+    prior = _parse_dollar(prior_raw or "")
+    minimum = _min_salary_for(bio, season, cap_levels, contract=details.contract)
+    parts = [f"120% of his {prior_season} salary (${prior:,})", f"120% of his minimum (${minimum or 0:,})"]
+    limit = max(prior * 120 // 100, (minimum or 0) * 120 // 100)
+    missing = [w for w, gone in ((f"his {prior_season} salary", not prior_raw), ("his minimum", not minimum)) if gone]
+    if _qo_status(bio, season, season) == "extended":
+        qo = _qo_amount(bio, season, cap_levels)
+        parts.append(f"his qualifying offer (${qo or 0:,})")
+        limit = max(limit, qo or 0)
+        if qo is None:
+            missing.append("his qualifying offer")
+    basis = "the greatest of " + ", ".join(parts)
+    if year1 <= limit:
+        return CheckResult(
+            check="non_bird_year1", passed=True,
+            message=f"Year 1 salary (${year1:,}) is within the § 3.8 Non-Bird limit of ${limit:,}, {basis}.",
+        )
+    if missing:
+        return CheckResult(
+            check="non_bird_year1", passed=False, level="warning",
+            message=(f"Year 1 salary (${year1:,}) can't be checked against the § 3.8 Non-Bird limit: "
+                     f"not on file: {', '.join(missing)}. Check it by hand."),
+        )
+    return CheckResult(
+        check="non_bird_year1", passed=False, level="error",
+        message=(f"Year 1 salary (${year1:,}) is over the § 3.8 Non-Bird limit of ${limit:,}, {basis}. "
+                 f"If the team holds higher Bird rights, declare that tier instead."),
+    )
+
+
 def _release_contract_years(bio: dict, cur_season: str) -> list[str]:
     """The seasons from `cur_season` on that carry a real contract to release.
     A player whose every remaining season is a bare UFA/RFA/TEAM_OPT hold (or
