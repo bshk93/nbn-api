@@ -61,7 +61,7 @@ from .txn.rules import (  # noqa: F401
     _tpe_bankable, _check_bae_eligibility, _mle_zone_from_salary, _resolve_mle_bucket,
     _check_bae_absorption, _exception_absorption_split, _cap_room_absorbed, _check_trailing_hold,
     _min_scale_for_season, _min_salary_floor, _minimum_year_ceiling, _prorate,
-    _check_declared_experience, _min_salary_for, _check_max_salary, _release_contract_years,
+    _check_declared_experience, _min_salary_for, _check_max_salary, _check_early_bird_year1, _release_contract_years,
     _released_counts, _is_exempt_minimum_contract, _trade_flows, _add_months,
     _option_window_check, _extension_contract_years, _extension_year1_ceiling, _extension_is_rookie_scale,
     _final_guaranteed_year, _extension_eligibility_check, _extension_in_final_year, _check_rookie_scale_terms, _qo_contract,
@@ -3809,6 +3809,10 @@ def _validate_sign(details: SignDetails, ctx: dict) -> list[CheckResult]:
         checks.append(r)
 
     r = _check_max_salary(details, bios, season, ctx["cap_levels"])
+    if r:
+        checks.append(r)
+
+    r = _check_early_bird_year1(details, bios, season, ctx["cap_levels"])
     if r:
         checks.append(r)
 

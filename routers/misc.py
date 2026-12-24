@@ -56,6 +56,7 @@ class CapLevel(BaseModel):
     tmle_amount: int = 0
     bae_amount: int = 0
     room_amount: int = 0
+    early_bird_amount: int = 0  # 105% of the prior season's average salary (§ 3.8)
     eaps: int = 0          # Estimated Average Player Salary — cap-hold threshold (§ 3.10)
     min_salary_scale: dict[str, int] = {}  # keyed "0".."9","10+" — years of experience (§ 2.1a, § 3.12)
     # True when these figures are a projection (grown off a prior season), not
@@ -147,7 +148,7 @@ def put_cap_level(season: str, body: CapLevel, info: dict = Depends(require_role
     was_estimate = bool((levels.get(season) or {}).get("is_estimate"))
     levels[season] = body.model_dump()
     _save_json(CAP_LEVELS_FILE, levels)
-    log_write(info, f"PUT cap-levels/{season} — cap={body.cap} apron1={body.apron1} apron2={body.apron2} hard_cap={body.hard_cap} ntmle={body.ntmle_amount} tmle={body.tmle_amount} bae={body.bae_amount} room={body.room_amount} eaps={body.eaps} is_estimate={body.is_estimate}")
+    log_write(info, f"PUT cap-levels/{season} — cap={body.cap} apron1={body.apron1} apron2={body.apron2} hard_cap={body.hard_cap} ntmle={body.ntmle_amount} tmle={body.tmle_amount} bae={body.bae_amount} room={body.room_amount} early_bird={body.early_bird_amount} eaps={body.eaps} is_estimate={body.is_estimate}")
 
     result = dict(levels[season])
     if was_estimate and not body.is_estimate:

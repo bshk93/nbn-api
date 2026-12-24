@@ -56,7 +56,7 @@ PYTEST_MODULES = ["test_secondary_pos"]
 # A test belongs here only if it genuinely checks live data; one that merely
 # forgot to isolate itself should be fixed to use a temp dir instead.
 LIVE_DATA_MODULES = [
-    "test_room_exception_july1", "test_bird_rights_tenure", "test_discord_option_season", "test_validate_endpoints",
+    "test_room_exception_july1", "test_bird_rights_tenure", "test_early_bird_limit", "test_discord_option_season", "test_validate_endpoints",
     "test_second_round_scale", "test_sign_requires_salary",
     "test_news_rankings_routes", "test_health", "test_stats_harness",
     "test_stats_cutover", "test_extensions", "test_qualifying_offers",

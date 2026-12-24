@@ -1369,6 +1369,48 @@ def _check_max_salary(details: SignDetails, bios: dict, season: str,
     )
 
 
+def _check_early_bird_year1(details: SignDetails, bios: dict, season: str,
+                            cap_levels: dict) -> Optional[CheckResult]:
+    """§ 3.8: an Early Bird signing's Year 1 salary can't exceed the greater of
+    175% of the player's previous salary and the season's Early Bird amount
+    (105% of the prior season's average salary).
+
+    Only when Bird rights pay for the deal: a tier declared next to cap space
+    or an exception funds nothing. With no Early Bird amount entered for the
+    season, or no previous salary on file, the limit isn't fully known, so
+    going over what is known is a warning.
+    """
+    if details.bird_rights_type != "EQVFA" or details.signing_method not in ("bird_rights", "sign_and_trade"):
+        return None
+    salaries = details.contract.salaries or {}
+    if details.contract.type == "two-way" or season not in salaries:
+        return None
+    year1 = _parse_dollar(salaries[season])
+    prior_season = _season_shift(season, -1)
+    prior = _parse_dollar(((bios.get(details.player) or {}).get("salaries") or {}).get(prior_season) or "")
+    amount = (cap_levels.get(season) or {}).get("early_bird_amount") or 0
+    limit = max(prior * 175 // 100, amount)
+    basis = (f"the greater of 175% of his {prior_season} salary (${prior:,}) "
+             f"and the Early Bird amount (${amount:,})")
+    if year1 <= limit:
+        return CheckResult(
+            check="early_bird_year1", passed=True,
+            message=f"Year 1 salary (${year1:,}) is within the § 3.8 Early Bird limit of ${limit:,}, {basis}.",
+        )
+    if not amount or not prior:
+        missing = f"the {season} Early Bird amount" if not amount else f"his {prior_season} salary"
+        return CheckResult(
+            check="early_bird_year1", passed=False, level="warning",
+            message=(f"Year 1 salary (${year1:,}) can't be checked against the § 3.8 Early Bird limit: "
+                     f"{missing} isn't on file. Check it by hand."),
+        )
+    return CheckResult(
+        check="early_bird_year1", passed=False, level="error",
+        message=(f"Year 1 salary (${year1:,}) is over the § 3.8 Early Bird limit of ${limit:,}, {basis}. "
+                 f"If the team holds his Full Bird rights (3+ seasons), declare QVFA instead."),
+    )
+
+
 def _release_contract_years(bio: dict, cur_season: str) -> list[str]:
     """The seasons from `cur_season` on that carry a real contract to release.
     A player whose every remaining season is a bare UFA/RFA/TEAM_OPT hold (or
