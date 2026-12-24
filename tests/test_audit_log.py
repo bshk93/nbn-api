@@ -194,6 +194,20 @@ finally:
     auth._resolve_token = real_resolve
 check("the resolved member is the actor", audit.current().get("actor") == "someone")
 
+print("the live log refuses a copy written outside the data directory")
+reset()
+(TMP / "live").mkdir()
+# Stand-ins for the live paths, so this can't touch the real log if it breaks.
+real_dir, real_live = audit.DATA_DIR, audit._LIVE_EDITS_FILE
+audit.DATA_DIR, audit._LIVE_EDITS_FILE = TMP / "live", audit.EDITS_FILE
+try:
+    _save_json(TMP / "team-state.json", {"BKN": {"hard_cap": 1}})
+    check("a scratch copy is not logged", entries() == [])
+    _save_json(TMP / "live" / "team-state.json", {"BKN": {"hard_cap": 1}})
+    check("a live file is", len(entries()) == 1)
+finally:
+    audit.DATA_DIR, audit._LIVE_EDITS_FILE = real_dir, real_live
+
 print()
 if FAILS:
     print(f"{len(FAILS)} FAILED: " + ", ".join(FAILS))

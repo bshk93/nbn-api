@@ -37,6 +37,7 @@ from typing import Optional
 from .constants import DATA_DIR, logger
 
 EDITS_FILE = DATA_DIR / "edits.jsonl"
+_LIVE_EDITS_FILE = EDITS_FILE
 
 # Files whose value-level history is worth keeping: the cap state the ledger
 # doesn't cover, plus the two ratings/pick stores with their own PUT side door.
@@ -220,6 +221,12 @@ def record(path: Path, old_text: Optional[str], new_text: str):
         if not should_audit(path):
             return
         if old_text == new_text:
+            return
+        # The live log only describes live files. Tests and scratch scripts
+        # write copies elsewhere, and forgetting to repoint EDITS_FILE has put
+        # fake entries in the real log more than once.
+        if (EDITS_FILE == _LIVE_EDITS_FILE
+                and not path.resolve().is_relative_to(DATA_DIR.resolve())):
             return
         changes, note = _build_diff(path, old_text, new_text)
         if changes is not None and not changes:
