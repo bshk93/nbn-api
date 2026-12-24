@@ -27,7 +27,7 @@ from typing import Optional
 from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Request
 from pydantic import BaseModel
 
-from . import fa_notify, fo_hooks, inbox, years_of_service
+from . import fa_notify, fo_hooks, inbox, revisions, years_of_service
 from .roster_move_notify import announce_fa_result
 from .auth import (get_token_info, has_role, load_members,
                    require_any_role, require_role)
@@ -291,6 +291,14 @@ def _load_state() -> dict:
 
 def _save_state(state: dict):
     _save_json(FA_STATE_FILE, state)
+
+
+# What makes up an offer's terms (`revisions.py`).
+_OFFER_TERMS = ("offer", "pitch", "promises")
+
+
+def _offer_view(info: dict, offer: dict) -> dict:
+    return revisions.view(offer, has_role(info, offer["team"].lower()))
 
 
 def _load_offers() -> list[dict]:
@@ -780,7 +788,7 @@ def _visible_offers(info: dict, state: dict, offers: list[dict]) -> list[dict]:
     """Filtered server-side, per request. The dashboard's grouping renders what
     the endpoint already withheld; it is never a client-side hide."""
     if _is_head(info):
-        return list(offers)
+        return [_offer_view(info, o) for o in offers]
     name = info["name"]
     out = []
     for o in offers:
@@ -802,7 +810,7 @@ def _visible_offers(info: dict, state: dict, offers: list[dict]) -> list[dict]:
         if (_claim_holder(state, o["player"]) == name
                 and o["status"] in ("submitted", "returned", "voided")):
             out.append(o)
-    return out
+    return [_offer_view(info, o) for o in out]
 
 
 # ── request models ────────────────────────────────────────────────────────────
@@ -1406,13 +1414,15 @@ def create_offer(body: OfferCreate, info: dict = Depends(get_token_info)):
         _save_offers(offers)
         _save_state(state)
     log_write(info, f"POST fa/offers — #{offer['number']} {team} → {body.player}")
-    return offer
+    return _offer_view(info, offer)
 
 
 @router.patch("/api/fa/offers/{offer_id}")
 def patch_offer(offer_id: str, body: OfferPatch, info: dict = Depends(get_token_info)):
     """Editable while `draft` — and while `returned`, which is the committee's
-    own doing (§ 4.3a). A team can never reach for the revision path itself."""
+    own doing (§ 4.3a). A team can never reach for the revision path itself.
+    Edits to a returned offer wait in `revision` until it is resubmitted, so
+    the terms the committee is judging don't move under it."""
     fields = body.model_dump(exclude_unset=True)
     with _fa_lock:
         offers = _load_offers()
@@ -1420,20 +1430,21 @@ def patch_offer(offer_id: str, body: OfferPatch, info: dict = Depends(get_token_
         _require_team_role(info, offer["team"])
         if not _is_live(offer) or offer["status"] not in ("draft", "returned"):
             raise HTTPException(409, "A submitted offer is final — the committee may send it back, the team may not withdraw it (§ 3.14)")
+        terms = revisions.editable(offer, _OFFER_TERMS)
         if "contract" in fields:
-            offer["offer"]["contract"] = body.contract.model_dump()
+            terms["offer"]["contract"] = body.contract.model_dump()
         for key in ("signing_method", "bird_rights_type", "eaps_assumption", "releases"):
             if key in fields:
-                offer["offer"][key] = fields[key]
+                terms["offer"][key] = fields[key]
         if "pitch" in fields:
-            offer["pitch"] = body.pitch
+            terms["pitch"] = body.pitch
         if "promises" in fields:
-            offer["promises"] = _clean_promises(body.promises)
+            terms["promises"] = _clean_promises(body.promises)
         offer["updated_at"] = _now()
         offers[idx] = offer
         _save_offers(offers)
     log_write(info, f"PATCH fa/offers/{offer_id}")
-    return offer
+    return _offer_view(info, offer)
 
 
 @router.delete("/api/fa/offers/{offer_id}")
@@ -1469,6 +1480,7 @@ def submit_offer(offer_id: str, info: dict = Depends(get_token_info)):
 
         state = _load_state()
         resubmit = offer["status"] == "returned"
+        revisions.apply(offer)   # nothing is saved unless every check below passes
         if not resubmit:
             accepting, reason = _accepts_offers(state, offer["player"], pool)
             if not accepting:
@@ -1537,7 +1549,7 @@ def submit_offer(offer_id: str, info: dict = Depends(get_token_info)):
     fa_notify.notify_offer_submitted(offer, prev_version)
     if started_clock:
         fa_notify.notify_ffa_started(offer["player"], started_clock)
-    return offer
+    return _offer_view(info, offer)
 
 
 @router.post("/api/fa/offers/{offer_id}/remand")
@@ -1603,7 +1615,7 @@ def remand_offer(offer_id: str, body: RemandIn, info: dict = Depends(get_token_i
     if recipient:
         inbox.notify_member(recipient, f"Your offer for {offer['player']} was sent back: {note}",
                              link="/free-agency")
-    return offer
+    return _offer_view(info, offer)
 
 
 def _freeze_version(offer: dict):
@@ -1666,6 +1678,7 @@ def amend_offer(offer_id: str, body: AmendIn, info: dict = Depends(require_role(
         entry = {"at": _now(), "by": info["name"], "note": note,
                  "from_version": offer["version"], "to_version": offer["version"] + 1}
         offer["offer"] = candidate["offer"]
+        offer.pop("revision", None)   # written against terms these replace
         offer["version"] += 1
         offer["status"] = "submitted"
         # What `revised_since` compares a ballot against — moving it is what
@@ -1685,7 +1698,7 @@ def amend_offer(offer_id: str, body: AmendIn, info: dict = Depends(require_role(
         inbox.notify_member(recipient, f"The FAC head entered the agreed terms on your offer for "
                                        f"{_player_name(offer['player'])}: {note}",
                             link="/free-agency")
-    return offer
+    return _offer_view(info, offer)
 
 
 @router.post("/api/fa/offers/{offer_id}/void")
@@ -1759,7 +1772,7 @@ def void_offer(offer_id: str, body: VoidIn, info: dict = Depends(get_token_info)
     if recipient:
         inbox.notify_member(recipient, f"Your offer for {offer['player']} was voided: {reason}",
                              link="/free-agency")
-    return offer
+    return _offer_view(info, offer)
 
 
 @router.post("/api/fa/offers/{offer_id}/restore")
@@ -1809,7 +1822,7 @@ def restore_offer(offer_id: str, info: dict = Depends(get_token_info)):
     if recipient:
         inbox.notify_member(recipient, f"Your offer for {offer['player']} was restored — it's live again",
                              link="/free-agency")
-    return offer
+    return _offer_view(info, offer)
 
 
 @router.put("/api/fa/offers/{offer_id}/agent-note")
@@ -1834,7 +1847,7 @@ def set_agent_note(offer_id: str, body: AgentNoteIn, info: dict = Depends(get_to
         offers[idx] = offer
         _save_offers(offers)
     log_write(info, f"PUT fa/offers/{offer_id}/agent-note")
-    return offer
+    return _offer_view(info, offer)
 
 
 # ── the agent stage (§ 4.7) ───────────────────────────────────────────────────
@@ -2107,7 +2120,7 @@ def review_player(slug: str, info: dict = Depends(get_token_info)):
             now_valid = {"legal": False, "checks": [], "error": e.detail}
         was_legal = ((o.get("validation") or {}).get("legal"))
         rendered.append({
-            **o,
+            **_offer_view(info, o),
             "revalidation": now_valid,
             "legality_changed": was_legal is not None and was_legal != now_valid.get("legal"),
             "outstanding_remands": [r for r in o["remands"] if r["from_version"] >= o["version"]],
@@ -2139,7 +2152,7 @@ def review_player(slug: str, info: dict = Depends(get_token_info)):
                   "returns": _agent_node(state, slug).get("returns") or [],
                   "is_agent": _claim_holder(state, slug) == info["name"]},
         "offers": rendered,
-        "voided_offers": voided,
+        "voided_offers": [_offer_view(info, o) for o in voided],
         "commitments": {t: _team_commitment(t, offers, ctx) for t in teams},
         "ballot_options": _ballot_options(slug, live, pool),
         "assignable": _assignable(slug, offers) if _is_head(info) else [],
@@ -2180,7 +2193,7 @@ def player_history(slug: str,
     rounds = sorted(
         ({"round_id": rid,
           "round_name": round_meta.get(rid, {}).get("name", rid),
-          "offers": sorted((o for o in offers if o["round_id"] == rid),
+          "offers": sorted((_offer_view(info, o) for o in offers if o["round_id"] == rid),
                            key=lambda o: o["number"]),
           "final": (ballots.get(rid) or {}).get("final")}
          for rid in round_ids),

@@ -260,8 +260,20 @@ raises("remand needs a note", 422, lambda: poext.remand_proposal(p["id"], {"note
 r = poext.remand_proposal(p["id"], {"note": "raise Year 1"}, HEAD)
 check("returned, one remand recorded", r["status"] == "returned" and len(r["remands"]) == 1)
 check("no rejection counted", not STATE["players"].get("barlow-dominick", {}).get("rejection_log"))
+poext.patch_proposal(p["id"], poext.ProposalPatch(pitch="More money"), SAS)
+held = poext._load_proposals()[0]
+check("an edit to a returned proposal waits, and the terms don't move",
+      held["pitch"] != "More money" and held["revision"]["pitch"] == "More money"
+      and held["revision"]["contract"] == held["contract"])
+seen = next(x for x in poext.list_proposals(info=AGENT) if x["id"] == p["id"])
+check("the committee is told of the revision, not what it says",
+      seen["revision_pending"] is True and "revision" not in seen)
+check("the team sees it", next(x for x in poext.list_proposals(info=SAS)
+                               if x["id"] == p["id"])["revision"]["pitch"] == "More money")
 resub = poext.submit_proposal(p["id"], SAS)
 check("resubmit bumps version", resub["version"] == 2)
+check("...and the revision becomes the proposal",
+      resub["pitch"] == "More money" and "revision" not in held)
 
 print("\nvoid / restore")
 reset()

@@ -54,6 +54,11 @@ def check(name, cond):
         FAILS.append(name)
 
 
+def stored(offer):
+    """The record as saved. Endpoints return a reader's copy of it."""
+    return next(o for o in OFFERS if o["id"] == offer["id"])
+
+
 def raises(name, status, fn):
     try:
         fn()
@@ -276,6 +281,7 @@ raises("bad promise role rejected", 422, lambda: fa.patch_offer(
     o1["id"], fa.OfferPatch(promises=fa.PromisesIn(role="messiah")), PHX_GM))
 
 fa.patch_offer(o1["id"], fa.OfferPatch(contract=contract("$41,000,000"), pitch="Revised"), PHX_GM)
+o1 = stored(o1)
 check("draft is editable by any team-role holder",
       o1["offer"]["contract"]["salaries"]["26-27"] == "$41,000,000" and o1["pitch"] == "Revised")
 
@@ -366,11 +372,28 @@ check("the head keeps remand everywhere, alongside the agent",
 
 fa.patch_offer(o1["id"], fa.OfferPatch(contract=contract("$44,000,000")), PHX_GM)
 check("a returned offer is editable again — by the same people who drafted it",
-      o1["offer"]["contract"]["salaries"]["26-27"] == "$44,000,000")
+      stored(o1)["revision"]["offer"]["contract"]["salaries"]["26-27"] == "$44,000,000")
+check("…but its terms, which can still win, don't move until it is resubmitted",
+      stored(o1)["offer"]["contract"]["salaries"]["26-27"] == "$41,000,000"
+      and fa._sign_details(stored(o1)).contract.salaries["26-27"] == "$41,000,000")
+seen = next(o for o in fa.review_player("curry-stephen", HEAD)["offers"] if o["id"] == o1["id"])
+check("the committee is told a revision is pending, not what it says",
+      seen["revision_pending"] is True and "revision" not in seen
+      and seen["offer"]["contract"]["salaries"]["26-27"] == "$41,000,000")
+check("the team's own list carries it, for the form",
+      next(o for o in fa._visible_offers(PHX_OWNER, STATE, OFFERS) if o["id"] == o1["id"])["revision"]
+      ["offer"]["contract"]["salaries"]["26-27"] == "$44,000,000")
+fa.patch_offer(o1["id"], fa.OfferPatch(pitch="Better pitch"), PHX_OWNER)
+check("a second edit adds to the first",
+      stored(o1)["revision"]["pitch"] == "Better pitch" and stored(o1)["pitch"] == "Revised"
+      and stored(o1)["revision"]["offer"]["contract"]["salaries"]["26-27"] == "$44,000,000")
 
 v1_validation = o1["validation"]
 o1 = fa.submit_offer(o1["id"], PHX_OWNER)
 check("resubmission bumps the version", o1["version"] == 2 and o1["status"] == "submitted")
+check("…and the revision becomes the offer",
+      o1["offer"]["contract"]["salaries"]["26-27"] == "$44,000,000" and o1["pitch"] == "Better pitch"
+      and "revision" not in stored(o1) and o1["revision_pending"] is False)
 check("nothing is overwritten — v1 is frozen whole",
       len(o1["versions"]) == 1
       and o1["versions"][0]["version"] == 1
@@ -512,7 +535,7 @@ raises("a remand cannot follow a finalize", 409,
        lambda: fa.remand_offer(o1["id"], fa.RemandIn(note="one more thing"), HEAD))
 raises("finalizing twice is refused", 409, lambda: fa.finalize_player("curry-stephen", HEAD))
 
-check("finalize archives the offers", all(o.get("archived_at") for o in [o1, o2]))
+check("finalize archives the offers", all(stored(o).get("archived_at") for o in [o1, o2]))
 
 # …which is what frees a team to bid on the same player again in a later round.
 fa.set_player_state("curry-stephen", fa.PlayerStateIn(status="open"), HEAD)
@@ -767,7 +790,7 @@ check("who, when and why are on the record, with the status to come back to",
       and vp["void"]["reason"] == "Submitted on the wrong player"
       and vp["void"]["from_status"] == "submitted")
 check("…and it is not a delete — the offer, its terms and its history all stand",
-      vp in OFFERS and vp["offer"]["contract"]["salaries"]["26-27"] == "$40,000,000"
+      stored(vp) and vp["offer"]["contract"]["salaries"]["26-27"] == "$40,000,000"
       and vp["history"][-1]["to"] == "voided")
 
 after = fa.review_player("curry-stephen", HEAD)
@@ -840,7 +863,7 @@ check("…and the head is told which of them went nowhere",
       final["voided_options"] == [{"offer": vp["id"], "team": "PHX",
                                    "number": vp["number"], "balls": 700}])
 check("finalize archives the voided offer with the round it belonged to",
-      vp.get("archived_at") == final["locked_at"])
+      stored(vp).get("archived_at") == final["locked_at"])
 raises("…so a decided player's void can't be undone behind the lock", 409,
        lambda: fa.restore_offer(vp["id"], HEAD))
 check("a voided offer archived by finalize drops off the review page",
@@ -1029,7 +1052,7 @@ check("an agent may lock a player they hold and haven't advanced",
       uncontested["locked_by"] == "agentA")
 check("…recorded as the uncontested route, not a ballot nobody filled in",
       uncontested["path"] == "agent" and uncontested["totals"] == {})
-check("…and it archives like any finalize", ap.get("archived_at") is not None)
+check("…and it archives like any finalize", stored(ap).get("archived_at") is not None)
 
 # ── advance, and the head's send-back ─────────────────────────────────────────
 fa.unlock_player("curry-stephen", HEAD)

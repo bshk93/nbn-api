@@ -38,7 +38,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from . import fo_hooks, inbox, poext_notify
+from . import fo_hooks, inbox, poext_notify, revisions
 from .auth import get_token_info, has_role, load_members, require_role
 from .constants import (POEXT_PROPOSALS_FILE, POEXT_STATE_FILE,
                         POEXT_VOTES_FILE, VALID_TEAMS)
@@ -81,6 +81,16 @@ def _player_display_name(slug: str) -> str:
 
 
 # ── storage ───────────────────────────────────────────────────────────────────
+
+# What makes up a proposal's terms (`revisions.py`).
+_PROPOSAL_TERMS = ("kind", "contract", "bird_rights_type", "eaps_assumption",
+                   "attested_contract_start", "pitch", "promises")
+
+
+def _proposal_view(info: dict, p: dict) -> dict:
+    own = has_role(info, p["team"].lower()) or p["team"] in _member_teams(info.get("name") or "")
+    return revisions.view(p, own)
+
 
 def _load_proposals() -> list[dict]:
     return _load_json(POEXT_PROPOSALS_FILE, [])
@@ -331,7 +341,7 @@ def list_proposals(player: Optional[str] = None, team: Optional[str] = None,
             return False
         return is_committee
 
-    return [p for p in proposals if visible(p)]
+    return [_proposal_view(info, p) for p in proposals if visible(p)]
 
 
 # ── proposals ─────────────────────────────────────────────────────────────────
@@ -456,7 +466,8 @@ def create_proposal(body: ProposalCreate, info: dict = Depends(get_token_info)):
 def patch_proposal(proposal_id: str, body: ProposalPatch, info: dict = Depends(get_token_info)):
     """Editable while `draft` — and while `returned`, the committee's own
     doing. A team can never reach for the revision path itself (mirrors
-    free_agency.patch_offer's § 3.14 reasoning)."""
+    free_agency.patch_offer's § 3.14 reasoning). Edits to a returned proposal
+    wait in `revision` until it is resubmitted."""
     fields = body.model_dump(exclude_unset=True)
     with _poext_lock:
         proposals = _load_proposals()
@@ -465,20 +476,21 @@ def patch_proposal(proposal_id: str, body: ProposalPatch, info: dict = Depends(g
         if not _is_live(p) or p["status"] not in ("draft", "returned"):
             raise HTTPException(409, "A submitted proposal is final — the committee may send it "
                                      "back, the team may not withdraw it")
+        terms = revisions.editable(p, _PROPOSAL_TERMS)
         if "contract" in fields:
-            p["contract"] = body.contract.model_dump()
+            terms["contract"] = body.contract.model_dump()
         if "promises" in fields and body.promises is not None:
-            p["promises"] = _clean_promises(body.promises)
+            terms["promises"] = _clean_promises(body.promises)
         if "pitch" in fields:
-            p["pitch"] = body.pitch or ""
+            terms["pitch"] = body.pitch or ""
         for key in ("kind", "bird_rights_type", "eaps_assumption", "attested_contract_start"):
             if key in fields:
-                p[key] = fields[key]
+                terms[key] = fields[key]
         p["updated_at"] = _now()
         proposals[idx] = p
         _save_proposals(proposals)
     log_write(info, f"PATCH poext/proposals/{proposal_id}")
-    return p
+    return _proposal_view(info, p)
 
 
 @router.delete("/api/poext/proposals/{proposal_id}")
@@ -505,6 +517,8 @@ def submit_proposal(proposal_id: str, info: dict = Depends(get_token_info)):
         _require_team_role(info, p["team"])
         if not _is_live(p) or p["status"] not in ("draft", "returned"):
             raise HTTPException(409, f"Proposal is {p['status']}, not submittable")
+        resubmit = p["status"] == "returned"
+        revisions.apply(p)   # nothing is saved unless every check below passes
         state = _load_state()
         if _is_exhausted(state, p["player"], p):
             raise HTTPException(422, f"§ 6.3: three proposals on {p['player']} have already "
@@ -518,7 +532,6 @@ def submit_proposal(proposal_id: str, info: dict = Depends(get_token_info)):
             raise HTTPException(422, {"detail": "Proposal fails a rule check", "checks": failing,
                                       "validation": validation})
 
-        resubmit = p["status"] == "returned"
         if resubmit:
             p["version"] += 1
         # § 6.3's deadline is met by the first submission. A remand is the
@@ -551,7 +564,7 @@ def submit_proposal(proposal_id: str, info: dict = Depends(get_token_info)):
     elif (agent := _claim_holder(_load_state(), p["player"], p["id"])):
         inbox.notify_member(agent, f"{p['team']} resubmitted {_player_display_name(p['player'])}'s "
                                    f"extension proposal after your remand.", link=PANEL_LINK)
-    return p
+    return _proposal_view(info, p)
 
 
 @router.post("/api/poext/proposals/{proposal_id}/remand")
@@ -596,7 +609,7 @@ def remand_proposal(proposal_id: str, body: dict, info: dict = Depends(get_token
         inbox.notify_member(recipient, f"Your extension proposal for {_player_display_name(p['player'])} "
                                        f"was sent back: {note}",
                             link="/extensions")
-    return p
+    return _proposal_view(info, p)
 
 
 @router.post("/api/poext/proposals/{proposal_id}/void")
@@ -631,7 +644,7 @@ def void_proposal(proposal_id: str, body: dict, info: dict = Depends(get_token_i
         inbox.notify_member(recipient, f"Your extension proposal for {_player_display_name(p['player'])} "
                                        f"was voided: {reason}",
                             link="/extensions")
-    return p
+    return _proposal_view(info, p)
 
 
 @router.post("/api/poext/proposals/{proposal_id}/restore")
@@ -664,7 +677,7 @@ def restore_proposal(proposal_id: str, info: dict = Depends(get_token_info)):
         inbox.notify_member(recipient, f"Your extension proposal for {_player_display_name(p['player'])} "
                                        f"was restored — it's live again",
                             link="/extensions")
-    return p
+    return _proposal_view(info, p)
 
 
 # ── the agent stage ──────────────────────────────────────────────────────────
@@ -846,10 +859,10 @@ def review_player(slug: str, info: dict = Depends(get_token_info)):
     assigned = _player_entry(state, slug).get("subcommittee") or []
     return {
         "player": slug,
-        "proposal": live,
+        "proposal": _proposal_view(info, live) if live else None,
         "revalidation": revalidation,
         "outstanding_remands": [r for r in (live or {}).get("remands", []) if r["from_version"] >= (live or {}).get("version", 0)] if live else [],
-        "voided_proposals": voided,
+        "voided_proposals": [_proposal_view(info, p) for p in voided],
         "state": {
             **_player_entry(state, slug),
             "stage": _stage(state, slug, cycle, live is not None, bool(node.get("final"))),
