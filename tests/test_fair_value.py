@@ -289,6 +289,23 @@ check("today is the hourly run's, not a late day", "2026-10-23" not in st)
 with mock.patch.object(fv, "read_history", lambda season=None: []):
     check("no history, nothing to redo", fv.stale_days("26-27", "2026-10-23", games) == [])
 
+print("\nlate injury reports")
+_out = lambda d, slug: {"date": d, "slug": slug, "kind": "new", "after": {"status": "Out", "duration": "2-4 weeks"}}
+on_time = [_out("2026-10-20", "a")]
+def _signed(d):
+    return {**_row(d, 0), "injuries": fv.injury_signature(fv.injuries_as_of(d, on_time))}
+def _stale(rows, log):
+    with mock.patch.object(fv, "read_history", lambda season=None: rows), \
+            mock.patch.object(fv.inj, "load_history", lambda: log):
+        return fv.stale_days("26-27", "2026-10-23", [])
+signed = [_signed(d) for d in ("2026-10-20", "2026-10-21", "2026-10-22")]
+check("the list each day was priced on still stands: nothing to redo", _stale(signed, on_time) == [])
+check("a late report redoes its own day and those since",
+      _stale(signed, on_time + [_out("2026-10-21", "b")]) == ["2026-10-21", "2026-10-22"])
+check("today's report redoes no earlier day", _stale(signed, on_time + [_out("2026-10-23", "b")]) == [])
+check("a row from before signatures is left alone",
+      _stale([_row(r["date"], 0) for r in signed], on_time + [_out("2026-10-21", "b")]) == [])
+
 print("\nhistory since")
 with mock.patch.object(fv, "read_history", lambda season=None: [_row("2026-10-20", 1), _row("2026-10-21", 1), _row("2026-10-23", 3)]):
     got = fv.get_fair_value_history(season="26-27", since="2026-10-21")
@@ -513,7 +530,9 @@ with tempfile.TemporaryDirectory() as tmp, mock.patch.object(fv, "INPUTS_DIR", P
             mock.patch.object(fv, "_roster", side_effect=AssertionError("read today's roster")), \
             mock.patch.object(fv, "load_player_bios", side_effect=AssertionError("read today's bios")), \
             mock.patch.object(fv, "load_ovr", lambda: {"a": hist["a"] + [{"date": "2026-11-28", "ovr": 99}]}):
-        fv.rebuild_history("26-27", ["2026-11-21", "2026-11-22"], results=[], write=False)
+        redone = fv.rebuild_history("26-27", ["2026-11-21", "2026-11-22"], results=[], write=False)
+        check("a redone day carries the signature of its own list, so it isn't redone again",
+              [r["injuries"] for r in redone] == [fv.injury_signature(fv.injuries_as_of(r["date"])) for r in redone])
         check("the day before the trade is priced on the roster before it", seen["2026-11-21"]["rosters"]["BBB"] == ["c"])
         check("the day of the trade on the roster after it", seen["2026-11-22"]["rosters"]["BBB"] == ["c", "b"])
         check("each with the games and ledger of its own day",

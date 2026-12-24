@@ -15,7 +15,7 @@ offseason: nothing runs until the season's schedule file exists.
 
 Then the fair value (routers/fair_value.py), which simulates on the same
 inputs: fair-value.json and the day's row in fair-value-history.jsonl, plus
-any earlier day whose box scores arrived late. A failure there is logged and
+any earlier day whose box scores or injury report arrived late. A failure there is logged and
 does not fail the odds run.
 """
 import argparse

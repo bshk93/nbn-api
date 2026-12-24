@@ -146,7 +146,7 @@ contracts, ratings, picks: `record_inputs`), and any recomputed day
 is priced on its own record, never on today's files. After a model change,
 rebuild the season's rows so the change does not read as a move:
 `venv/bin/python rebuild_fair_value.py`. A day is its game date: a box score
-that arrives the next morning is recomputed into its own day by the next run
+or injury report that arrives the next morning is recomputed into its own day by the next run
 (`stale_days`), on that day's record, not counted on the day it arrived.
 
     venv/bin/python -m tests.test_fair_value
@@ -348,6 +348,12 @@ def injuries_as_of(day: str, history: Optional[list[dict]] = None) -> dict[str, 
         elif e.get("after"):
             out[e["slug"]] = {**e["after"], "date": e["date"]}
     return out
+
+
+def injury_signature(injuries: dict[str, dict]) -> str:
+    """A short fingerprint of an injury list, kept on the history row priced with
+    it so `stale_days` can tell when a later report changed that day's list."""
+    return hashlib.sha256(json.dumps(injuries, sort_keys=True).encode()).hexdigest()[:12]
 
 
 def unplayed_games(schedule: list[dict], results: list[dict]) -> list[dict]:
@@ -1975,7 +1981,7 @@ def save_run(run: dict, inputs: dict) -> None:
     per date), with `inputs`, what it was priced on, as the day's record."""
     record_inputs(run["season"], run["date"], inputs)
     rows = [r for r in read_history() if not (r["date"] == run["date"] and r["season"] == run["season"])]
-    rows.append(_history_row(run))
+    rows.append({**_history_row(run), "injuries": injury_signature(inputs["injuries"])})
     write_history(rows)
     _attach_market(run, rows)
     _atomic_write(CURRENT_FILE, json.dumps(run, indent=1))
@@ -2045,6 +2051,7 @@ def rebuild_history(season: str, days: list[str], results: Optional[list[dict]] 
                     BUZZ=b_last.get((season, r["TEAM"]), 0.0), BUZZ_AVG=b_avg.get((season, r["TEAM"]), 0.0))
                if r["SEASON"] == season else r for r in ledger]
         row = _history_row(compute(season, d, {**inputs, "results": played, "ledger": led}))
+        row["injuries"] = injury_signature(inputs["injuries"])
         if old.get(d, {"backfill": True}).get("backfill"):
             row["backfill"] = True
         new[d] = row
@@ -2056,17 +2063,22 @@ def rebuild_history(season: str, days: list[str], results: Optional[list[dict]] 
 
 
 def stale_days(season: str, today: str, results: list[dict]) -> list[str]:
-    """Earlier days whose row is missing or no longer counts every game played
-    that day: a box score committed after its game date changes its own day,
-    not the day it arrived. The rows' wins add up to the games they counted."""
+    """Earlier days whose row is missing, no longer counts every game played
+    that day, or was priced on a different injury list from the one the reports
+    now give for it. A box score or injury report committed after its date
+    changes its own day, not the day it arrived. The rows' wins add up to the
+    games they counted; `injuries` is the list's signature. A row from before
+    signatures were kept (2026-12-24) has none, and is not called stale for it."""
     rows = {r["date"]: r for r in read_history(season)}
     if not rows:
         return []
+    log = inj.load_history()
     out, d = [], date.fromisoformat(min(rows))
     while d.isoformat() < today:
         day = d.isoformat()
         r = rows.get(day)
-        if r is None or sum(t["w"] for t in r["teams"].values()) != sum(g["date"] <= day for g in results):
+        if (r is None or sum(t["w"] for t in r["teams"].values()) != sum(g["date"] <= day for g in results)
+                or r.get("injuries") not in (None, injury_signature(injuries_as_of(day, log)))):
             out.append(day)
         d += timedelta(days=1)
     return out
