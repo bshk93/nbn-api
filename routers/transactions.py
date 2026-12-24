@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Literal, NamedTuple, Optional
@@ -15,13 +16,14 @@ from pydantic import BaseModel
 from .constants import (
     DATA_DIR, DERIVED_DIR, CAP_LEVELS_FILE, TRANSACTIONS_FILE, VALID_TEAMS, ROOM_ZONE_BASELINE_FILE,
     ROOKIE_SCALE_FILE, ATTRIBUTES_FILE, FA_STATE_FILE,
+    PICKS_FILE, TRADING_BLOCK_FILE, TEAM_STATE_FILE, TRADE_EXCEPTIONS_FILE,
     _txn_lock, _deadcap_lock, _state_lock, _picks_lock, _trade_exc_lock,
     ROSTER_MAX, ROSTER_OFFSEASON_MAX, ROSTER_MIN, ROSTER_CHARGE_MIN, TWO_WAY_MAX,
     TRADE_LIMIT, TRADE_LIMIT_FROM,
     SALARY_MATCH_TIER1_CAP, SALARY_MATCH_TIER2_CAP,
 )
 from .storage import (
-    read_csv, write_csv, _load_json, _save_json, log_write, _parse_dollar, _season_start, _season_shift,
+    read_csv, write_csv, _atomic_write, _load_json, _save_json, log_write, _parse_dollar, _season_start, _season_shift,
     _season_for_date, _current_league_year, _league_rollovers, _season_start_date,
 )
 from .auth import require_role, get_token_info, is_front_office
@@ -60,7 +62,7 @@ from .txn.rules import (  # noqa: F401
     _one_year_min_cap_hit, _empty_roster_charge, _real_empty_roster_charge, _FA_HOLD_TYPES,
     _hard_cap_check, _universal_hard_cap_check, _salary_match_limit, _check_contract_raises,
     _tpe_bankable, _check_bae_eligibility, _mle_zone_from_salary, _resolve_mle_bucket,
-    _check_bae_absorption, _check_room_lock, _exception_absorption_split, _cap_room_absorbed, _check_trailing_hold,
+    _check_bae_absorption, _room_lock_problem, _exception_absorption_split, _cap_room_absorbed, _check_trailing_hold,
     _min_scale_for_season, _min_salary_floor, _minimum_year_ceiling, _prorate,
     _check_declared_experience, _min_salary_for, _check_max_salary, _check_early_bird_year1,
     _check_early_bird_length, _check_non_bird_year1, _release_contract_years,
@@ -87,12 +89,16 @@ from .txn.picks import (  # noqa: F401
     _lookup_conveyance_node, _check_retrade_allowed, _handle_pick_retrade, _load_conveyance_store_for_shadow_check,
     _flat_owns, _check_pick_ownership, _trade_leg_ownership_problems, _swap_assets,
     _pick_swap_problems, _pick_protection_problems, _describe_pick_claims, _check_pick_protections,
+    _check_pick_terms, _pick_term_problems, _swap_counterparts, _claim_leaf, _shared_claim,
+    _unrecorded_pick_problems,
     _check_pick_swaps, _STEPIEN_MAX_SCENARIOS, _check_stepien_rule, _check_pick_advance_limit,
     _trade_teams,
 )
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+# The Finals winner, for whether a season is over (`_season_is_over`).
+BRACKETS_FILE = DERIVED_DIR / "standings" / "playoff-brackets.csv"
 
 
 # ── CheckResult must come first — forward-referenced by validation helpers ────
@@ -1411,8 +1417,9 @@ def _apply_pick(details: PickDetails, txn_date: str, info: dict):
     log_write(info, f"TXN pick — {details.player} → {team} ({pick.year} R{pick.round} {orig} — new row)")
 
 
-def _apply_trade(details: TradeIn, txn_date: str, info: dict,
-                 txn_id: str | None = None) -> list[str]:
+def _normalize_trade_assets(details: TradeIn) -> tuple[set[str], set[tuple]]:
+    """Uppercase every team on a trade and refuse one whose assets are
+    malformed or listed twice. Returns the players and the picks it names."""
     if len(details.transfers) < 1:
         raise HTTPException(status_code=422, detail="A trade requires at least 1 transfer")
 
@@ -1459,6 +1466,51 @@ def _apply_trade(details: TradeIn, txn_date: str, info: dict,
                 if key in seen_picks:
                     raise HTTPException(status_code=422, detail=f"Pick {asset.year} R{asset.round} {asset.orig} appears more than once in this trade")
                 seen_picks.add(key)
+    return seen_players, seen_picks
+
+
+def _trade_ownership_problems_now(details: TradeIn) -> list[str]:
+    """`_trade_leg_ownership_problems` against the files as they stand."""
+    return _trade_leg_ownership_problems(
+        details, load_player_bios(), _build_team_map(),
+        {(int(p["YEAR"]), int(p["ROUND"]), p["ORIG"].upper()): p for p in load_picks()},
+        _load_conveyance_store_for_shadow_check())
+
+
+@contextmanager
+def _all_or_nothing(teams: set[str]):
+    """Put every file a trade writes back if anything inside fails, so a trade
+    is on the books whole or not at all. The caller holds `_txn_lock` and
+    `_picks_lock`. A file nothing changed is left alone."""
+    from picks_conveyance import registry, seed_store
+    files = [DATA_DIR / f"{t.lower()}-roster.csv" for t in sorted(teams)] + [
+        PICKS_FILE, registry.REGISTRY_FILE, seed_store.DEFAULT_OUT, TRADING_BLOCK_FILE,
+        TEAM_STATE_FILE, TRADE_EXCEPTIONS_FILE, TRANSACTIONS_FILE]
+    before = {f: f.read_text() if f.exists() else None for f in files}
+    try:
+        yield
+    except BaseException:
+        with _state_lock, _trade_exc_lock:
+            for f, text in before.items():
+                try:
+                    if (f.read_text() if f.exists() else None) == text:
+                        continue
+                    if text is None:
+                        f.unlink()
+                    else:
+                        _atomic_write(f, text)
+                except Exception:
+                    # Keep going: one file that can't be put back mustn't
+                    # stop the others.
+                    logger.exception(f"trade rollback: could not restore {f.name}")
+        raise
+
+
+def _apply_trade(details: TradeIn, txn_date: str, info: dict,
+                 txn_id: str | None = None) -> list[str]:
+    """Write a trade. Not safe on its own if it fails partway: `apply_trade`
+    holds the locks and puts the files back."""
+    seen_players, seen_picks = _normalize_trade_assets(details)
 
     bios     = load_player_bios()
     team_map = _build_team_map()
@@ -1499,6 +1551,11 @@ def _apply_trade(details: TradeIn, txn_date: str, info: dict,
     for team, (hdrs, rows) in roster_cache.items():
         write_csv(DATA_DIR / f"{team.lower()}-roster.csv", hdrs, rows)
 
+    # The picks as they stood, for finding a swap partner's pick: OWNER changes
+    # below as each asset is handled.
+    picks_before = [dict(p) for p in picks]
+    moved_claims: set[tuple] = set()
+    lifted: set[tuple] = set()
     for xfer in details.transfers:
         for asset in xfer.assets:
             if asset.type == "pick":
@@ -1509,6 +1566,7 @@ def _apply_trade(details: TradeIn, txn_date: str, info: dict,
                         keeper = _ladder_keeper(asset, xfer.from_team, xfer.to_team)
                         if keeper is not None:
                             # The pick stays where it is; only its ladder changes.
+                            lifted.add(pick_key)
                             _trade_ladder_protection(pick_key, xfer.from_team, xfer.to_team,
                                                      asset.protection, txn_id, txn_date)
                             if asset.protection is None:
@@ -1527,9 +1585,14 @@ def _apply_trade(details: TradeIn, txn_date: str, info: dict,
                         if asset.swap_with is not None:
                             p["SWAP_OWNER"] = asset.swap_with
                             _register_trade_swap(pick_key, xfer.to_team,
-                                                 asset.swap_with, picks,
+                                                 asset.swap_with, picks_before,
                                                  txn_id=txn_id, txn_date=txn_date)
-                        if asset.protection is None and asset.swap_with is None:
+                        # Two picks of one swap can be the same claim, which
+                        # has already moved with the first.
+                        claim = _shared_claim(asset, xfer.from_team, conveyance_store)
+                        repeat = claim is not None and (xfer.from_team, claim) in moved_claims
+                        moved_claims.add((xfer.from_team, claim))
+                        if asset.protection is None and asset.swap_with is None and not repeat:
                             _handle_pick_retrade(pick_key, xfer.from_team,
                                                  xfer.to_team, conveyance_store,
                                                  leaf_id=asset.leaf_id,
@@ -1551,7 +1614,12 @@ def _apply_trade(details: TradeIn, txn_date: str, info: dict,
                         p["OWNER"] = xfer.to_team
     for from_t, to_t, asset in _swap_assets(details):
         _register_pick_swap(asset, from_t, to_t, txn_id=txn_id, txn_date=txn_date)
-    save_picks(picks)
+    if seen_picks:
+        unrecorded = _unrecorded_pick_problems(details, lifted, save_picks(picks))
+        if unrecorded:
+            logger.error(f"trade {txn_id}: picks not recorded: {unrecorded}")
+            raise HTTPException(status_code=500, detail=(
+                f"The trade's picks couldn't be recorded, so it wasn't applied: {unrecorded[0]}"))
 
     trade_removals: dict[str, set[str]] = {}
     for xfer in details.transfers:
@@ -3283,8 +3351,8 @@ def _check_signing_method_funding(
         return None
     resolved, amount_key, label = bucket
 
-    if (r := _check_room_lock(team, resolved, ts, check_name)):
-        return r
+    if (locked := _room_lock_problem(team, resolved, ts)):
+        return CheckResult(check=check_name, passed=False, level="error", message=locked)
 
     # § 3.3: the NTMLE is unavailable at or above the First Apron.
     if resolved == "ntmle":
@@ -3419,9 +3487,9 @@ def _check_exception_absorption(
             message=f"{team}: unknown exception type {exception_type!r}.",
         )
 
-    if (r := _check_room_lock(team, exception_type,
-                              get_season_state(team_state or {}, team, season), check_name)):
-        return r
+    if (locked := _room_lock_problem(team, exception_type,
+                                     get_season_state(team_state or {}, team, season))):
+        return CheckResult(check=check_name, passed=False, level="error", message=locked)
 
     apron1 = cl.get("apron1")
     apron2 = cl.get("apron2")
@@ -5147,6 +5215,60 @@ def _trade_limit_counts(season: str, draft_days: set[str],
     return counted, deadline_day
 
 
+def _season_is_over(season: str, on_date: str) -> bool:
+    """The Finals have a winner, or the draft has begun."""
+    draft_days = season_calendar.draft_days(season)
+    if draft_days and on_date >= min(draft_days):
+        return True
+    if not BRACKETS_FILE.exists():
+        return False
+    return any(r.get("SEASON") == season and str(r.get("ROUND")) == "4" and (r.get("WINNER") or "").strip()
+               for r in read_csv(BRACKETS_FILE)[1])
+
+
+def _check_trade_deadline(details: TradeIn, ctx: dict) -> list[CheckResult]:
+    """§ 4.5: no trades from the day after the trade deadline until the season
+    is over (ruled 2026-12-24). A trade every team had agreed to by the
+    deadline can still be completed after it: TRC's finalize passes that day
+    as `agreed_date`. A season with no deadline set has no check."""
+    trade_date = ctx.get("txn_date") or league_today_str()
+    season = _season_for_date(trade_date)
+    deadline = season_calendar.trade_deadline(season)
+    if not deadline or trade_date <= deadline or _season_is_over(season, trade_date):
+        return []
+    agreed = ctx.get("agreed_date")
+    if agreed and agreed <= deadline:
+        return [CheckResult(check="trade_deadline", passed=True,
+                            message=f"Every team agreed on {agreed}, before the {deadline} trade deadline (§ 4.5).")]
+    return [CheckResult(check="trade_deadline", passed=False, level="error",
+                        message=f"The {season} trade deadline was {deadline}. Trades reopen when the season ends (§ 4.5).")]
+
+
+def _check_traded_holds(details: TradeIn, ctx: dict) -> list[CheckResult]:
+    """§ 4.5: a team that has only a free-agent hold on a player has no
+    contract to trade (ruled 2026-12-24). A sign-and-trade is how he moves.
+    Draft rights are tradeable and aren't a free-agent hold."""
+    signed = {s.player for s in (details.sign_and_trade_signings or [])}
+    if details.is_sign_and_trade:
+        if not details.sign_and_trade_players and not signed:
+            return []
+        signed |= set(details.sign_and_trade_players or [])
+    checks = []
+    for xfer in details.transfers:
+        for asset in xfer.assets:
+            if asset.type != "player" or not asset.slug or asset.slug in signed:
+                continue
+            bio = ctx["bios"].get(asset.slug) or {}
+            hold = (bio.get("cap_holds") or {}).get(ctx["cur_season"])
+            if hold in _FA_HOLD_TYPES and bio.get("type") != "draft-rights":
+                checks.append(CheckResult(
+                    check="traded_hold", passed=False, level="error",
+                    message=(f"{bio.get('name') or asset.slug} is a free agent. {xfer.from_team.upper()} has only a "
+                             f"{hold} hold on this player, not a contract, so there's nothing to trade "
+                             "without a sign-and-trade (§ 4.5).")))
+    return checks
+
+
 def _check_trade_limit(details: TradeIn, ctx: dict) -> list[CheckResult]:
     """§ 4.5: each team may make at most TRADE_LIMIT (15) trades per league
     year, effective 2026-27. Draft-day trades and one trade made on
@@ -5723,7 +5845,7 @@ def _validate_trade(details: TradeIn, ctx: dict) -> list[CheckResult]:
 
     # ── Pick swaps: each side must hold its pick outright ─────────────────────
     checks.extend(_check_pick_swaps(details))
-    checks.extend(_check_pick_protections(details))
+    checks.extend(_check_pick_terms(details))
 
     # ── Extension trade freeze (§ 4.5 / § 6.2 rule 11) ──────────────────────────
     checks.extend(_check_extension_trade_restriction(details, ctx))
@@ -5733,6 +5855,10 @@ def _validate_trade(details: TradeIn, ctx: dict) -> list[CheckResult]:
 
     # ── Trade limit: 15 per team per league year (§ 4.5) ────────────────────────
     checks.extend(_check_trade_limit(details, ctx))
+
+    # ── The trade deadline, and players on only a free-agent hold (§ 4.5) ──────
+    checks.extend(_check_trade_deadline(details, ctx))
+    checks.extend(_check_traded_holds(details, ctx))
 
     # ── Releases on the trade (§ 5.1) ──────────────────────────────────────────
     checks.extend(_trade_release_checks(details, ctx["bios"], season, ctx.get("txn_date")))
@@ -7412,7 +7538,8 @@ def apply_accept_qo(details: AcceptQualifyingOfferDetails, txn_date: str, info: 
 def apply_trade(details: TradeIn, txn_date: str, info: dict, *,
                 description: str = "", force: bool = False,
                 force_warnings_only: bool = False,
-                relay_to_roster_log: bool = False) -> dict:
+                relay_to_roster_log: bool = False,
+                agreed_date: Optional[str] = None) -> dict:
     """Validate, apply, ledger-append and announce a trade — the exact slice
     of create_transaction's type=="trade" path, factored out so a second
     caller (TRC's finalize, routers/trade_requests.py) can execute a real
@@ -7426,7 +7553,9 @@ def apply_trade(details: TradeIn, txn_date: str, info: dict, *,
     `force_warnings_only` is `apply_sign`'s: warnings pass, errors still block.
     TRC's finalize needs it. Without it a warning (a roster over 15 in the
     offseason, say) blocked the trade even though finalize had already called
-    it legal, and the head got a 422 with no way through but a forced override."""
+    it legal, and the head got a 422 with no way through but a forced override.
+
+    `agreed_date` is the day every team had agreed, for `_check_trade_deadline`."""
     val_ctx = {
         "bios":        load_player_bios(),
         "team_state":  load_team_state(),
@@ -7434,6 +7563,7 @@ def apply_trade(details: TradeIn, txn_date: str, info: dict, *,
         "cur_season":  _season_for_date(txn_date),
         "txn_date":    txn_date,
         "trade_exceptions": load_trade_exceptions(),
+        "agreed_date": agreed_date,
     }
     checks = _run_validation("trade", details, val_ctx)
     failed = [c for c in checks if not c.passed]
@@ -7469,9 +7599,17 @@ def apply_trade(details: TradeIn, txn_date: str, info: dict, *,
                     force_warnings_only=True, relay_to_roster_log=relay_to_roster_log)
                 for _, slug, k in release_plan if k == kind]
 
+    # Each release is its own transaction and isn't undone with the trade, so
+    # a trade that can't go through is refused before any of them.
+    _normalize_trade_assets(details)
+    if any(kind == "before" for _, _, kind in release_plan):
+        problems = _trade_ownership_problems_now(details)
+        if problems:
+            raise HTTPException(status_code=422, detail=problems[0])
     release_txns = _apply_trade_releases("before", "before")
 
-    with _txn_lock:
+    trade_teams = {t for x in details.transfers for t in (x.from_team, x.to_team)}
+    with _txn_lock, _picks_lock, _all_or_nothing(trade_teams):
         _describe_pick_claims(details)
         teams = _apply_trade(details, txn_date, info, txn_id=txn_id)
         stored_details = details.model_dump()

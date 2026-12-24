@@ -1131,7 +1131,7 @@ def _resolve_mle_bucket(
     return (resolved, meta[0], meta[1]) if meta else None
 
 
-def _check_room_lock(team: str, resolved: str, ts: dict, check_name: str) -> Optional[CheckResult]:
+def _room_lock_problem(team: str, resolved: str, ts: dict) -> Optional[str]:
     """§ 3.2: a team on the Room Exception stays on it for the year, so it
     can't draw the NTMLE or TMLE on top. Shared by signings and trade
     absorption. Only an explicit "ntmle"/"tmle" can get here: a generic "mle"
@@ -1139,11 +1139,8 @@ def _check_room_lock(team: str, resolved: str, ts: dict, check_name: str) -> Opt
     if resolved not in ("ntmle", "tmle") or ts.get("mle_type") not in ("room", "room_exception"):
         return None
     label = "Non-Taxpayer MLE" if resolved == "ntmle" else "Taxpayer MLE"
-    return CheckResult(
-        check=check_name, passed=False, level="error",
-        message=(f"{team} may not use the {label}: it is on the Room Exception this season, and "
-                 f"that assignment is locked for the year (§ 3.2)."),
-    )
+    return (f"{team} may not use the {label}: it is on the Room Exception this season, and "
+            f"that assignment is locked for the year (§ 3.2).")
 
 
 def _check_bae_absorption(

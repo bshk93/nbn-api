@@ -111,6 +111,7 @@ print("\napply_trade: own players released before the trade, received ones after
 EVENTS = []
 t.load_player_bios = lambda: BIOS
 t.load_team_state = lambda: {}
+t._trade_ownership_problems_now = lambda details: []
 t.load_trade_exceptions = lambda: {}
 t._season_for_date = lambda d: SEASON
 t._apply_trade = lambda details, date, info, txn_id: (EVENTS.append(("trade", txn_id)), ["LAL", "UTA"])[1]

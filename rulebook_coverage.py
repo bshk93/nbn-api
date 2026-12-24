@@ -116,6 +116,7 @@ CHECK_SECTIONS: dict[str, tuple[str, ...]] = {
     "pick_advance_limit_{}_{}":   ("7.2",),
     "pick_swap":                  ("4.1", "7.2"),
     "pick_protection":            ("4.1", "7.2"),
+    "pick_terms":                 ("4.1", "7.2"),
     "trailing_hold":              ("3.10",),
     # cites § 3.12 only to name the minimum-scale exemption; the rule is § 3.9,
     # and § 3.13 is where the 8% Full Bird ceiling lives.
@@ -141,6 +142,8 @@ CHECK_SECTIONS: dict[str, tuple[str, ...]] = {
     "roster_size":                ("2.1",),
     "roster_size_{}":             ("2.1",),
     "trade_limit":                ("4.5",),
+    "trade_deadline":             ("4.5",),
+    "traded_hold":                ("4.5",),
     "trade_limit_{}":             ("4.5",),
     # one check name covers all four absorption routes, so it is the only
     # enforcement § 4.2a and the BAE's trade half have.

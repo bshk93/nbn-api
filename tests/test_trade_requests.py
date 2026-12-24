@@ -130,15 +130,16 @@ tr._validate_trade = lambda trade, ctx: [] if LEGAL["value"] else [FakeCheck(Fal
 
 OWNERSHIP_PROBLEMS = {"value": []}
 tr._trade_leg_ownership_problems = lambda *a, **k: OWNERSHIP_PROBLEMS["value"]
+tr._trade_ownership_problems_now = lambda trade: OWNERSHIP_PROBLEMS["value"]
 
 APPLIED = []
 
 
 def fake_apply_trade(details, date, info, description="", force=False,
-                     force_warnings_only=False, relay_to_roster_log=False):
+                     force_warnings_only=False, relay_to_roster_log=False, agreed_date=None):
     txn = {"id": f"txn{len(APPLIED) + 1}", "type": "trade", "details": details.model_dump(),
            "relay_to_roster_log": relay_to_roster_log, "description": description,
-           "force_warnings_only": force_warnings_only}
+           "force_warnings_only": force_warnings_only, "agreed_date": agreed_date}
     APPLIED.append(txn)
     return txn
 
@@ -265,6 +266,43 @@ raises("ownership problems block finalize even with force=True — never overrid
            stale["id"], tr.FinalizeBody(force=True, override_reason="ship it anyway"), TRC_HEAD))
 check("the force attempt still didn't apply anything", len(APPLIED) == 0)
 OWNERSHIP_PROBLEMS["value"] = []
+
+# ── a trade nobody could carry out never gets that far ──
+OWNERSHIP_PROBLEMS["value"] = ["Pick 2027 R2 LAC is owned by LAC, not PHX"]
+n_items = len(STORE["items"])
+raises("proposing a pick the team doesn't own is refused", 422,
+       lambda: tr.create_trade_request(body_2team(), PHX_GM))
+check("and no request is stored", len(STORE["items"]) == n_items)
+OWNERSHIP_PROBLEMS["value"] = []
+moved = tr.create_trade_request(body_2team(), PHX_GM)
+OWNERSHIP_PROBLEMS["value"] = ["Player 'player-a' is on GSW, not PHX"]
+raises("a team can't agree to a trade that can't happen any more", 422,
+       lambda: tr.consent_trade_request(moved["id"], PHX_OWNER))
+OWNERSHIP_PROBLEMS["value"] = []
+tr.consent_trade_request(moved["id"], PHX_OWNER)
+tr.consent_trade_request(moved["id"], BOS_OWNER)
+OWNERSHIP_PROBLEMS["value"] = ["Player 'player-a' is on GSW, not PHX"]
+raises("nor can a TRC member approve one", 422, lambda: tr.ballot_trade_request(
+    moved["id"], tr.BallotBody(decision="approve", note="ok"), TRC_A))
+r = tr.ballot_trade_request(moved["id"], tr.BallotBody(decision="reject", note="He's been traded"), TRC_A)
+check("but a reject still counts", r["ballots"]["trcA"]["decision"] == "reject")
+OWNERSHIP_PROBLEMS["value"] = []
+
+# ── a vote changed after the third approval ──
+changed = tr.create_trade_request(body_2team(), PHX_GM)
+tr.consent_trade_request(changed["id"], PHX_OWNER)
+tr.consent_trade_request(changed["id"], BOS_OWNER)
+for who in (TRC_A, TRC_B, TRC_C):
+    r = tr.ballot_trade_request(changed["id"], tr.BallotBody(decision="approve", note="ok"), who)
+check("three approvals make it ready", r["status"] == "ready_to_finalize", r["status"])
+r = tr.ballot_trade_request(changed["id"], tr.BallotBody(decision="reject", note="Second thoughts"), TRC_B)
+check("switching to reject sends it back to the vote", r["status"] == "balloting", r["status"])
+raises("and it can't be finalized on two", 422,
+       lambda: tr.finalize_trade_request(changed["id"], tr.FinalizeBody(), TRC_HEAD))
+raises("not even forced", 422, lambda: tr.finalize_trade_request(
+    changed["id"], tr.FinalizeBody(force=True, override_reason="push it"), TRC_HEAD))
+r = tr.ballot_trade_request(changed["id"], tr.BallotBody(decision="approve", note="Fine"), TRC_B)
+check("a third approval readies it again", r["status"] == "ready_to_finalize", r["status"])
 
 # ── force override: illegal-but-not-stale can be pushed through deliberately ──
 LEGAL["value"] = False

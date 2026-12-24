@@ -26,7 +26,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from .auth import require_role
-from .constants import DATA_DIR, PICKS_FILE
+from .constants import DATA_DIR, PICKS_FILE, _picks_lock
 from .storage import log_write
 from . import audit
 
@@ -63,13 +63,14 @@ def apply_structure(body: StructureIn, info: dict = Depends(require_role("roster
     if len(reason) < 10:
         raise HTTPException(status_code=422, detail="Say why: name the trade or ruling this comes from.")
     from picks_conveyance import registry, restructure
-    result = _evaluate(body.spec)
-    if not result["ok"]:
-        raise HTTPException(status_code=422, detail={"problems": result["problems"]})
-    try:
-        store = restructure.apply(result, registry.REGISTRY_FILE, PICKS_FILE, audit)
-    except RuntimeError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+    with _picks_lock:
+        result = _evaluate(body.spec)
+        if not result["ok"]:
+            raise HTTPException(status_code=422, detail={"problems": result["problems"]})
+        try:
+            store = restructure.apply(result, registry.REGISTRY_FILE, PICKS_FILE, audit)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
     with RULINGS_FILE.open("a") as fh:
         fh.write(json.dumps({
             "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),

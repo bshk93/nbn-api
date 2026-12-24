@@ -40,7 +40,9 @@ tx._apply_trade = lambda details, date, info, txn_id: {}
 tx._append_transaction = lambda txn: APPENDED.append(txn)
 tx.notify_transaction = lambda *a, **k: None
 
-TRADE = tx.TradeIn(transfers=[])
+tx._describe_pick_claims = lambda details: None
+TRADE = tx.TradeIn(transfers=[{"from_team": "UTA", "to_team": "LAL",
+                               "assets": [{"type": "player", "slug": "player-a"}]}])
 INFO = {"name": "head"}
 WARN = tx.CheckResult(check="roster_size_uta", passed=False, level="warning", message="16 players")
 ERR = tx.CheckResult(check="salary_matching", passed=False, level="error", message="no")

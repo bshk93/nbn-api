@@ -117,13 +117,17 @@ def load_picks() -> list[dict]:
     return rows
 
 
-def save_picks(picks: list[dict]):
+def save_picks(picks: list[dict]) -> dict | None:
+    """Write the flat ledger and rebuild the conveyance store from it. Returns
+    the rebuilt store, or None when the rebuild failed. Doesn't take
+    `_picks_lock`: the caller holds it from the read that produced `picks`."""
     write_csv(PICKS_FILE, PICKS_HEADERS, picks)
     # Keep the conveyance model (picks_conveyance/) in sync with every write to
-    # the flat ledger — fails open internally, never raises, so a bug here can
-    # never block or corrupt the real write above (which has already completed).
+    # the flat ledger — never raises, so a bug here can't corrupt the write above
+    # (which has already completed). A trade checks what comes back and undoes
+    # itself on None; the other callers carry on.
     from picks_conveyance import resync as _pc_resync
-    _pc_resync.resync()
+    return _pc_resync.resync()
 
 
 def _pick_year_horizon(season: str) -> int:

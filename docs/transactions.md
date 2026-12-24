@@ -403,6 +403,21 @@ Optional sign-and-trade fields: `is_sign_and_trade` (bool, default `false`), `si
 
 ---
 
+**Refused before anything is written, and never forceable** (`_normalize_trade_assets`,
+`_trade_leg_ownership_problems`): an asset its team doesn't have, an asset listed
+twice, or pick terms the records can't hold. TRC runs the same checks when a trade
+is proposed, consented to and approved, so nobody votes on a trade that can't happen.
+
+**All or nothing.** `apply_trade` holds `_txn_lock` and `_picks_lock` and puts every
+file back if any step fails (`_all_or_nothing`), the ledger entry included. A release
+on the trade is its own transaction and isn't undone with it, which is why the
+ownership check runs before the first release.
+
+Two § 4.5 checks (ruled 2026-12-24), both ordinary errors an override can pass:
+`trade_deadline` (no trades from the day after the deadline until the Finals have a
+winner or the draft begins; a TRC trade every team agreed to by the deadline can still
+be finalized) and `traded_hold` (a player the team has only a UFA/RFA hold on).
+
 ### `convert_twoway` — Convert two-way to standard contract
 
 Promotes a two-way player to a full player contract. No dead cap, no roster move.

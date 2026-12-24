@@ -12,45 +12,60 @@ import logging
 logger = logging.getLogger("routers.transactions")
 
 
+def _record_pick_terms(what: str, fn):
+    """Run one write to the conveyance registry, turning any failure into a
+    refusal. These writes used to fail open: the trade completed and the
+    pick's terms were lost, so a team could pay for a pick and hold nothing.
+    `apply_trade` puts every file back when this raises."""
+    try:
+        return fn()
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"picks_conveyance: failed to record {what}")
+        raise HTTPException(status_code=500,
+                            detail=f"Couldn't record {what}, so the trade wasn't applied: {e}")
+
+
+def _key_label(pick_key: tuple) -> str:
+    return f"{pick_key[0]} R{pick_key[1]} {pick_key[2]}"
+
+
 def _register_trade_protection(pick_key: tuple, from_team: str, to_team: str,
                                threshold: int, txn_id: str | None = None,
                                txn_date: str | None = None) -> None:
     """Build a real conveyance protected-node the moment a trade sets a
     protection — see picks_conveyance/from_trade.py for the direction
-    convention. Fails open: this must never block or corrupt the real trade
-    write happening around it (save_picks(), just below, is the actual source
-    of truth and completes regardless). `txn_id`/`txn_date` let the resulting
-    band(s) link back to the real transaction record (teams/team.js's
-    tooltip otherwise shows "originating trade(s) not yet linked")."""
-    try:
-        from picks_conveyance import from_trade
-        from_trade.register_protection(pick_key, from_team, to_team, threshold,
-                                       txn_id=txn_id, txn_date=txn_date)
-    except Exception:
-        logger.exception("picks_conveyance: failed to register trade protection "
-                         f"for {pick_key} (flat PROTECTED field is unaffected)")
+    convention. `txn_id`/`txn_date` let the resulting band(s) link back to
+    the real transaction record (teams/team.js's tooltip otherwise shows
+    "originating trade(s) not yet linked")."""
+    from picks_conveyance import from_trade
+    _record_pick_terms(f"the protection on {_key_label(pick_key)}",
+                       lambda: from_trade.register_protection(
+                           pick_key, from_team, to_team, threshold,
+                           txn_id=txn_id, txn_date=txn_date))
 
 
 def _register_trade_swap(pick_key: tuple, to_team: str, swap_with: str,
                          picks_snapshot: list[dict], txn_id: str | None = None,
                          txn_date: str | None = None) -> None:
     """Build a real conveyance swap-group the moment a trade sets a swap
-    partner. Fails open, same guarantee as above."""
-    try:
-        from picks_conveyance import from_trade
-        from_trade.register_swap(pick_key, to_team, swap_with, picks_snapshot,
-                                 txn_id=txn_id, txn_date=txn_date)
-    except Exception:
-        logger.exception("picks_conveyance: failed to register trade swap "
-                         f"for {pick_key} (flat SWAP_OWNER field is unaffected)")
+    partner. `register_swap` returns False when it finds no pick to swap
+    with, which would lose the swap, so that is refused too."""
+    from picks_conveyance import from_trade
+    what = f"the swap on {_key_label(pick_key)}"
+    if not _record_pick_terms(what, lambda: from_trade.register_swap(
+            pick_key, to_team, swap_with, picks_snapshot,
+            txn_id=txn_id, txn_date=txn_date)):
+        raise HTTPException(status_code=422,
+                            detail=f"Couldn't record {what}: {swap_with} has no pick to swap")
 
 
 def _register_pick_swap(asset, from_team: str, to_team: str,
                         txn_id: str | None = None, txn_date: str | None = None) -> None:
-    """Write a trade's `swap` asset as a two-team swap group. Not fail-open
-    like the registrations above: the group is the whole of a swap asset, so
-    losing it would record a trade that did nothing. `_pick_swap_problems`
-    has already passed by the time this runs, so a failure here is a bug."""
+    """Write a trade's `swap` asset as a two-team swap group.
+    `_pick_swap_problems` has already passed by the time this runs, so a
+    failure here is a bug."""
     from picks_conveyance import from_trade
     try:
         from_trade.register_pick_swap(asset.year, asset.round, from_team, asset.orig,
@@ -67,24 +82,19 @@ def _register_trade_ladder(pick_key: tuple, from_team: str, to_team: str,
                           txn_id: str | None = None, txn_date: str | None = None) -> None:
     """Build a real protection-ladder compensation trigger the moment a trade
     sets ladder_protect_top — see picks_conveyance/from_trade.py for the
-    layered-not-replacing convention. Fails open, same guarantee as the
-    protection/swap registrations above: the flat trade write completes
-    regardless."""
-    try:
-        from picks_conveyance import from_trade
-        from_trade.register_ladder(pick_key, from_team, to_team, protect_top,
-                                   fallback_picks, txn_id=txn_id, txn_date=txn_date)
-    except Exception:
-        logger.exception("picks_conveyance: failed to register trade ladder "
-                         f"for {pick_key} (fallback compensation not modeled)")
+    layered-not-replacing convention."""
+    from picks_conveyance import from_trade
+    _record_pick_terms(f"the protection and fallback on {_key_label(pick_key)}",
+                       lambda: from_trade.register_ladder(
+                           pick_key, from_team, to_team, protect_top, fallback_picks,
+                           txn_id=txn_id, txn_date=txn_date))
 
 
 def _trade_ladder_protection(pick_key: tuple, from_team: str, to_team: str,
                              top: int | None, txn_id: str | None, txn_date: str | None) -> None:
     """Write a ladder keeper's protection trade: removed (the ladder goes,
     via `registry.handle_retrade`) or lowered (`registry.lower_ladder`).
-    Not fail-open: the ladder is the whole asset, so a trade that didn't
-    change it would record something that never happened."""
+    A failure refuses the trade: the ladder is the whole asset."""
     from picks_conveyance import registry
     txn_entry = {"id": txn_id, "date": txn_date} if txn_id else None
     try:
@@ -139,13 +149,10 @@ def _normalize_pick_bands(pick_key: tuple) -> bool:
     """Merge a pick's neighbouring bands held by one team, after a trade
     moved or split one (`registry.normalize_protected`). True when one team
     now holds the whole pick, so the protection is gone: that is a
-    protection lifted by trade. Fails open like the registrations above."""
-    try:
-        from picks_conveyance import registry
-        return registry.normalize_protected(pick_key) is not None
-    except Exception:
-        logger.exception(f"picks_conveyance: failed to normalize bands for {pick_key}")
-        return False
+    protection lifted by trade."""
+    from picks_conveyance import registry
+    return _record_pick_terms(f"the protection on {_key_label(pick_key)}",
+                              lambda: registry.normalize_protected(pick_key)) is not None
 
 
 def _lookup_pick(pick_key: tuple, conveyance_store):
@@ -233,26 +240,19 @@ def _handle_pick_retrade(pick_key: tuple, from_team: str, to_team: str,
     """A pick with existing contingent structure (swap/protected/binary) is
     being re-traded with no new protection/swap_with supplied — update the
     registry so that structure reflects the new party instead of going stale
-    the way the flat model always did. Fails open: this is a best-effort sync
-    of the derived model, not a gate — `_check_retrade_allowed` above is what
-    actually blocks a trade when blocking is warranted; by the time this
-    runs, the trade has already been decided to proceed. `leaf_id`, when the
-    trade supplied one to disambiguate, is passed straight through so the
-    mutation targets that exact leaf. `txn_id`/`txn_date` get appended to the
-    mutated leaf's `txn_ids` (registry.handle_retrade) — otherwise a
+    the way the flat model always did. `leaf_id` names the exact claim, so
+    the mutation can't touch another one. `txn_id`/`txn_date` get appended to
+    the mutated leaf's `txn_ids` (registry.handle_retrade) — otherwise a
     re-traded leaf's tooltip would keep pointing at only its original
     creating trade forever, silently wrong the moment it moves again."""
-    try:
-        node = _lookup_conveyance_node(pick_key, conveyance_store)
-        if node is None:
-            return
-        from picks_conveyance import registry
-        registry.handle_retrade(pick_key, from_team, to_team, node, leaf_id=leaf_id,
-                                txn_id=txn_id, txn_date=txn_date)
-    except Exception:
-        logger.exception(f"picks_conveyance: retrade sync failed for {pick_key} "
-                         "(flat OWNER write is unaffected; model may be stale "
-                         "until next manual resync)")
+    node = _lookup_conveyance_node(pick_key, conveyance_store)
+    if node is None:
+        return
+    from picks_conveyance import registry
+    _record_pick_terms(f"the trade of {_key_label(pick_key)}",
+                       lambda: registry.handle_retrade(
+                           pick_key, from_team, to_team, node, leaf_id=leaf_id,
+                           txn_id=txn_id, txn_date=txn_date))
 
 
 def _load_conveyance_store_for_shadow_check():
@@ -386,7 +386,8 @@ def _trade_leg_ownership_problems(details: TradeIn, bios: dict, team_map: dict,
             except HTTPException as e:
                 problems.append(str(e.detail))
     problems.extend(_pick_swap_problems(details, pick_index, conveyance_store))
-    problems.extend(_pick_protection_problems(details))
+    problems.extend(_pick_protection_problems(details, conveyance_store, pick_index))
+    problems.extend(_pick_term_problems(details, pick_index, conveyance_store))
     return problems
 
 
@@ -398,6 +399,47 @@ def _swap_assets(details: TradeIn):
                 yield xfer.from_team.upper(), xfer.to_team.upper(), asset
 
 
+def _ladder_finished(ladder: dict, pick_index: dict) -> bool:
+    """An earlier year's pick already conveyed, so the later years' steps will
+    never be reached and those picks are free again."""
+    for step in ladder.get("steps", []):
+        row = pick_index.get((step["year"], step["round"], step.get("orig") or ladder["from"])) or {}
+        slot = (row.get("PICK") or "").strip()
+        if not slot.isdigit():
+            return False
+        if int(slot) > int(step.get("protect_top") or 0):
+            return True
+    return False
+
+
+def _all_ladder_keys(pick_index: dict) -> set[tuple]:
+    """Every pick a live protection ladder governs or names as a fallback."""
+    keys: set[tuple] = set()
+    try:
+        from picks_conveyance import registry
+        for ladder in registry.load_registry().get("ladders", []):
+            if not _ladder_finished(ladder, pick_index):
+                keys |= registry._ladder_keys(ladder)
+    except Exception:
+        logger.exception("pick terms check: could not read ladders")
+    return keys
+
+
+def _holds_outright(key: tuple, team: str, row: dict, conveyance_store) -> bool:
+    """`team` is the pick's one owner, with no protection or swap on it. The
+    conveyance tree decides; the flat row only when the tree lacks the pick."""
+    node = None
+    if conveyance_store is not None:
+        try:
+            node = _lookup_conveyance_node(key, conveyance_store)
+        except Exception:
+            node = None
+    if node is not None:
+        return node.get("type") == "settled" and node.get("team") == team
+    owner = (row.get("OWNER") or "").upper()
+    return owner == team or (owner == "?" and key[2] == team)
+
+
 def _pick_swap_problems(details: TradeIn, pick_index: dict,
                         conveyance_store) -> list[str]:
     """Every reason a `swap` asset can't be written. Each team must hold its
@@ -406,13 +448,7 @@ def _pick_swap_problems(details: TradeIn, pick_index: dict,
     contingent pick has no single meaning, so it is refused rather than
     guessed at. Pure, like `_trade_leg_ownership_problems`, which calls it."""
     problems: list[str] = []
-    ladder_keys: set[tuple] = set()
-    try:
-        from picks_conveyance import registry
-        for ladder in registry.load_registry().get("ladders", []):
-            ladder_keys |= registry._ladder_keys(ladder)
-    except Exception:
-        logger.exception("pick swap check: could not read ladders")
+    ladder_keys = _all_ladder_keys(pick_index)
     for from_t, to_t, asset in _swap_assets(details):
         if not (asset.year and asset.round and asset.orig and asset.swap_orig):
             problems.append("A pick swap needs a year, a round and both picks")
@@ -435,18 +471,7 @@ def _pick_swap_problems(details: TradeIn, pick_index: dict,
             if row.get("FROZEN", "").strip().upper() == "TRUE":
                 problems.append(f"Pick {pick_label} is frozen and can't be swapped")
                 continue
-            node = None
-            if conveyance_store is not None:
-                try:
-                    node = _lookup_conveyance_node(key, conveyance_store)
-                except Exception:
-                    node = None
-            if node is not None:
-                outright = node.get("type") == "settled" and node.get("team") == team
-            else:
-                outright = row.get("OWNER", "").upper() == team or (
-                    row.get("OWNER", "") == "?" and orig == team)
-            if not outright:
+            if not _holds_outright(key, team, row, conveyance_store):
                 problems.append(
                     f"{team} doesn't hold pick {pick_label} outright, so it can't be part "
                     f"of {label}. A swap can only be made between two picks that each have "
@@ -457,16 +482,26 @@ def _pick_swap_problems(details: TradeIn, pick_index: dict,
     return problems
 
 
-def _pick_protection_problems(details: TradeIn) -> list[str]:
-    """Every reason a new protection on an already-protected pick can't be
-    written. That is how a protection is lowered by trade: the team holding
+# Where a protection's cutoff may fall on a pick with none yet. The last slot
+# of a round is left out: protecting all of it would convey nothing.
+_PROTECTION_RANGE = {1: (1, 29), 2: (31, 59)}
+
+
+def _pick_protection_problems(details: TradeIn, conveyance_store=None, pick_index=None) -> list[str]:
+    """Every reason a protection on a traded pick can't be written.
+
+    On a pick with none yet, the cutoff must fall inside the pick's own round,
+    and the pick must be a plain one: a protection laid over a swap is
+    outranked by it, so the receiver would get nothing (checked only when the
+    store is handed in).
+
+    On a pick already protected, this is how a protection is lowered by trade: the team holding
     the protected band sends it with a smaller threshold, keeping the top of
     the band and conveying the rest (`registry.subdivide_protected_band`).
     The split needs that team to hold exactly one band, and the threshold to
-    fall inside it. Without this check the registration fails open after
-    the trade is applied, and the pick's owner moves with no band behind it.
-    A pick with no protection yet takes any threshold, as before."""
+    fall inside it."""
     problems: list[str] = []
+    ladder_keys = _all_ladder_keys(pick_index or {})
     try:
         from picks_conveyance import registry
     except Exception:
@@ -491,7 +526,22 @@ def _pick_protection_problems(details: TradeIn) -> list[str]:
             except Exception:
                 logger.exception(f"pick protection check: could not read {key}")
                 continue
+            lo, hi = _PROTECTION_RANGE.get(asset.round, (1, 59))
             if spec is None:
+                if not (lo <= asset.protection <= hi):
+                    problems.append(
+                        f"Pick {label}: a protection on a round {asset.round} pick must be "
+                        f"from {lo} to {hi}, not {asset.protection}")
+                    continue
+                node = _lookup_conveyance_node(key, conveyance_store) if conveyance_store else None
+                if node is not None and node.get("type") != "settled":
+                    problems.append(
+                        f"Pick {label} is part of a swap or has other terms on it already, so a "
+                        "protection can't be added to it")
+                elif key in ladder_keys:
+                    problems.append(
+                        f"Pick {label} is tied to another protected pick, so a protection "
+                        "can't be added to it")
                 continue
             mine = [b for b in spec["bands"] if b.get("to") == from_t]
             if len(mine) != 1:
@@ -500,11 +550,185 @@ def _pick_protection_problems(details: TradeIn) -> list[str]:
                     "protection on it. Send the band as it is instead")
                 continue
             band = mine[0]
-            if not (band["min"] <= asset.protection < band["max"]):
+            top = min(band["max"] - 1, hi)
+            if not (band["min"] <= asset.protection <= top):
                 problems.append(
                     f"Pick {label}: {from_t}'s protection covers picks {band['min']}-{band['max']}, "
-                    f"so a new protection must be from {band['min']} to {band['max'] - 1}, "
+                    f"so a new protection must be from {band['min']} to {top}, "
                     f"not {asset.protection}")
+    return problems
+
+
+def _claim_leaf(asset, from_team: str, conveyance_store) -> dict | None:
+    """The one conveyance leaf a plain pick asset sends, or None when the pick
+    has no structure (or which leaf is unclear, which `_check_retrade_allowed`
+    reports)."""
+    pick = _lookup_pick((asset.year, asset.round, asset.orig.upper()), conveyance_store)
+    if pick is None:
+        return None
+    from picks_conveyance import ownership
+    leaves = ownership.team_leaves(pick, from_team, conveyance_store)
+    if asset.leaf_id:
+        leaves = [l for l in leaves if l["leaf_id"] == asset.leaf_id]
+    return leaves[0] if len(leaves) == 1 else None
+
+
+def _shared_claim(asset, from_team: str, conveyance_store) -> tuple | None:
+    """What a swap claim is, whichever of the group's picks names it. Every
+    pick in a swap or chain lists the same claims, so two picks can be one
+    asset. None for a pick that isn't in one."""
+    if conveyance_store is None or asset.type != "pick" or not asset.orig:
+        return None
+    node = _lookup_conveyance_node((asset.year, asset.round, asset.orig.upper()), conveyance_store)
+    if not node or node.get("type") not in ("swap", "binary"):
+        return None
+    leaf = _claim_leaf(asset, from_team, conveyance_store)
+    if leaf is None:
+        return None
+    # leaf_id is "{pick}:{kind}:{position}"; the position is the claim.
+    return (node["type"], node.get("group") or node.get("chain"),
+            leaf["leaf_id"].split(":", 1)[1])
+
+
+def _swap_counterparts(key: tuple, swap_with: str, pick_index: dict, conveyance_store) -> list[tuple]:
+    """The picks `swap_with` could put up against `key`: same draft and round,
+    held outright, not used or frozen."""
+    return [k for k, row in pick_index.items()
+            if k[:2] == key[:2] and k != key
+            and not (row.get("PLAYER") or "").strip()
+            and (row.get("FROZEN") or "").strip().upper() != "TRUE"
+            and _holds_outright(k, swap_with, row, conveyance_store)]
+
+
+def _pick_term_problems(details: TradeIn, pick_index: dict, conveyance_store) -> list[str]:
+    """Every reason a traded pick's other terms can't be written: a `swap_with`
+    partner, a protection with fallback picks, or one swap claim sent to two
+    teams. Checked before anything is saved, so a trade is refused up front
+    rather than failing as it is applied."""
+    problems: list[str] = []
+    ladder_keys = _all_ladder_keys(pick_index)
+    traded = {(a.year, a.round, o.upper())
+              for x in details.transfers for a in x.assets if a.type in ("pick", "swap")
+              for o in (a.orig, a.swap_orig) if o}
+    claims: dict[tuple, tuple[str, str]] = {}
+    for xfer in details.transfers:
+        from_t, to_t = xfer.from_team.upper(), xfer.to_team.upper()
+        for asset in xfer.assets:
+            if asset.type != "pick" or not asset.orig:
+                continue
+            key = (asset.year, asset.round, asset.orig.upper())
+            row = pick_index.get(key)
+            if row is None:
+                continue                       # reported as not found
+            label = _key_label(key)
+
+            claim = _shared_claim(asset, from_t, conveyance_store)
+            if claim is not None:
+                kind, group, position = claim
+                if kind == "swap":
+                    slots = conveyance_store.get("swap_groups", {}).get(group, {}).get("priority", [])
+                    if int(position.split(":")[1]) >= len(slots):
+                        problems.append(
+                            f"{from_t}'s claim on pick {label} is only what is left after a swap, "
+                            "and that can't be traded on its own")
+                first = claims.setdefault((from_t, claim), (to_t, label))
+                if first[0] != to_t:
+                    problems.append(
+                        f"Picks {first[1]} and {label} are one swap claim held by {from_t}, so they "
+                        f"can't go to two teams ({first[0]} and {to_t})")
+
+            special = [n for n, v in (("a protection", asset.protection),
+                                      ("a swap", asset.swap_with),
+                                      ("a protection with fallback picks", asset.ladder_protect_top))
+                       if v is not None and v != ""]
+            if len(special) > 1:
+                problems.append(f"Pick {label} can't carry {' and '.join(special)} in one trade")
+                continue
+            if asset.ladder_fallback and asset.ladder_protect_top is None:
+                problems.append(f"Pick {label} names fallback picks but no protection")
+                continue
+            if not asset.swap_with and asset.ladder_protect_top is None:
+                continue
+            if not _holds_outright(key, from_t, row, conveyance_store) or key in ladder_keys:
+                problems.append(
+                    f"{from_t} doesn't hold pick {label} outright, so {special[0]} can't be added to it")
+                continue
+
+            if asset.swap_with:
+                partner = asset.swap_with.upper()
+                if partner == to_t:
+                    problems.append(f"{to_t} receives pick {label}, so it can't be the swap partner too")
+                    continue
+                found = [k for k in _swap_counterparts(key, partner, pick_index, conveyance_store)
+                         if k not in ladder_keys and k not in traded]
+                if len(found) != 1:
+                    problems.append(
+                        f"{partner} has {len(found) or 'no'} {asset.year} R{asset.round} "
+                        f"{'picks' if found else 'pick'} of its own free to swap with {label}"
+                        + (", so which one is unclear. Use a pick swap, which names both" if found else ""))
+                continue
+
+            lo, hi = _PROTECTION_RANGE.get(asset.round, (1, 59))
+            if not (lo <= asset.ladder_protect_top <= hi):
+                problems.append(
+                    f"Pick {label}: a protection on a round {asset.round} pick must be "
+                    f"from {lo} to {hi}, not {asset.ladder_protect_top}")
+            if not asset.ladder_fallback:
+                problems.append(f"Pick {label} has a fallback protection with no fallback picks")
+            seen: set[tuple] = set()
+            for fb in asset.ladder_fallback or []:
+                try:
+                    fb_key = (int(fb["year"]), int(fb["round"]), str(fb["orig"]).upper())
+                except (KeyError, TypeError, ValueError):
+                    problems.append(f"Pick {label}: a fallback pick needs a year, a round and a team")
+                    continue
+                fb_label, fb_row = _key_label(fb_key), pick_index.get(fb_key)
+                if fb_row is None:
+                    problems.append(f"Fallback pick {fb_label} not found")
+                elif (fb_row.get("PLAYER") or "").strip():
+                    problems.append(f"Fallback pick {fb_label} was already used")
+                elif (fb_row.get("FROZEN") or "").strip().upper() == "TRUE":
+                    problems.append(f"Fallback pick {fb_label} is frozen")
+                elif not _holds_outright(fb_key, from_t, fb_row, conveyance_store):
+                    problems.append(f"{from_t} doesn't hold fallback pick {fb_label} outright")
+                elif fb_key in ladder_keys or fb_key in traded or fb_key in seen:
+                    problems.append(f"Fallback pick {fb_label} is already used in this trade or "
+                                    "by another protected pick")
+                seen.add(fb_key)
+    return problems
+
+
+def _unrecorded_pick_problems(details: TradeIn, lifted: set, store: dict | None) -> list[str]:
+    """After a trade's picks are saved: every pick whose rebuilt conveyance
+    tree doesn't show what the trade says. `lifted` holds the picks whose
+    ladder keeper sent its protection; a lowered one leaves the receiver's
+    claim in the ladder, not the tree. Empty means the trade was recorded."""
+    if store is None:
+        return ["The pick records couldn't be rebuilt"]
+    from picks_conveyance import ownership
+    problems = []
+    for xfer in details.transfers:
+        for asset in xfer.assets:
+            if asset.type == "swap":
+                keys = [(asset.year, asset.round, o) for o in (asset.orig, asset.swap_orig)]
+                sides = [xfer.from_team, xfer.to_team]
+            elif asset.type == "pick":
+                keys = [(asset.year, asset.round, asset.orig)]
+                if keys[0] in lifted and asset.protection is not None:
+                    continue
+                sides = [xfer.to_team]
+                if asset.protection is not None:
+                    sides.append(xfer.from_team)
+                if asset.swap_with:
+                    sides.append(asset.swap_with)
+            else:
+                continue
+            for key in keys:
+                pick = _lookup_pick(key, store)
+                missing = [t for t in sides
+                           if pick is None or not ownership.team_holds_claim(pick, t, store)]
+                if missing:
+                    problems.append(f"Pick {_key_label(key)} didn't end up with {' and '.join(missing)}")
     return problems
 
 
@@ -556,10 +780,21 @@ def _describe_pick_claims(details: TradeIn) -> None:
                 asset.claim = f"picks {lo}-{band['max']}"
 
 
-def _check_pick_protections(details: TradeIn) -> list[CheckResult]:
+def _check_pick_protections(details: TradeIn, conveyance_store=None, pick_index=None) -> list[CheckResult]:
     """`_pick_protection_problems` as checks, for /api/validate/trade."""
     return [CheckResult(check="pick_protection", passed=False, level="error", message=m)
-            for m in _pick_protection_problems(details)]
+            for m in _pick_protection_problems(details, conveyance_store, pick_index)]
+
+
+def _check_pick_terms(details: TradeIn) -> list[CheckResult]:
+    """The protection checks and `_pick_term_problems`, for /api/validate/trade."""
+    if not any(a.type == "pick" for x in details.transfers for a in x.assets):
+        return []
+    store = _load_conveyance_store_for_shadow_check()
+    pick_index = {(int(p["YEAR"]), int(p["ROUND"]), p["ORIG"].upper()): p for p in load_picks()}
+    return _check_pick_protections(details, store, pick_index) + [
+        CheckResult(check="pick_terms", passed=False, level="error", message=m)
+        for m in _pick_term_problems(details, pick_index, store)]
 
 
 def _check_pick_swaps(details: TradeIn) -> list[CheckResult]:

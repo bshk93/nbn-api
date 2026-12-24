@@ -28,6 +28,25 @@ Two of its entries were wrong (2027 LAC 2nd, 2029 DET 1st): the seed predated
 or misread a trade the flat CSV had right. A band no trade ever gives a team
 is the sign of that; the Picks tab's per-pick history shows it.
 
+## What a trade can put on a pick
+
+`_pick_protection_problems` and `_pick_term_problems` (`routers/txn/picks.py`) refuse
+terms the conveyance tree can't hold, before the trade is applied:
+
+- A new protection must fall inside the pick's round (1-29, or 31-59 for a 2nd), on a
+  pick with no swap or other terms. A swap outranks a protection laid over it, so the
+  buyer would get nothing.
+- `swap_with` and ladder terms need a pick the sender holds outright. The partner must
+  have exactly one free pick that round; every fallback must be the sender's own.
+- Every pick in a swap group lists the same claims, so two of them can be one claim.
+  One claim can't go to two teams.
+- A ladder ties up its picks only until an earlier step conveys (`_ladder_finished`).
+
+A failed registry write is an error, not a log line, and after `save_picks` the rebuilt
+tree has to show each pick where the trade sent it (`_unrecorded_pick_problems`).
+Until 2026-12-24 all of these passed and the buyer silently got nothing. Tests:
+`tests/test_trade_terms_and_rollback.py`.
+
 ## Trading a protection away, or lowering it
 
 A protected pick is bands, one per team. Removing the protection by trade is
@@ -38,8 +57,7 @@ which splits the band (`registry.subdivide_protected_band`). After either,
 entry once one team holds them all, so the pick is plainly owned again rather
 than two claims the next trade would refuse as ambiguous; the flat `PROTECTED`
 is cleared with it. `_pick_protection_problems` refuses a threshold outside the
-sender's band (otherwise the registration fails open after the trade is
-applied). `TradeAsset.claim` ("protection removed") is server-set by
+sender's band. `TradeAsset.claim` ("protection removed") is server-set by
 `_describe_pick_claims` and read by every display. `GET /api/picks/{team}?claims=all`
 lists picks where a team holds any band; the plain call doesn't, because `owner`
 names only the unprotected recipient. Tests: `tests/test_pick_protection_trades.py`.

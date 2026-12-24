@@ -31,9 +31,9 @@ from .transactions import (
     _validation_ctx, _require_trade_validatable, _validate_trade,
     _trade_leg_ownership_problems, _build_team_map, load_picks,
     _load_conveyance_store_for_shadow_check, apply_trade, _trade_fact_sheet,
-    _describe_pick_claims,
+    _describe_pick_claims, _normalize_trade_assets, _trade_ownership_problems_now,
 )
-from .league_time import league_today_str
+from .league_time import LEAGUE_TZ, league_today_str
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -88,6 +88,28 @@ def _refuse_if_terminal(item: dict):
         raise HTTPException(status_code=409, detail=f"Request is already {item['status']}")
 
 
+def _agreed_date(item: dict) -> Optional[str]:
+    """The league day every team had consented by, or None before that. A trade
+    agreed by the deadline can be finalized after it (§ 4.5)."""
+    at = next((h["at"] for h in item["history"] if h["action"] == "all_consented"), None)
+    if at is None:
+        return None
+    utc = datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    return utc.astimezone(LEAGUE_TZ).strftime("%Y-%m-%d")
+
+
+def _refuse_if_unownable(trade: TradeIn) -> None:
+    """Refuse a trade naming an asset its team doesn't have, or pick terms that
+    can't be written. No vote or override gets past either at finalize, so
+    nobody should be asked to agree to one."""
+    problems = _trade_ownership_problems_now(trade)
+    if problems:
+        raise HTTPException(status_code=422, detail={
+            "message": "This trade can't be made: " + "; ".join(problems),
+            "ownership_problems": problems,
+        })
+
+
 def _live_check(item: dict) -> dict:
     """The legality + ownership snapshot, computed fresh on every call —
     never stored. A request has no expiry (decided 2026-09-20): instead it
@@ -97,7 +119,7 @@ def _live_check(item: dict) -> dict:
     docstring) are reported separately so the dashboard can distinguish "this
     trade is bad" from "one of these assets isn't here anymore"."""
     trade = TradeIn(**item["trade"])
-    ctx = _validation_ctx()
+    ctx = {**_validation_ctx(), "agreed_date": _agreed_date(item)}
     checks = _validate_trade(trade, ctx)
     legal = not any(not c.passed and c.level == "error" for c in checks)
 
@@ -220,6 +242,16 @@ def create_trade_request(body: TradeValidateInput, info: dict = Depends(get_toke
             status_code=403,
             detail="Must hold a role for at least one team in this trade to propose it")
 
+    _normalize_trade_assets(body)
+    _refuse_if_unownable(body)
+    bad_releases = [c.message for c in _validate_trade(body, ctx)
+                    if c.check.startswith("trade_release_") and not c.passed]
+    if bad_releases:
+        raise HTTPException(status_code=422, detail={
+            "message": "This trade's releases can't happen: " + "; ".join(bad_releases),
+            "release_problems": bad_releases,
+        })
+
     # What each band of a protected pick conveys, as it stands now: shown on
     # the request, and re-set by apply_trade when it is finalized.
     _describe_pick_claims(body)
@@ -283,6 +315,7 @@ def consent_trade_request(request_id: str, info: dict = Depends(get_token_info))
         owned = [p for p in item["parties"] if has_role(info, p.lower())]
         if not owned:
             raise HTTPException(status_code=403, detail="Must hold a role for a party team to consent")
+        _refuse_if_unownable(TradeIn(**item["trade"]))
         for p in owned:
             item["consents"][p] = {"consented": True, "by": info["name"], "at": now}
             item["history"].append({"at": now, "by": info["name"], "action": "consented", "team": p})
@@ -356,16 +389,23 @@ def ballot_trade_request(request_id: str, body: BallotBody, info: dict = Depends
         item = store["items"][idx]
         if item["status"] not in ("balloting", "ready_to_finalize"):
             raise HTTPException(status_code=422, detail=f"Request is {item['status']}, not open for a vote")
+        if body.decision == "approve":
+            _refuse_if_unownable(TradeIn(**item["trade"]))
         # Re-voting overwrites rather than appending — same convention PDC/POEXT
         # use, freely revisable until finalized.
         item["ballots"][info["name"]] = {"decision": body.decision, "note": body.note.strip(), "at": now}
         item["history"].append({"at": now, "by": info["name"], "action": f"ballot:{body.decision}"})
         # A reject ballot never auto-rejects (decided 2026-09-20) — only
-        # trc_head's own /reject does that. This only ever advances forward.
+        # trc_head's own /reject does that. It can take a request back below
+        # the approvals it needs, which reopens the vote (ruled 2026-12-24).
         just_ready = item["status"] == "balloting" and _approve_count(item) >= APPROVALS_NEEDED
         if just_ready:
             item["status"] = "ready_to_finalize"
             item["history"].append({"at": now, "by": info["name"], "action": "ready_to_finalize"})
+        reopened = item["status"] == "ready_to_finalize" and _approve_count(item) < APPROVALS_NEEDED
+        if reopened:
+            item["status"] = "balloting"
+            item["history"].append({"at": now, "by": info["name"], "action": "ballot_reopened"})
         item["updated_at"] = now
         _save_store(store)
     log_write(info, f"PUT trade-requests/{request_id}/ballot — {body.decision}")
@@ -374,6 +414,9 @@ def ballot_trade_request(request_id: str, body: BallotBody, info: dict = Depends
         trc_notify.notify_ready_to_finalize(view, APPROVALS_NEEDED)
         _tell_parties(item, f"The TRC approved the {trc_notify.trade_name(item)}. "
                             "It goes through once the committee head finalizes it.")
+    if reopened:
+        _tell_parties(item, f"A TRC vote on the {trc_notify.trade_name(item)} changed, so it no longer has "
+                            f"{APPROVALS_NEEDED} approvals. It's back with the TRC for a vote.")
     return view
 
 
@@ -403,10 +446,12 @@ def finalize_trade_request(request_id: str, body: FinalizeBody = FinalizeBody(),
         idx = _find(store, request_id)
         item = store["items"][idx]
         _refuse_if_terminal(item)
-        if item["status"] != "ready_to_finalize":
+        # Counted again here: requests saved before the vote could reopen may
+        # say ready with too few approvals.
+        if item["status"] != "ready_to_finalize" or _approve_count(item) < APPROVALS_NEEDED:
             raise HTTPException(
                 status_code=422,
-                detail=f"Request is {item['status']}, needs {APPROVALS_NEEDED} approvals first")
+                detail=f"Request has {_approve_count(item)} approvals, needs {APPROVALS_NEEDED} first")
 
         live = _live_check(item)
         # Ownership problems ("this asset isn't here anymore") are never
@@ -454,7 +499,7 @@ def finalize_trade_request(request_id: str, body: FinalizeBody = FinalizeBody(),
             description=description, force=body.force,
             # Same rule as _live_check's `legal`: only an error blocks. The
             # committee voted with the warnings in front of it.
-            force_warnings_only=True)
+            force_warnings_only=True, agreed_date=_agreed_date(item))
 
         numbers[league_year] = trade_number
 
