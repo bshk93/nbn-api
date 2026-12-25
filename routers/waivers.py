@@ -230,7 +230,7 @@ def _validate_waiver_claim(claim: dict, release_txn: dict, ctx: dict) -> list[Ch
     # player isn't on the claiming team's roster, so there's no hold to back out.
     books = _signing_books(team, player, snapshot.get("salaries"), bios, season,
                            ctx["cap_levels"], two_way=contract_type == "two-way")
-    new_sal, current_ex_holds = books.new_sal, books.current_ex_holds
+    new_sal, apron_salary = books.new_sal, books.funding_base_ex_holds
 
     r = _hard_cap_check(team, books.projected_ex_holds, season, ctx["team_state"], ctx["cap_levels"])
     if r:
@@ -241,7 +241,7 @@ def _validate_waiver_claim(claim: dict, release_txn: dict, ctx: dict) -> list[Ch
 
     if claim.get("signing_method") == "bae":
         cl = ctx["cap_levels"].get(season, {})
-        r = _check_bae_eligibility(team, current_ex_holds, cl, ctx["team_state"], season)
+        r = _check_bae_eligibility(team, apron_salary, cl, ctx["team_state"], season)
         if r:
             checks.append(r)
 
@@ -258,7 +258,7 @@ def _validate_waiver_claim(claim: dict, release_txn: dict, ctx: dict) -> list[Ch
     # existing contract rather than negotiating a new one, but the settled
     # answer here is that it's covered by the same restriction anyway.
     apron1 = ctx["cap_levels"].get(season, {}).get("apron1")
-    if apron1 is not None and current_ex_holds >= apron1:
+    if apron1 is not None and apron_salary >= apron1:
         buyout_salary = _buyout_salary_above_ntmle(
             player, ctx["txn_date"], season, ctx["cap_levels"],
             str((bios.get(player, {}).get("salaries") or {}).get(season, "") or ""),
@@ -268,7 +268,7 @@ def _validate_waiver_claim(claim: dict, release_txn: dict, ctx: dict) -> list[Ch
             checks.append(CheckResult(
                 check=f"waiver_claim_apron_{team.lower()}", passed=False, level="error",
                 message=(
-                    f"{team} is at/above the First Apron (${current_ex_holds:,} ≥ "
+                    f"{team} is at/above the First Apron (${apron_salary:,} ≥ "
                     f"${apron1:,}) and may not claim a player waived this season whose "
                     f"terminated contract paid ${buyout_salary:,}, above the full NTMLE of "
                     f"${ntmle_amt:,} (§ 1.5.2, extended to waiver claims)."

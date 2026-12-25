@@ -1000,8 +1000,9 @@ def _apply_convert_twoway(details: ConvertTwoWayDetails, txn_date: str, info: di
     # Captured before the salary mutation just below, so a generic "mle" that
     # falls through to _mle_zone_from_salary resolves against the same
     # pre-conversion Team Salary the validator would score (§ 3.2).
-    salary_before = _compute_team_salary(team, bios, cur_season)
-    salary_ex_holds_before = _compute_team_salary_ex_holds(team, bios, cur_season)
+    cap_levels = json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {}
+    books = _signing_books(team, details.player, details.contract.salaries, bios, cur_season,
+                           cap_levels)
     past, past_gtd, past_gtd_dates, past_gtd_sched = _retained_history(
         bio, cur_season, details.contract.salaries)
     bio["salaries"] = {**past, **details.contract.salaries}
@@ -1025,7 +1026,6 @@ def _apply_convert_twoway(details: ConvertTwoWayDetails, txn_date: str, info: di
         "txn_id": txn_id,
     }]
 
-    cap_levels = json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {}
     hold_notes = _autofill_fa_hold_amounts(
         bio, team, details.contract.cap_holds, details.contract.salaries, cap_levels,
         bird_rights_type=details.bird_rights_type, eaps_assumption=details.eaps_assumption,
@@ -1072,7 +1072,7 @@ def _apply_convert_twoway(details: ConvertTwoWayDetails, txn_date: str, info: di
                 if resolved == "mle":
                     cl = cap_levels.get(cur_season, {})
                     resolved = (ts.get("mle_type")
-                                or _mle_zone_from_salary(salary_before, salary_ex_holds_before, cl)
+                                or _mle_zone_from_salary(books.funding_base, books.funding_base_ex_holds, cl)
                                 or "ntmle")
                 # team-state.json's schema (roster_picks.py's PUT validator)
                 # only recognizes the short "room" form — never persist the
@@ -1190,12 +1190,12 @@ def _apply_sign(details: SignDetails, txn_date: str, info: dict, txn_id: Optiona
         )
 
     cur_season = _season_for_date(txn_date)
-    cap_levels = json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {}
     # Captured before any roster/bio mutation below, so a generic "mle" that
     # falls through to _mle_zone_from_salary resolves against the same
     # pre-signing Team Salary the validator scored (§ 3.2).
-    salary_before = _compute_team_salary(team, bios, cur_season)
-    salary_ex_holds_before = _compute_team_salary_ex_holds(team, bios, cur_season)
+    cap_levels = json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {}
+    books = _signing_books(team, details.player, details.contract.salaries, bios, cur_season,
+                           cap_levels, two_way=details.contract.type == "two-way")
     team_map = _build_team_map()
     old_hold_team = None
     if details.player in team_map:
@@ -1302,7 +1302,7 @@ def _apply_sign(details: SignDetails, txn_date: str, info: dict, txn_id: Optiona
                 if resolved == "mle":
                     cl = cap_levels.get(cur, {})
                     resolved = (ts.get("mle_type")
-                                or _mle_zone_from_salary(salary_before, salary_ex_holds_before, cl)
+                                or _mle_zone_from_salary(books.funding_base, books.funding_base_ex_holds, cl)
                                 or "ntmle")
                 # team-state.json's schema (roster_picks.py's PUT validator)
                 # only recognizes the short "room" form — never persist the
@@ -1550,6 +1550,15 @@ def _apply_trade(details: TradeIn, txn_date: str, info: dict,
         dst_rows.append(row)
         roster_cache[to_team] = (dst_hdrs, dst_rows)
 
+    # The § 2.1a charge each team carried going in: the hard-cap triggers below
+    # judge where a team stood before the trade, and by then the rosters have
+    # changed.
+    charge_before = {
+        t: _real_empty_roster_charge(
+            _count_standard_roster(t, bios=bios), _season_for_date(txn_date),
+            json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {})[1]
+        for t in {m for x in details.transfers for m in (x.from_team, x.to_team)}}
+
     for team, (hdrs, rows) in roster_cache.items():
         write_csv(DATA_DIR / f"{team.lower()}-roster.csv", hdrs, rows)
 
@@ -1658,7 +1667,8 @@ def _apply_trade(details: TradeIn, txn_date: str, info: dict,
         # didn't, so a team that crossed an apron or the cap in the trade was
         # tested against the wrong limit.
         before = _compute_team_salary(aggr_team, _validation_bios, cur_season) + out - inc
-        before_ex_holds = _compute_team_salary_ex_holds(aggr_team, _validation_bios, cur_season) + out - inc
+        before_ex_holds = (_compute_team_salary_ex_holds(aggr_team, _validation_bios, cur_season)
+                           + out - inc + charge_before.get(aggr_team, 0))
         if _aggregating_legs(aggr_team, slugs, out, inc, matching_incoming_sal.get(aggr_team, 0),
                              before, before_ex_holds, _validation_bios, _cap_levels, cur_season):
             contagion_teams.append(aggr_team)
@@ -1703,7 +1713,7 @@ def _apply_trade(details: TradeIn, txn_date: str, info: dict,
             # below the apron and vaults over it by taking on salary — reads as
             # already-above and escapes the contagion lock entirely.
             post = _compute_team_salary_ex_holds(team, _validation_bios, cur_season)
-            if post + out - inc < apron1:
+            if post + out - inc + charge_before.get(team, 0) < apron1:
                 post_with_holds = _compute_team_salary(team, _validation_bios, cur_season)
                 before_with_holds = post_with_holds + out - inc
                 if _cap_room_absorbed(before_with_holds, out, matched, cap):
@@ -3729,6 +3739,15 @@ def _signee_existing_hold(team: str, player: str, bios: dict, season: str) -> tu
     )
 
 
+def _apron_salary_now(team: str, bios: dict, season: str, cap_levels: dict) -> int:
+    """What a trade's apron tests ask of a team's books as they stand: Team
+    Salary without free-agent holds, plus the § 2.1a charge it carries today
+    ("exactly as a real player contract would"). A signing has its own figure,
+    `SigningBooks.funding_base_ex_holds`, since it fills one of those slots."""
+    _, charge = _real_empty_roster_charge(_count_standard_roster(team, bios=bios), season, cap_levels)
+    return _compute_team_salary_ex_holds(team, bios, season) + charge
+
+
 def _signing_books(team: str, player: str, salaries: Optional[dict],
                    bios: dict, season: str, cap_levels: dict, *,
                    two_way: bool = False) -> SigningBooks:
@@ -3825,7 +3844,7 @@ def _validate_sign(details: SignDetails, ctx: dict) -> list[CheckResult]:
 
     books = _signing_books(team, details.player, details.contract.salaries, bios, season,
                            ctx["cap_levels"], two_way=details.contract.type == "two-way")
-    current_ex_holds, new_sal = books.current_ex_holds, books.new_sal
+    apron_salary, new_sal = books.funding_base_ex_holds, books.new_sal
     projected_ex_holds = books.projected_ex_holds
     # Both the apron-triggered hard cap and the league-wide Hard Cap (§ 1.3)
     # are computed on the ex-holds figure — a free-agent hold isn't an active
@@ -3844,7 +3863,7 @@ def _validate_sign(details: SignDetails, ctx: dict) -> list[CheckResult]:
 
     if details.signing_method == "bae":
         cl = ctx["cap_levels"].get(season, {})
-        r = _check_bae_eligibility(team, current_ex_holds, cl, ctx["team_state"], season)
+        r = _check_bae_eligibility(team, apron_salary, cl, ctx["team_state"], season)
         if r:
             checks.append(r)
 
@@ -3880,7 +3899,7 @@ def _validate_sign(details: SignDetails, ctx: dict) -> list[CheckResult]:
     # Validation runs before the bio is rewritten, so the player's stored
     # season salary is still the terminated contract's figure.
     apron1_sign = ctx["cap_levels"].get(season, {}).get("apron1")
-    if apron1_sign is not None and current_ex_holds >= apron1_sign:
+    if apron1_sign is not None and apron_salary >= apron1_sign:
         buyout_salary = _buyout_salary_above_ntmle(
             details.player, ctx.get("txn_date") or "9999-12-31", season, ctx["cap_levels"],
             str((bios.get(details.player, {}).get("salaries") or {}).get(season, "") or ""),
@@ -3892,7 +3911,7 @@ def _validate_sign(details: SignDetails, ctx: dict) -> list[CheckResult]:
                 passed=False,
                 level="error",
                 message=(
-                    f"{team} is at/above the First Apron (${current_ex_holds:,} ≥ "
+                    f"{team} is at/above the First Apron (${apron_salary:,} ≥ "
                     f"${apron1_sign:,}) and may not sign a player waived this season whose "
                     f"terminated contract paid ${buyout_salary:,}, above the full NTMLE of "
                     f"${ntmle_amt:,} (§ 1.5.2)."
@@ -4936,7 +4955,7 @@ def _validate_offer_sheet(details: OfferSheetDetails, ctx: dict) -> list[CheckRe
     if r:
         checks.append(r)
     if details.signing_method == "bae":
-        r = _check_bae_eligibility(team, books.current_ex_holds, ctx["cap_levels"].get(season, {}),
+        r = _check_bae_eligibility(team, books.funding_base_ex_holds, ctx["cap_levels"].get(season, {}),
                                    ctx["team_state"], season)
         if r:
             checks.append(r)
@@ -5049,7 +5068,7 @@ def _validate_offer_sheet_decision(details: OfferSheetDecisionDetails, ctx: dict
         if r:
             checks.append(r)
         if method == "bae":
-            r = _check_bae_eligibility(team, books.current_ex_holds, ctx["cap_levels"].get(season, {}),
+            r = _check_bae_eligibility(team, books.funding_base_ex_holds, ctx["cap_levels"].get(season, {}),
                                        ctx["team_state"], season)
             if r:
                 checks.append(r)
@@ -5659,6 +5678,7 @@ def _validate_trade(details: TradeIn, ctx: dict) -> list[CheckResult]:
         # after the trade and gets the same figure.
         current = _compute_team_salary(team, bios, season) + draft_holds.get(team, 0)
         current_ex_holds = _compute_team_salary_ex_holds(team, bios, season)
+        apron_now = _apron_salary_now(team, bios, season, ctx["cap_levels"])
         delta = inc - out
         charge = erc_charge.get(team, 0)
 
@@ -5721,12 +5741,12 @@ def _validate_trade(details: TradeIn, ctx: dict) -> list[CheckResult]:
                     # Reported as two checks so it's visible which rule each
                     # half of the trade cleared.
                     checks.append(_check_exception_absorption(
-                        team, absorbed, exc_type, current, current_ex_holds,
+                        team, absorbed, exc_type, current, apron_now,
                         ctx["cap_levels"].get(season, {}), ctx.get("team_state"), season, bios=bios))
                     sm = _check_salary_matching(team, match_out, matched_inc, current,
                                                  ctx["cap_levels"], season,
                                                  exception_type=None, team_state=ctx.get("team_state"),
-                                                 team_salary_ex_holds_before=current_ex_holds)
+                                                 team_salary_ex_holds_before=apron_now)
                     checks.append(sm or CheckResult(
                         check=f"salary_matching_{team.lower()}", passed=True,
                         message=(f"{team}: remaining incoming ${matched_inc:,} matches outgoing "
@@ -5735,7 +5755,7 @@ def _validate_trade(details: TradeIn, ctx: dict) -> list[CheckResult]:
                 else:
                     sm = _check_salary_matching(team, match_out, match_inc, current, ctx["cap_levels"], season,
                                                  exception_type=exc_type, team_state=ctx.get("team_state"),
-                                                 team_salary_ex_holds_before=current_ex_holds, bios=bios)
+                                                 team_salary_ex_holds_before=apron_now, bios=bios)
                     checks.append(sm or CheckResult(
                         check=f"salary_matching_{team.lower()}", passed=True,
                         message=f"{team}: incoming ${match_inc:,} matches outgoing ${match_out:,} (§ 4.2/4.3).",
@@ -5760,14 +5780,14 @@ def _validate_trade(details: TradeIn, ctx: dict) -> list[CheckResult]:
                 if not split_err and (sm is None or sm.passed):
                     apron1 = ctx["cap_levels"].get(season, {}).get("apron1")
                     cap = ctx["cap_levels"].get(season, {}).get("cap")
-                    if (apron1 is not None and current_ex_holds < apron1 and trig_inc > out + 250_000
+                    if (apron1 is not None and apron_now < apron1 and trig_inc > out + 250_000
                             and not _cap_room_absorbed(current, out, trig_inc, cap)):
                         over = trig_inc - out - 250_000
                         already = ((ctx.get("team_state") or {}).get(team, {}).get(hard_cap_season, {}).get("hard_cap")
                                    == "first_apron")
                         checks.append(CheckResult(
                             check=f"apron1_contagion_{team.lower()}", passed=False, level="warning",
-                            message=(f"{team} is below the First Apron (${current_ex_holds:,} < ${apron1:,}) "
+                            message=(f"{team} is below the First Apron (${apron_now:,} < ${apron1:,}) "
                                      f"but {'matched ' if trig_inc != inc else ''}incoming ${trig_inc:,} exceeds "
                                      f"outgoing + $250K (${out + 250_000:,}) by ${over:,} — legal under standard tiered "
                                      f"matching (§ 4.2), but triggers a First Apron hard cap for {cap_span} "
@@ -5791,14 +5811,14 @@ def _validate_trade(details: TradeIn, ctx: dict) -> list[CheckResult]:
         out_slugs = out_players.get(team, [])
         if match_inc > 0 and len(out_slugs) >= 2:
             failing = _aggregating_legs(team, out_slugs, out, inc, match_inc, current,
-                                        current_ex_holds, bios, ctx["cap_levels"], season)
+                                        apron_now, bios, ctx["cap_levels"], season)
             apron2 = ctx["cap_levels"].get(season, {}).get("apron2")
-            at_apron2 = apron2 is not None and current_ex_holds >= apron2
+            at_apron2 = apron2 is not None and apron_now >= apron2
 
             if failing and at_apron2:
                 checks.append(CheckResult(
                     check=f"apron2_aggregation_{team.lower()}", passed=False, level="error",
-                    message=(f"{team} is at/above the 2nd apron (${current_ex_holds:,} ≥ ${apron2:,}) and is "
+                    message=(f"{team} is at/above the 2nd apron (${apron_now:,} ≥ ${apron2:,}) and is "
                              f"aggregating {len(out_slugs)} outgoing salaries to match ${match_inc:,} incoming "
                              f"(§ 4.4) — combining salaries is prohibited above the 2nd apron, and "
                              f"{', '.join(failing)} would not independently clear the match."),
@@ -6197,21 +6217,21 @@ def _validate_convert_twoway(details: ConvertTwoWayDetails, ctx: dict) -> list[C
     new_sal = _parse_dollar(details.contract.salaries.get(season, ""))
     delta = new_sal - old_sal
 
+    if team:
+        books = _signing_books(team, details.player, details.contract.salaries, bios, season,
+                               ctx["cap_levels"])
     if delta > 0 and team:
-        current_ex_holds = _compute_team_salary_ex_holds(team, bios, season)
-        projected_ex_holds = current_ex_holds + delta
-        r = _hard_cap_check(team, projected_ex_holds, season,
+        r = _hard_cap_check(team, books.projected_ex_holds, season,
                             ctx["team_state"], ctx["cap_levels"])
         if r:
             checks.append(r)
-        r = _universal_hard_cap_check(team, projected_ex_holds, season, ctx["cap_levels"])
+        r = _universal_hard_cap_check(team, books.projected_ex_holds, season, ctx["cap_levels"])
         if r:
             checks.append(r)
 
     if team and details.signing_method == "bae":
         cl = ctx["cap_levels"].get(season, {})
-        ex_holds_now = _compute_team_salary_ex_holds(team, bios, season)
-        r = _check_bae_eligibility(team, ex_holds_now, cl, ctx["team_state"], season)
+        r = _check_bae_eligibility(team, books.funding_base_ex_holds, cl, ctx["team_state"], season)
         if r:
             checks.append(r)
 
@@ -6224,8 +6244,6 @@ def _validate_convert_twoway(details: ConvertTwoWayDetails, ctx: dict) -> list[C
         # § 2.2: the new deal is a standard contract and needs funding like
         # any other signing. Ryan's, Martin's and Bradley's all came through
         # with nothing checking the exception's room, length or amount.
-        books = _signing_books(team, details.player, details.contract.salaries, bios, season,
-                               ctx["cap_levels"])
         for r in (
             _check_signing_method_declared(team, details.signing_method, "player"),
             _check_signing_method_funding(
@@ -6950,7 +6968,8 @@ def _validate_sign_pick(details: SignPickDetails, ctx: dict) -> list[CheckResult
     delta = new_sal - old_sal
 
     if team and delta > 0 and details.contract.type != "two-way":
-        projected = _compute_team_salary_ex_holds(team, bios, season) + delta
+        projected = _signing_books(team, details.player, details.contract.salaries, bios, season,
+                                   ctx["cap_levels"]).projected_ex_holds
         r = _hard_cap_check(team, projected, season, ctx["team_state"], ctx["cap_levels"])
         if r:
             checks.append(r)
@@ -8335,6 +8354,7 @@ def _trade_fact_sheet(details, ctx: dict) -> dict:
                       if _is_standard_roster_slot(bios.get(s, {}).get("type", "")))
         current = _compute_team_salary(team, bios, season)
         current_ex_holds = _compute_team_salary_ex_holds(team, bios, season)
+        apron_now = _apron_salary_now(team, bios, season, ctx["cap_levels"])
         released_std = sum(1 for s in releases.get(team, [])
                            if _is_standard_roster_slot(bios.get(s, {}).get("type", "")))
         after = before - out_std + in_std - released_std
@@ -8358,7 +8378,7 @@ def _trade_fact_sheet(details, ctx: dict) -> dict:
         apron2_lvl = cl_season.get("apron2")
         if apron1_lvl is None:
             max_incoming = None
-        elif current_ex_holds >= apron1_lvl:
+        elif apron_now >= apron1_lvl:
             max_incoming = out + 250_000
         else:
             max_incoming = _salary_match_limit(out, cl_season.get("cap"))
@@ -8376,7 +8396,7 @@ def _trade_fact_sheet(details, ctx: dict) -> dict:
             needs_aggregation = False
         else:
             unaggregated_max_incoming = (unaggregated + 250_000
-                                          if current_ex_holds >= apron1_lvl
+                                          if apron_now >= apron1_lvl
                                           else _salary_match_limit(unaggregated, cl_season.get("cap")))
             needs_aggregation = len(leg_salaries) >= 2 and inc > unaggregated_max_incoming
 
@@ -8576,7 +8596,7 @@ def _signing_fact_sheet(team: str, player: str, contract, ctx: dict, *,
         "cap_room": cap_room,
         "hard_cap_level": hard_cap_level,
         "hard_cap_limit": hard_cap_limit,
-        "apron_before": _apron_at(current_ex_holds),
+        "apron_before": _apron_at(books.funding_base_ex_holds),
         "apron_after": _apron_at(projected_ex_holds),
         "exception": exception,
         "standard_count_before": before,
@@ -8617,6 +8637,7 @@ def _trade_fit(team: str, incoming: list[int], ctx: dict) -> dict:
     cl = caps.get(season, {})
     current = _compute_team_salary(team, bios, season)
     ex = _compute_team_salary_ex_holds(team, bios, season)
+    apron_now = _apron_salary_now(team, bios, season, caps)
     apron2 = cl.get("apron2")
     today = league_today_str()
     tpe_max = max([e.get("remaining", 0) for e in ctx.get("trade_exceptions", {}).get(team, [])
@@ -8629,7 +8650,7 @@ def _trade_fit(team: str, incoming: list[int], ctx: dict) -> dict:
 
     def fits(out: int, inc: int) -> bool:
         sm = _check_salary_matching(team, out, inc, current, caps, season, team_state=ts,
-                                    team_salary_ex_holds_before=ex)
+                                    team_salary_ex_holds_before=apron_now)
         return (sm is None or sm.passed) and hard_caps_ok(out, inc)
 
     def smallest(ok, lo: int, hi: int) -> Optional[int]:
@@ -8649,7 +8670,7 @@ def _trade_fit(team: str, incoming: list[int], ctx: dict) -> dict:
     exc_max = 0
     for exc in ("ntmle", "tmle", "room_exception", "bae"):
         def absorbs(amount: int, exc=exc) -> bool:
-            return _check_exception_absorption(team, amount, exc, current, ex, cl, ts, season, bios=bios).passed
+            return _check_exception_absorption(team, amount, exc, current, apron_now, cl, ts, season, bios=bios).passed
         if not absorbs(0):
             continue
         lo, hi = 0, 200_000_000
@@ -8678,7 +8699,7 @@ def _trade_fit(team: str, incoming: list[int], ctx: dict) -> dict:
                 memo[inc] = (out, via)
         out, via = memo[inc]
         results.append({"incoming": inc, "min_outgoing": out, "via": via})
-    return {"team": team, "season": season, "single_leg": apron2 is not None and ex >= apron2,
+    return {"team": team, "season": season, "single_leg": apron2 is not None and apron_now >= apron2,
             "results": results}
 
 

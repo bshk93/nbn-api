@@ -14,7 +14,7 @@ from .roster_picks import load_team_state, get_season_state
 from .transactions import (
     TradeAsset, TradeTransfer, TradeValidateInput,
     _validate_trade, _check_salary_matching,
-    _compute_team_salary, _compute_team_salary_ex_holds,
+    _compute_team_salary, _apron_salary_now,
     _FA_HOLD_TYPES, _resolve_mle_bucket,
 )
 
@@ -164,7 +164,7 @@ def trade_finder_search(body: TradeFinderRequest):
 
     outgoing_total = sum(my_players[s]["salary"] for s in body.outgoing_slugs)
     my_current = _compute_team_salary(team, bios, season)
-    my_current_ex_holds = _compute_team_salary_ex_holds(team, bios, season)
+    my_apron_salary = _apron_salary_now(team, bios, season, cap_levels)
 
     results = []
     for other in sorted(VALID_TEAMS - {team}):
@@ -175,7 +175,7 @@ def trade_finder_search(body: TradeFinderRequest):
             continue
 
         other_current = _compute_team_salary(other, bios, season)
-        other_current_ex_holds = _compute_team_salary_ex_holds(other, bios, season)
+        other_apron_salary = _apron_salary_now(other, bios, season, cap_levels)
         roster_slugs = list(by_slug.keys())
 
         # Pass 1 (cheap): reuse the real matching dispatcher, once per direction,
@@ -192,14 +192,14 @@ def trade_finder_search(body: TradeFinderRequest):
 
                 my_check = _check_salary_matching(
                     team, outgoing_total, package_salary, my_current, cap_levels, season,
-                    team_state=team_state, team_salary_ex_holds_before=my_current_ex_holds,
+                    team_state=team_state, team_salary_ex_holds_before=my_apron_salary,
                 )
                 if my_check is not None and not my_check.passed:
                     continue
 
                 their_check = _check_salary_matching(
                     other, package_salary, outgoing_total, other_current, cap_levels, season,
-                    team_state=team_state, team_salary_ex_holds_before=other_current_ex_holds,
+                    team_state=team_state, team_salary_ex_holds_before=other_apron_salary,
                 )
                 if their_check is not None and not their_check.passed:
                     continue
@@ -245,7 +245,7 @@ def trade_finder_search(body: TradeFinderRequest):
 
         results.append({
             "team": other,
-            "financial": _team_financial_summary(other, other_current, other_current_ex_holds,
+            "financial": _team_financial_summary(other, other_current, other_apron_salary,
                                                    cap_levels, team_state, season),
             "packages": legal_packages,
             "truncated": truncated,

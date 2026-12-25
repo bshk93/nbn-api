@@ -51,7 +51,7 @@ def books(player="new", two_way=False, sal="$2,000,000"):
 def main():
     saved = {n: getattr(T, n) for n in ("_compute_team_salary", "_compute_team_salary_ex_holds",
                                         "_signee_existing_hold", "_count_standard_roster",
-                                        "_preview_fa_hold")}
+                                        "_preview_fa_hold", "_buyout_salary_above_ntmle")}
     try:
         print("§ 2.1a charge, priced after the signing")
         stub(10)
@@ -106,6 +106,34 @@ def main():
         check("the charge and the count after are shown",
               sheet["empty_roster_charge_after"] == ROOKIE_MIN
               and sheet["standard_count_after"] == 11)
+
+        print("\nthe apron tests count the charge")
+        apron1 = CAP_LEVELS[SEASON]["apron1"]
+        full = {"26-27": {**CAP_LEVELS[SEASON], "ntmle_amount": 15_000_000, "bae_amount": 5_000_000}}
+        ctx = {"bios": {}, "cur_season": SEASON, "cap_levels": full, "team_state": {},
+               "txn_date": "2026-12-25"}
+
+        def bae_refused(salary, count):
+            stub(count, salary=salary)
+            c = T._check_bae_eligibility("UTA", books().funding_base_ex_holds, full[SEASON], {}, SEASON)
+            return c is not None and "First Apron" in c.message
+        check("$1M under the apron with 12 after signing: the BAE is open",
+              not bae_refused(apron1 - 1_000_000, 11))
+        check("...with 11 after signing the charge closes it", bae_refused(apron1 - 1_000_000, 10))
+
+        def buyout_refused(count):
+            stub(count, salary=apron1 - 1_000_000)
+            d = T.SignDetails(player="new", team="UTA", signing_method="minimum",
+                              contract={"type": "player", "salaries": {SEASON: "$2,000,000"}})
+            return any(c.check == "buyout_signing_uta" and not c.passed for c in T._validate_sign(d, ctx))
+        T._buyout_salary_above_ntmle = lambda *a, **k: 30_000_000
+        check("§ 1.5.2 reads the same figure: open at 12", not buyout_refused(11))
+        check("...barred at 11", buyout_refused(10))
+        stub(10)
+        check("a trade reads today's charge, both empty slots",
+              T._apron_salary_now("UTA", {}, SEASON, CAP_LEVELS) == 150_000_000 + 2 * ROOKIE_MIN)
+        stub(12)
+        check("...and none at 12", T._apron_salary_now("UTA", {}, SEASON, CAP_LEVELS) == 150_000_000)
     finally:
         for n, f in saved.items():
             setattr(T, n, f)
