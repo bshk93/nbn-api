@@ -1027,7 +1027,7 @@ def get_state(info: dict = Depends(require_any_role("fac", "agent", "poext"))):
     players = {}
     for slug, entry in state["players"].items():
         node = (ballots.get(slug) or {}).get(entry.get("round_id") or "") or {}
-        cast = node.get("ballots") or {}
+        cast = _counted_ballots(node, entry.get("subcommittee") or [])
         finalized = bool(node.get("final"))
         agent = _agent_node(state, slug)
         # § 6.1: the count is itself information. On a player their own team is
@@ -2315,6 +2315,16 @@ def _ballot_node(ballots: dict, slug: str, round_id: str, create: bool = False) 
     return per_player.get(round_id) or {"ballots": {}, "final": None}
 
 
+def _counted_ballots(node: dict, assigned: list[str]) -> dict:
+    """The ballots that count: the current sub-committee's. A member the head
+    takes off it takes their ballot with them, and gets it back if they're put
+    back on (same rule as `poext._counted_votes`). A locked round is a record,
+    so it keeps the voters it was locked with."""
+    final = node.get("final")
+    names = final.get("voters") or [] if final else assigned
+    return {name: cast for name, cast in (node.get("ballots") or {}).items() if name in names}
+
+
 @router.get("/api/fa/players/{slug}/ballots")
 def get_ballots(slug: str, info: dict = Depends(get_token_info)):
     state = _load_state()
@@ -2327,6 +2337,7 @@ def get_ballots(slug: str, info: dict = Depends(get_token_info)):
         raise HTTPException(422, "This player hasn't been opened in a round yet")
     node = _ballot_node(_load_ballots(), slug, round_id)
     assigned = _player_entry(state, slug).get("subcommittee") or []
+    counted = _counted_ballots(node, assigned)
     all_offers = _load_offers()
     revised = [o for o in _offers_for(all_offers, slug)
                if o["status"] in ("submitted", "returned") and o["version"] > 1]
@@ -2387,8 +2398,8 @@ def get_ballots(slug: str, info: dict = Depends(get_token_info)):
         "ballots": {name: {**cast, "revised_since": _revised_since(cast),
                            "voided_since": _voided_since(cast),
                            "returned_since": _returned_since(cast)}
-                    for name, cast in node["ballots"].items()},
-        "outstanding": [m for m in assigned if m not in node["ballots"]],
+                    for name, cast in counted.items()},
+        "outstanding": [m for m in assigned if m not in counted],
         "final": node["final"],
         # Finalize archives the round's offers, so `review` no longer lists
         # them — without these the locked totals have no team to name.
@@ -2503,8 +2514,9 @@ def finalize_player(slug: str, info: dict = Depends(get_token_info)):
             raise HTTPException(409, "Already finalized")
 
         assigned = _player_entry(state, slug).get("subcommittee") or []
+        counted = _counted_ballots(node, assigned)
         totals: dict[str, int] = {}
-        for cast in node["ballots"].values():
+        for cast in counted.values():
             for key, n in cast["balls"].items():
                 totals[key] = totals.get(key, 0) + n
         offers = _load_offers()
@@ -2528,8 +2540,8 @@ def finalize_player(slug: str, info: dict = Depends(get_token_info)):
             # decided at that moment, and the offers it names are not guaranteed
             # to still be the current picture.
             "totals": totals,
-            "voters": sorted(node["ballots"]),
-            "abstained": [m for m in assigned if m not in node["ballots"]],
+            "voters": sorted(counted),
+            "abstained": [m for m in assigned if m not in counted],
             "outstanding_remands": outstanding,
             "voided_options": [{"offer": oid, "team": team, "number": num,
                                 "balls": totals[oid]}

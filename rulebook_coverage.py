@@ -158,6 +158,8 @@ CHECK_SECTIONS: dict[str, tuple[str, ...]] = {
     "sat_receiving_apron_{}":     ("4.3",),
     "sat_tmle_exclusion_{}":      ("3.14",),
     "second_round_scale":         ("7.1",),
+    "second_round_shape":         ("7.1",),
+    "pick_signing_deadline":      ("7.1",),
     "signing_eligibility":        ("3.1",),
     "signing_method_declared_{}": ("3.1", "3.6"),
     # `_check_exception_absorption` resolves the MLE bucket here, which is what
@@ -257,8 +259,9 @@ SECTION_REVIEW: dict[str, str] = {
             "acquisition record many rostered players are still missing; for "
             "those it runs off the team's own statement of when the deal began",
     "6.3":  "the window is checked; the approval process around it is human",
-    "7.1":  "the rookie scale, draft rights and the unsigned-pick hold are checked; the rest of the "
-            "draft format is run by hand",
+    "7.1":  "the rookie scale, draft rights and the unsigned-pick hold are checked, "
+            "as are a second-rounder's contract shapes; a signing past the deadline is "
+            "flagged, not blocked; the rest of the draft format is run by hand",
     "7.3":  "the second-apron pick freeze is not computed",
     "7.4":  "a stash is checked for unsigned rights and a stated reason, and a "
             "void that keeps a new pick's rights for being a recent pick before "

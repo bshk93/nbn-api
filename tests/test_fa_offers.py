@@ -37,6 +37,7 @@ so nothing touches fa-*.json in NBS_DATA_DIR and no real validator runs.
 """
 from __future__ import annotations
 
+import copy
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -512,6 +513,24 @@ check("ballots stay revisable until the head locks",
 check("…and revisiting one clears its flag, leaving the other member's standing",
       fa.get_ballots("curry-stephen", MEM_A)["ballots"]["memberA"]["revised_since"] == []
       and fa.get_ballots("curry-stephen", MEM_A)["ballots"]["memberB"]["revised_since"] == [o1["id"]])
+
+# A member the head takes off the sub-committee takes their ballot with them.
+fa.set_player_state("curry-stephen",
+                    fa.PlayerStateIn(status="open", subcommittee=["memberA"]), HEAD)
+view = fa.get_ballots("curry-stephen", HEAD)
+check("a removed member's ballot is off the board",
+      set(view["ballots"]) == {"memberA"} and view["outstanding"] == [])
+_ballot_snap = copy.deepcopy(BALLOTS)
+_node = fa._ballot_node(_ballot_snap, "curry-stephen", fa._round_id_for(fa._load_state(), "curry-stephen"))
+check("…out of the ballots finalize counts",
+      set(fa._counted_ballots(_node, ["memberA"])) == {"memberA"})
+check("…but still on file",  set(_node["ballots"]) == {"memberA", "memberB"})
+check("a locked round keeps the voters it was locked with",
+      set(fa._counted_ballots({**_node, "final": {"voters": ["memberA", "memberB"]}}, [])) == {"memberA", "memberB"})
+fa.set_player_state("curry-stephen",
+                    fa.PlayerStateIn(status="open", subcommittee=["memberA", "memberB"]), HEAD)
+check("putting the member back restores it",
+      set(fa.get_ballots("curry-stephen", HEAD)["ballots"]) == {"memberA", "memberB"})
 
 # ══ finalize / unlock ═════════════════════════════════════════════════════════
 

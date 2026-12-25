@@ -1678,9 +1678,8 @@ def _apply_trade(details: TradeIn, txn_date: str, info: dict,
     # swap: a team below the First Apron that takes on more than outgoing +
     # $250,000 is hard-capped at the First Apron for the rest of the season,
     # even though the trade is perfectly legal under standard § 4.2 tiered
-    # matching. Skips teams whose incoming salary used an exception (NTMLE/
-    # TMLE/BAE/TPE) — those already carry their own dedicated hard-cap trigger
-    # above and shouldn't double up on a plain-trade reason string — and skips
+    # matching. Salary an exception paid for is left out (NTMLE/TMLE/BAE have
+    # their own trigger, a TPE has none; `_apron1_trigger_incoming`), and so are
     # teams whose incoming salary was genuinely absorbed via cap room (§ 4.2):
     # a plain cap-space acquisition never touches the apron in real NBA rules
     # either, so it gets the same carve-out as the named exceptions rather
@@ -1689,14 +1688,13 @@ def _apply_trade(details: TradeIn, txn_date: str, info: dict,
     cap = _cap_levels.get(cur_season, {}).get("cap")
     apron1_contagion_teams = []
     if apron1 is not None:
-        exception_teams = {t.upper() for t in (details.exceptions or {})} | {t.upper() for t in (details.tpe_usage or {})}
         # Real incoming salary, not the matching figure: the § 4.2 minimum-
         # contract exemption is for matching only (same as _validate_trade).
         for team, inc in incoming_sal.items():
-            if team in exception_teams:
-                continue
             out = outgoing_sal.get(team, 0)
-            if inc <= out + 250_000:
+            matched = _apron1_trigger_incoming(details, team, inc, in_players_map,
+                                               _validation_bios, cur_season)
+            if matched <= out + 250_000:
                 continue
             # Rosters were already written above, so this figure is post-trade;
             # § 4.3 keys on where the team stood *before* it ("a team currently
@@ -1708,7 +1706,7 @@ def _apply_trade(details: TradeIn, txn_date: str, info: dict,
             if post + out - inc < apron1:
                 post_with_holds = _compute_team_salary(team, _validation_bios, cur_season)
                 before_with_holds = post_with_holds + out - inc
-                if _cap_room_absorbed(before_with_holds, out, inc, cap):
+                if _cap_room_absorbed(before_with_holds, out, matched, cap):
                     continue
                 apron1_contagion_teams.append(team)
 
@@ -5443,6 +5441,25 @@ def _check_trade_limit(details: TradeIn, ctx: dict) -> list[CheckResult]:
     return checks
 
 
+def _apron1_trigger_incoming(details, team: str, incoming_total: int, in_players: dict,
+                             bios: dict, season: str) -> int:
+    """The part of a team's real incoming salary that § 4.3's +$250K trigger
+    applies to: everything no exception paid for.
+
+    A named exception carries its own trigger (§ 4.2a) and a TPE carries none
+    (§ 4.1a), but in a split trade the matched remainder is still an ordinary
+    match. Until 2026-12-25 naming any exception skipped the whole team. Shared
+    by the validator and `_apply_trade`, so the warning and the lock agree."""
+    def named(d):
+        return any(v and t.upper() == team.upper() for t, v in (d or {}).items())
+    if named(details.tpe_usage):
+        return 0
+    if not named(details.exceptions):
+        return incoming_total
+    _, matched, err = _exception_absorption_split(details, team, incoming_total, in_players, bios, season)
+    return 0 if err else matched
+
+
 def _validate_trade(details: TradeIn, ctx: dict) -> list[CheckResult]:
     """Canonical trade validation, shared verbatim by the submit endpoint
     (``POST /api/transactions``) and the simulator (``POST /api/validate/trade``).
@@ -5709,8 +5726,8 @@ def _validate_trade(details: TradeIn, ctx: dict) -> list[CheckResult]:
                 # locks the team to the First Apron for the rest of the
                 # season once submitted. Mirrors the § 4.4 aggregation
                 # warning below, one apron tier up and without the 2+-leg
-                # requirement. Doesn't apply when an exception funded the
-                # acquisition — that path has its own dedicated trigger — nor
+                # requirement. Salary an exception funded doesn't count here —
+                # that path has its own dedicated trigger — nor does it apply
                 # when the incoming salary was genuinely absorbed via cap room
                 # (§ 4.2): real NBA cap-room acquisitions never touch the
                 # apron either, so a clean room-based trade gets the same
@@ -5719,19 +5736,20 @@ def _validate_trade(details: TradeIn, ctx: dict) -> list[CheckResult]:
                 # matching figures: the § 4.2 minimum-contract exemption is
                 # "for matching purposes" only, so a minimum player still
                 # counts toward incoming here (Killer, 2026-12-18).
-                if not exc_type and not split_err and (sm is None or sm.passed):
+                trig_inc = _apron1_trigger_incoming(details, team, inc, in_players, bios, season)
+                if not split_err and (sm is None or sm.passed):
                     apron1 = ctx["cap_levels"].get(season, {}).get("apron1")
                     cap = ctx["cap_levels"].get(season, {}).get("cap")
-                    if (apron1 is not None and current_ex_holds < apron1 and inc > out + 250_000
-                            and not _cap_room_absorbed(current, out, inc, cap)):
-                        over = inc - out - 250_000
+                    if (apron1 is not None and current_ex_holds < apron1 and trig_inc > out + 250_000
+                            and not _cap_room_absorbed(current, out, trig_inc, cap)):
+                        over = trig_inc - out - 250_000
                         already = ((ctx.get("team_state") or {}).get(team, {}).get(hard_cap_season, {}).get("hard_cap")
                                    == "first_apron")
                         checks.append(CheckResult(
                             check=f"apron1_contagion_{team.lower()}", passed=False, level="warning",
                             message=(f"{team} is below the First Apron (${current_ex_holds:,} < ${apron1:,}) "
-                                     f"but incoming ${inc:,} exceeds outgoing + $250K "
-                                     f"(${out + 250_000:,}) by ${over:,} — legal under standard tiered "
+                                     f"but {'matched ' if trig_inc != inc else ''}incoming ${trig_inc:,} exceeds "
+                                     f"outgoing + $250K (${out + 250_000:,}) by ${over:,} — legal under standard tiered "
                                      f"matching (§ 4.2), but triggers a First Apron hard cap for {cap_span} "
                                      "(§ 1.4, § 4.3 contagion) once submitted."
                                      + (f" {team} is already hard-capped at the First Apron for {hard_cap_season}."
@@ -6371,6 +6389,19 @@ def _extension_season(details: ExtensionDetails, ctx: dict) -> str:
     return ctx["cur_season"]
 
 
+def _extension_other_salary(team: str, player: str, bios: dict, season: str) -> int:
+    """Everyone else's salary in the first extended season, on the Hard Cap
+    measure (§ 1.3: no free-agent or draft-rights holds).
+
+    The player's own figure for that season is the option year or the hold the
+    extension replaces, so leaving it in counted him twice (2026-12-25)."""
+    bio = bios.get(player) or {}
+    own = 0
+    if (bio.get("cap_holds") or {}).get(season) not in _FA_HOLD_TYPES:
+        own = _parse_dollar((bio.get("salaries") or {}).get(season, ""))
+    return _compute_team_salary_ex_holds(team, bios, season) - own
+
+
 def _validate_extension(details: ExtensionDetails, ctx: dict) -> list[CheckResult]:
     """§ 6.2 / § 6.3. See nbn-today/docs/poext-extension-pipeline.md § 5 for
     the full information flow this mirrors.
@@ -6637,9 +6668,7 @@ def _validate_extension(details: ExtensionDetails, ctx: dict) -> list[CheckResul
                 ),
             ))
         else:
-            team_salary = _compute_team_salary(team, bios, yr1_season)
-            projected = team_salary + yr1_salary
-            over_cap = cl.get("cap") and projected > cl["cap"]
+            projected = _extension_other_salary(team, player, bios, yr1_season) + yr1_salary
             over_hard = cl.get("hard_cap") and projected > cl["hard_cap"]
             estimate_prefix = "ESTIMATED — not yet finalized: " if is_estimate else ""
             estimate_suffix = " This is provisional and may change once the real figure is announced." if is_estimate else ""
@@ -6726,7 +6755,8 @@ def _extension_fact_sheet(details: ExtensionDetails, ctx: dict) -> dict:
     yr1_season = frame["first_extended_season"] or (
         min(details.contract.salaries, key=_season_start) if details.contract.salaries else None)
     cl = ctx["cap_levels"].get(yr1_season, {}) if yr1_season else {}
-    team_salary = _compute_team_salary(team, bios, yr1_season) if yr1_season else None
+    # Without the player himself, the same figure extension_cap_position adds Year 1 to.
+    team_salary = _extension_other_salary(team, player, bios, yr1_season) if yr1_season else None
     rookie_scale = _extension_is_rookie_scale(bio, frame)
     cap1 = ({"ceiling": None, "basis": None} if rookie_scale
             else _extension_year1_ceiling(frame["prior_salary"], cl))
@@ -6923,6 +6953,10 @@ def _validate_sign_pick(details: SignPickDetails, ctx: dict) -> list[CheckResult
                 checks.append(r)
         checks.extend(_check_two_way_terms(details.contract, details.player, team, bio, season))
 
+    r = _check_pick_signing_deadline(bio, ctx.get("txn_date"))
+    if r:
+        checks.append(r)
+
     scale = _rookie_scale_contract(bio.get("draft_year"), bio.get("draft_round"),
                                    bio.get("draft_pick"))
     if scale and details.contract.type != "two-way":
@@ -6934,18 +6968,95 @@ def _validate_sign_pick(details: SignPickDetails, ctx: dict) -> list[CheckResult
         # Year 2 step is a decrease — so it gets the same exact-match
         # treatment as the first-round scale rather than the § 3.9 ladder,
         # which rejected it outright (a real Year 1 -> Year 2 step here is
-        # tens of percent either way). Only falls back to the generic ladder
-        # check when the year count doesn't match a recognized structure.
-        r = _check_second_round_scale_terms(details.contract, bio, ctx["cap_levels"])
+        # tens of percent either way). The only other standard deal § 7.1 gives
+        # a second-rounder is a two-year minimum; the generic ladder check is
+        # left for a player whose draft round isn't on file, or a season with
+        # no minimum scale to price against.
+        r = (_check_second_round_scale_terms(details.contract, bio, ctx["cap_levels"])
+             or _check_second_round_shape(details.contract, bio, ctx["cap_levels"]))
         if r:
             checks.append(r)
-        else:
+        if not r or r.check == "second_round_shape" and r.passed:
             r = _check_contract_raises(details.contract, bird_pct=False, cur_season=season,
                                        bio=bio, cap_levels=ctx["cap_levels"])
             if r:
                 checks.append(r)
 
     return checks
+
+
+# § 7.1 signing deadlines, by draft round, as month-day of the draft year.
+# cap-health.js flags an unsigned pick off the same two dates.
+_PICK_SIGN_DEADLINES = {1: "08-31", 2: "09-06"}
+
+
+def _check_pick_signing_deadline(bio: dict, txn_date: Optional[str]) -> Optional[CheckResult]:
+    """§ 7.1: a first-rounder signs by August 31 of his draft year, a
+    second-rounder by September 6.
+
+    A warning, never a block: nothing forfeits an unsigned pick automatically
+    (§ 7.1), so a late signing is the office's call. A recorded stash is what
+    keeps rights past the deadline, so a stashed pick isn't late."""
+    year, md = bio.get("draft_year"), _PICK_SIGN_DEADLINES.get(bio.get("draft_round"))
+    if not (year and md and txn_date):
+        return None
+    deadline = f"{year}-{md}"
+    if txn_date <= deadline:
+        return CheckResult(check="pick_signing_deadline", passed=True,
+                           message=f"Signed by the § 7.1 deadline ({deadline}).")
+    stash = bio.get("stash")
+    if stash:
+        return CheckResult(
+            check="pick_signing_deadline", passed=True,
+            message=(f"Past the § 7.1 deadline ({deadline}), but his rights were kept by a "
+                     f"§ {stash.get('basis')} stash recorded {stash.get('date')}."))
+    return CheckResult(
+        check="pick_signing_deadline", passed=False, level="warning",
+        message=(f"The § 7.1 signing deadline for this pick was {deadline}, and no stash is on "
+                 f"record keeping his rights past it. Confirm the team may still sign him."),
+    )
+
+
+def _check_second_round_shape(contract: "ContractIn", bio: dict,
+                              cap_levels: dict) -> Optional[CheckResult]:
+    """§ 7.1: a second-round deal that isn't one of the 3- or 4-year scale
+    deals can only be a two-year minimum (or a two-way, which never gets here).
+
+    None when the player isn't a known second-rounder or a year's minimum
+    can't be priced."""
+    if bio.get("draft_round") != 2:
+        return None
+    holds = contract.cap_holds or {}
+    years = sorted((y for y in (contract.salaries or {}) if holds.get(y) not in _FA_HOLD_TYPES),
+                   key=_season_start)
+    label = f"pick {bio.get('draft_pick')} of {bio.get('draft_year')} (2nd round)"
+    if len(years) != 2:
+        return CheckResult(
+            check="second_round_shape", passed=False, level="error",
+            message=(f"§ 7.1 gives {label} a 2+1 or 3+1 scale deal, a two-year minimum or a "
+                     f"two-way. This is a {len(years)}-year deal."),
+        )
+    # The tier climbs a year per contract year (§ 3.12), so year two is priced
+    # from year one's experience, not read again from his years of service.
+    exp = _contract_years_exp(contract, years[0])
+    if exp is None:
+        exp = years_of_service.years_of_service(bio, years[0])
+    for i, y in enumerate(years):
+        scale = _min_scale_for_season(y, cap_levels) or {}
+        ceiling = (scale.get(_min_salary_scale_tier(exp + i)) if exp is not None else None) \
+            or _minimum_year_ceiling(bio, y, cap_levels, contract)
+        floor = _min_salary_floor(y, cap_levels)
+        if not ceiling or not floor:
+            return None
+        amount = _parse_dollar(contract.salaries[y])
+        if not floor <= amount <= ceiling:
+            return CheckResult(
+                check="second_round_shape", passed=False, level="error",
+                message=(f"§ 7.1 lets {label} sign for two years only at the minimum (§ 3.12), "
+                         f"but {y} pays ${amount:,} against a minimum of ${ceiling:,}."),
+            )
+    return CheckResult(check="second_round_shape", passed=True,
+                       message=f"A two-year minimum, which § 7.1 allows for {label}.")
 
 
 def _in_current_2k(slug: str) -> bool:
@@ -7476,39 +7587,39 @@ def apply_sign(details: SignDetails, txn_date: str, info: dict, *,
 
     An in-season minimum's Year 1 is set to its prorated figure for
     `txn_date` before anything is checked (`_prorate_minimum_year1`)."""
-    val_ctx = {
-        "bios":        load_player_bios(),
-        "team_state":  load_team_state(),
-        "cap_levels":  json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {},
-        "cur_season":  _season_for_date(txn_date),
-        "txn_date":    txn_date,
-        "trade_exceptions": load_trade_exceptions(),
-        "office_sign": True,
-    }
-    _prorate_minimum_year1(details, val_ctx["bios"], val_ctx["cap_levels"], txn_date)
-    checks = _run_validation("sign", details, val_ctx)
-    failed = [c for c in checks if not c.passed]
-    blocking = [c for c in failed if c.level == "error"] if force_warnings_only else failed
-    bad_releases = [c for c in failed if c.check.startswith("signing_release_") and c.level == "error"]
-    if bad_releases:
-        # Not forceable, as a trade's aren't: there's no release to apply for
-        # the signee or a player with no contract.
-        raise HTTPException(status_code=422, detail={
-            "validation": True,
-            "checks": [c.model_dump() for c in checks],
-            "can_force": False,
-        })
-    if blocking and not force:
-        raise HTTPException(status_code=422, detail={
-            "validation": True,
-            "checks": [c.model_dump() for c in checks],
-            "can_force": True,
-        })
-    _, releases = _signing_release_checks(details.team.upper(), details.releases, details.player,
-                                          val_ctx["bios"], val_ctx["cur_season"])
-
-    txn_id = secrets.token_hex(8)
     with _txn_lock:
+        val_ctx = {
+            "bios":        load_player_bios(),
+            "team_state":  load_team_state(),
+            "cap_levels":  json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {},
+            "cur_season":  _season_for_date(txn_date),
+            "txn_date":    txn_date,
+            "trade_exceptions": load_trade_exceptions(),
+            "office_sign": True,
+        }
+        _prorate_minimum_year1(details, val_ctx["bios"], val_ctx["cap_levels"], txn_date)
+        checks = _run_validation("sign", details, val_ctx)
+        failed = [c for c in checks if not c.passed]
+        blocking = [c for c in failed if c.level == "error"] if force_warnings_only else failed
+        bad_releases = [c for c in failed if c.check.startswith("signing_release_") and c.level == "error"]
+        if bad_releases:
+            # Not forceable, as a trade's aren't: there's no release to apply for
+            # the signee or a player with no contract.
+            raise HTTPException(status_code=422, detail={
+                "validation": True,
+                "checks": [c.model_dump() for c in checks],
+                "can_force": False,
+            })
+        if blocking and not force:
+            raise HTTPException(status_code=422, detail={
+                "validation": True,
+                "checks": [c.model_dump() for c in checks],
+                "can_force": True,
+            })
+        _, releases = _signing_release_checks(details.team.upper(), details.releases, details.player,
+                                              val_ctx["bios"], val_ctx["cur_season"])
+
+        txn_id = secrets.token_hex(8)
         _apply_sign(details, txn_date, info, txn_id=txn_id)
         stored_details = details.model_dump()
         forced_checks = [c.check for c in failed] if failed else None
@@ -7555,26 +7666,26 @@ def apply_offer_sheet(details: OfferSheetDetails, txn_date: str, info: dict, *,
     extended (§ 3.15); nobody is actually signed until a later, separate
     offer_sheet_decision. Factored out for the same reason as apply_sign.
     See apply_sign's docstring for what `force_warnings_only` does and why."""
-    val_ctx = {
-        "bios":        load_player_bios(),
-        "team_state":  load_team_state(),
-        "cap_levels":  json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {},
-        "cur_season":  _season_for_date(txn_date),
-        "txn_date":    txn_date,
-        "trade_exceptions": load_trade_exceptions(),
-    }
-    checks = _run_validation("offer_sheet", details, val_ctx)
-    failed = [c for c in checks if not c.passed]
-    blocking = [c for c in failed if c.level == "error"] if force_warnings_only else failed
-    if blocking and not force:
-        raise HTTPException(status_code=422, detail={
-            "validation": True,
-            "checks": [c.model_dump() for c in checks],
-            "can_force": True,
-        })
-
-    txn_id = secrets.token_hex(8)
     with _txn_lock:
+        val_ctx = {
+            "bios":        load_player_bios(),
+            "team_state":  load_team_state(),
+            "cap_levels":  json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {},
+            "cur_season":  _season_for_date(txn_date),
+            "txn_date":    txn_date,
+            "trade_exceptions": load_trade_exceptions(),
+        }
+        checks = _run_validation("offer_sheet", details, val_ctx)
+        failed = [c for c in checks if not c.passed]
+        blocking = [c for c in failed if c.level == "error"] if force_warnings_only else failed
+        if blocking and not force:
+            raise HTTPException(status_code=422, detail={
+                "validation": True,
+                "checks": [c.model_dump() for c in checks],
+                "can_force": True,
+            })
+
+        txn_id = secrets.token_hex(8)
         offering_team, retaining_team = _apply_offer_sheet(details, txn_date, info, txn_id=txn_id)
         stored_details = details.model_dump()
         stored_details["teams"] = [offering_team, retaining_team]
@@ -7606,26 +7717,26 @@ def apply_extension(details: ExtensionDetails, txn_date: str, info: dict, *,
     finalize (routers/poext.py) can execute an agreed extension directly
     instead of the manual /transactions hand-off it used before. See
     apply_sign's docstring for what `force_warnings_only` does and why."""
-    val_ctx = {
-        "bios":        load_player_bios(),
-        "team_state":  load_team_state(),
-        "cap_levels":  json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {},
-        "cur_season":  _season_for_date(txn_date),
-        "txn_date":    txn_date,
-        "trade_exceptions": load_trade_exceptions(),
-    }
-    checks = _run_validation("extension", details, val_ctx)
-    failed = [c for c in checks if not c.passed]
-    blocking = [c for c in failed if c.level == "error"] if force_warnings_only else failed
-    if blocking and not force:
-        raise HTTPException(status_code=422, detail={
-            "validation": True,
-            "checks": [c.model_dump() for c in checks],
-            "can_force": True,
-        })
-
-    txn_id = secrets.token_hex(8)
     with _txn_lock:
+        val_ctx = {
+            "bios":        load_player_bios(),
+            "team_state":  load_team_state(),
+            "cap_levels":  json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {},
+            "cur_season":  _season_for_date(txn_date),
+            "txn_date":    txn_date,
+            "trade_exceptions": load_trade_exceptions(),
+        }
+        checks = _run_validation("extension", details, val_ctx)
+        failed = [c for c in checks if not c.passed]
+        blocking = [c for c in failed if c.level == "error"] if force_warnings_only else failed
+        if blocking and not force:
+            raise HTTPException(status_code=422, detail={
+                "validation": True,
+                "checks": [c.model_dump() for c in checks],
+                "can_force": True,
+            })
+
+        txn_id = secrets.token_hex(8)
         team = _apply_extension(details, txn_date, info, txn_id=txn_id)
         stored_details = details.model_dump()
         stored_details["team"] = team
@@ -7684,18 +7795,18 @@ def apply_accept_qo(details: AcceptQualifyingOfferDetails, txn_date: str, info: 
     """Validate, apply, ledger-append and announce a player signing his
     qualifying offer — create_transaction's accept_qo path as one call, so the
     PDC's declare-winner can execute a ballot the QO line won (§ 3.1)."""
-    ctx = _validation_ctx()
-    ctx["cur_season"] = _season_for_date(txn_date)
-    ctx["txn_date"] = txn_date
-    checks = _validate_accept_qo(details, ctx)
-    failed = [c for c in checks if not c.passed]
-    blocking = [c for c in failed if c.level == "error"] if force_warnings_only else failed
-    if blocking and not force:
-        raise HTTPException(status_code=422, detail={
-            "validation": True, "checks": [c.model_dump() for c in checks], "can_force": True,
-        })
-    txn_id = secrets.token_hex(8)
     with _txn_lock:
+        ctx = _validation_ctx()
+        ctx["cur_season"] = _season_for_date(txn_date)
+        ctx["txn_date"] = txn_date
+        checks = _validate_accept_qo(details, ctx)
+        failed = [c for c in checks if not c.passed]
+        blocking = [c for c in failed if c.level == "error"] if force_warnings_only else failed
+        if blocking and not force:
+            raise HTTPException(status_code=422, detail={
+                "validation": True, "checks": [c.model_dump() for c in checks], "can_force": True,
+            })
+        txn_id = secrets.token_hex(8)
         team, rec = _apply_accept_qo(details, txn_date, info, txn_id=txn_id)
         txn = {
             "id": txn_id,
@@ -7736,81 +7847,94 @@ def apply_trade(details: TradeIn, txn_date: str, info: dict, *,
     it legal, and the head got a 422 with no way through but a forced override.
 
     `agreed_date` is the day every team had agreed, for `_check_trade_deadline`."""
-    val_ctx = {
-        "bios":        load_player_bios(),
-        "team_state":  load_team_state(),
-        "cap_levels":  json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {},
-        "cur_season":  _season_for_date(txn_date),
-        "txn_date":    txn_date,
-        "trade_exceptions": load_trade_exceptions(),
-        "agreed_date": agreed_date,
-    }
-    checks = _run_validation("trade", details, val_ctx)
-    failed = [c for c in checks if not c.passed]
-    bad_releases = [c for c in failed if c.check.startswith("trade_release_")]
-    if bad_releases:
-        # Not forceable: there's no release to apply for a player who won't be
-        # on that team, or who has no contract, so forcing would apply the
-        # trade and then fail halfway through the releases.
-        raise HTTPException(status_code=422, detail={
-            "validation": True,
-            "checks": [c.model_dump() for c in checks],
-            "can_force": False,
-        })
-    blocking = [c for c in failed if c.level == "error"] if force_warnings_only else failed
-    if blocking and not force:
-        raise HTTPException(status_code=422, detail={
-            "validation": True,
-            "checks": [c.model_dump() for c in checks],
-            "can_force": True,
-        })
-
     txn_id = secrets.token_hex(8)
-    # Releases of the team's own players come first, each its own ordinary
-    # release — own ledger entry, dead cap, waiver wire; releases of players
-    # it receives come right after the trade. Warnings (a roster left short)
-    # don't block: they were on the trade's checks, which counted these.
-    release_plan = _trade_release_plan(details, val_ctx["bios"], txn_date)
+    before: list = []   # (release, its forced checks), announced once the lock is off
 
-    def _apply_trade_releases(kind: str, label: str) -> list:
-        return [apply_release(
+    def _release_note(label: str) -> str:
+        return f"Released {label} trade {txn_id}" + (f" ({description})" if description else "")
+
+    # Checked and applied under one lock, so two trades at once can't both pass
+    # on the same cap room or the same player.
+    try:
+        with _txn_lock:
+            val_ctx = {
+                "bios":        load_player_bios(),
+                "team_state":  load_team_state(),
+                "cap_levels":  json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {},
+                "cur_season":  _season_for_date(txn_date),
+                "txn_date":    txn_date,
+                "trade_exceptions": load_trade_exceptions(),
+                "agreed_date": agreed_date,
+            }
+            checks = _run_validation("trade", details, val_ctx)
+            failed = [c for c in checks if not c.passed]
+            bad_releases = [c for c in failed if c.check.startswith("trade_release_")]
+            if bad_releases:
+                # Not forceable: there's no release to apply for a player who won't be
+                # on that team, or who has no contract, so forcing would apply the
+                # trade and then fail halfway through the releases.
+                raise HTTPException(status_code=422, detail={
+                    "validation": True,
+                    "checks": [c.model_dump() for c in checks],
+                    "can_force": False,
+                })
+            blocking = [c for c in failed if c.level == "error"] if force_warnings_only else failed
+            if blocking and not force:
+                raise HTTPException(status_code=422, detail={
+                    "validation": True,
+                    "checks": [c.model_dump() for c in checks],
+                    "can_force": True,
+                })
+
+            # Releases of the team's own players come first, each its own ordinary
+            # release — own ledger entry, dead cap, waiver wire; releases of players
+            # it receives come right after the trade. Warnings (a roster left short)
+            # don't block: they were on the trade's checks, which counted these.
+            release_plan = _trade_release_plan(details, val_ctx["bios"], txn_date)
+
+            # Each release is its own transaction and isn't undone with the trade, so
+            # a trade that can't go through is refused before any of them.
+            _normalize_trade_assets(details)
+            if any(kind == "before" for _, _, kind in release_plan):
+                problems = _trade_ownership_problems_now(details)
+                if problems:
+                    raise HTTPException(status_code=422, detail=problems[0])
+            for slug in (slug for _, slug, kind in release_plan if kind == "before"):
+                before.append(release_under_lock(
                     ReleaseDetails(player=slug), txn_date, info,
-                    description=f"Released {label} trade {txn_id}" + (f" ({description})" if description else ""),
-                    force_warnings_only=True, relay_to_roster_log=relay_to_roster_log)
-                for _, slug, k in release_plan if k == kind]
+                    description=_release_note("before"), force_warnings_only=True))
 
-    # Each release is its own transaction and isn't undone with the trade, so
-    # a trade that can't go through is refused before any of them.
-    _normalize_trade_assets(details)
-    if any(kind == "before" for _, _, kind in release_plan):
-        problems = _trade_ownership_problems_now(details)
-        if problems:
-            raise HTTPException(status_code=422, detail=problems[0])
-    release_txns = _apply_trade_releases("before", "before")
-
-    trade_teams = {t for x in details.transfers for t in (x.from_team, x.to_team)}
-    with _txn_lock, _picks_lock, _all_or_nothing(trade_teams):
-        _describe_pick_claims(details)
-        teams = _apply_trade(details, txn_date, info, txn_id=txn_id)
-        stored_details = details.model_dump()
-        stored_details["teams"] = teams
-        forced_checks = [c.check for c in failed] if (failed and (force or force_warnings_only)) else None
-        if forced_checks:
-            stored_details["_forced_checks"] = forced_checks
-        txn = {
-            "id": txn_id,
-            "type": "trade",
-            "date": txn_date,
-            "created_by": info.get("name", "unknown"),
-            "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "description": description,
-            "details": stored_details,
-        }
-        _append_transaction(txn)
+            trade_teams = {t for x in details.transfers for t in (x.from_team, x.to_team)}
+            with _picks_lock, _all_or_nothing(trade_teams):
+                _describe_pick_claims(details)
+                teams = _apply_trade(details, txn_date, info, txn_id=txn_id)
+                stored_details = details.model_dump()
+                stored_details["teams"] = teams
+                forced_checks = [c.check for c in failed] if (failed and (force or force_warnings_only)) else None
+                if forced_checks:
+                    stored_details["_forced_checks"] = forced_checks
+                txn = {
+                    "id": txn_id,
+                    "type": "trade",
+                    "date": txn_date,
+                    "created_by": info.get("name", "unknown"),
+                    "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "description": description,
+                    "details": stored_details,
+                }
+                _append_transaction(txn)
+    finally:
+        # Even if the trade then failed: a release isn't undone with it.
+        for rel, rel_forced in before:
+            announce_release(rel, rel_forced, relay_to_roster_log=relay_to_roster_log)
 
     notify_transaction(txn, forced_checks, relay_to_roster_log=relay_to_roster_log)
 
-    release_txns += _apply_trade_releases("after", "after")
+    release_txns = [rel for rel, _ in before]
+    release_txns += [apply_release(ReleaseDetails(player=slug), txn_date, info,
+                                   description=_release_note("after"), force_warnings_only=True,
+                                   relay_to_roster_log=relay_to_roster_log)
+                     for _, slug, kind in release_plan if kind == "after"]
     if release_txns:
         txn = {**txn, "release_txn_ids": [r["id"] for r in release_txns]}
     return txn
@@ -7966,26 +8090,26 @@ def create_transaction(body: TransactionIn, info: dict = Depends(require_role("r
         return apply_release(parsed_details, body.date, info, description=body.description,
                              force=body.force, relay_to_roster_log=body.relay_to_roster_log)
 
-    _val_ctx = {
-        "bios":        load_player_bios(),
-        "team_state":  load_team_state(),
-        "cap_levels":  json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {},
-        "cur_season":  _season_for_date(body.date),
-        "txn_date":    body.date,
-        "trade_exceptions": load_trade_exceptions(),
-    }
-    checks = _run_validation(body.type, parsed_details, _val_ctx)
-    failed = [c for c in checks if not c.passed]
-
-    if failed and not body.force:
-        raise HTTPException(status_code=422, detail={
-            "validation": True,
-            "checks": [c.model_dump() for c in checks],
-            "can_force": True,
-        })
-
-    txn_id = secrets.token_hex(8)
     with _txn_lock:
+        _val_ctx = {
+            "bios":        load_player_bios(),
+            "team_state":  load_team_state(),
+            "cap_levels":  json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {},
+            "cur_season":  _season_for_date(body.date),
+            "txn_date":    body.date,
+            "trade_exceptions": load_trade_exceptions(),
+        }
+        checks = _run_validation(body.type, parsed_details, _val_ctx)
+        failed = [c for c in checks if not c.passed]
+
+        if failed and not body.force:
+            raise HTTPException(status_code=422, detail={
+                "validation": True,
+                "checks": [c.model_dump() for c in checks],
+                "can_force": True,
+            })
+
+        txn_id = secrets.token_hex(8)
         details = parsed_details
         if body.type == "pick":
             _apply_pick(details, body.date, info)
@@ -8801,37 +8925,37 @@ def self_qualifying_offer(body: SelfQualifyingOfferIn, info: dict = Depends(get_
     (§ 3.1). Same three properties as `self_renounce`: the team comes from the
     player's roster row, never the caller; no force; the date is the server's.
     No `amount` override either — an owner gets the formula's figure."""
-    bios = load_player_bios()
-    if body.player not in bios:
-        raise HTTPException(status_code=404, detail=f"Unknown player '{body.player}'.")
-    team = _build_team_map().get(body.player)
-    if not team:
-        raise HTTPException(status_code=422, detail=f"{body.player!r} is not on any roster.")
-    if not is_front_office(info, team):
-        raise HTTPException(status_code=403,
-                            detail=f"Only {team}'s front office can make {team}'s qualifying offers.")
-
-    txn_date = league_today_str()
-    details = QualifyingOfferDetails(player=body.player, action=body.action)
-    ctx = {
-        "bios":       bios,
-        "team_state": load_team_state(),
-        "cap_levels": json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {},
-        "cur_season": _season_for_date(txn_date),
-        "txn_date":   txn_date,
-        "trade_exceptions": load_trade_exceptions(),
-    }
-    checks = _validate_qualifying_offer(details, ctx)
-    if any(not c.passed and c.level == "error" for c in checks):
-        raise HTTPException(status_code=422, detail={
-            "validation": True,
-            "checks": [c.model_dump() for c in checks],
-            "can_force": False,
-        })
-
-    txn_id = secrets.token_hex(8)
-    name = _display_name(bios[body.player].get("name") or body.player)
     with _txn_lock:
+        bios = load_player_bios()
+        if body.player not in bios:
+            raise HTTPException(status_code=404, detail=f"Unknown player '{body.player}'.")
+        team = _build_team_map().get(body.player)
+        if not team:
+            raise HTTPException(status_code=422, detail=f"{body.player!r} is not on any roster.")
+        if not is_front_office(info, team):
+            raise HTTPException(status_code=403,
+                                detail=f"Only {team}'s front office can make {team}'s qualifying offers.")
+
+        txn_date = league_today_str()
+        details = QualifyingOfferDetails(player=body.player, action=body.action)
+        ctx = {
+            "bios":       bios,
+            "team_state": load_team_state(),
+            "cap_levels": json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {},
+            "cur_season": _season_for_date(txn_date),
+            "txn_date":   txn_date,
+            "trade_exceptions": load_trade_exceptions(),
+        }
+        checks = _validate_qualifying_offer(details, ctx)
+        if any(not c.passed and c.level == "error" for c in checks):
+            raise HTTPException(status_code=422, detail={
+                "validation": True,
+                "checks": [c.model_dump() for c in checks],
+                "can_force": False,
+            })
+
+        txn_id = secrets.token_hex(8)
+        name = _display_name(bios[body.player].get("name") or body.player)
         applied_team, season, rec = _apply_qualifying_offer(details, txn_date, info, txn_id=txn_id)
         verb = "extend" if body.action == "extend" else "withdraw"
         txn = {
@@ -8879,39 +9003,39 @@ def self_renounce(body: SelfRenounceIn, info: dict = Depends(get_token_info)):
     through the same code the office path uses.
     """
     player = body.player
-    bios = load_player_bios()
-    if player not in bios:
-        raise HTTPException(status_code=404, detail=f"Unknown player '{player}'.")
-
-    team = _build_team_map().get(player)
-    if not team:
-        raise HTTPException(status_code=422, detail=f"{player!r} is not on any roster.")
-    if not is_front_office(info, team):
-        raise HTTPException(
-            status_code=403,
-            detail=f"Only {team}'s front office can renounce {team} players.",
-        )
-
-    txn_date = league_today_str()
-    details = RenounceDetails(player=player)
-    ctx = {
-        "bios":       bios,
-        "team_state": load_team_state(),
-        "cap_levels": json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {},
-        "cur_season": _season_for_date(txn_date),
-        "txn_date":   txn_date,
-        "trade_exceptions": load_trade_exceptions(),
-    }
-    checks = _validate_renounce(details, ctx)
-    if any(not c.passed and c.level == "error" for c in checks):
-        raise HTTPException(status_code=422, detail={
-            "validation": True,
-            "checks": [c.model_dump() for c in checks],
-            "can_force": False,
-        })
-
-    txn_id = secrets.token_hex(8)
     with _txn_lock:
+        bios = load_player_bios()
+        if player not in bios:
+            raise HTTPException(status_code=404, detail=f"Unknown player '{player}'.")
+
+        team = _build_team_map().get(player)
+        if not team:
+            raise HTTPException(status_code=422, detail=f"{player!r} is not on any roster.")
+        if not is_front_office(info, team):
+            raise HTTPException(
+                status_code=403,
+                detail=f"Only {team}'s front office can renounce {team} players.",
+            )
+
+        txn_date = league_today_str()
+        details = RenounceDetails(player=player)
+        ctx = {
+            "bios":       bios,
+            "team_state": load_team_state(),
+            "cap_levels": json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {},
+            "cur_season": _season_for_date(txn_date),
+            "txn_date":   txn_date,
+            "trade_exceptions": load_trade_exceptions(),
+        }
+        checks = _validate_renounce(details, ctx)
+        if any(not c.passed and c.level == "error" for c in checks):
+            raise HTTPException(status_code=422, detail={
+                "validation": True,
+                "checks": [c.model_dump() for c in checks],
+                "can_force": False,
+            })
+
+        txn_id = secrets.token_hex(8)
         applied_team, snapshot = _apply_renounce(details, txn_date, info)
         txn = {
             "id": txn_id,
@@ -8958,52 +9082,52 @@ def self_option(body: SelfOptionIn, info: dict = Depends(get_token_info)):
     if body.cap_hold_type not in (None, "UFA", "RFA"):
         raise HTTPException(status_code=422, detail="cap_hold_type must be UFA or RFA")
 
-    bios = load_player_bios()
-    if player not in bios:
-        raise HTTPException(status_code=404, detail=f"Unknown player '{player}'.")
-
-    team = _build_team_map().get(player)
-    if not team:
-        raise HTTPException(status_code=422, detail=f"{player!r} is not on any roster.")
-    if not is_front_office(info, team):
-        raise HTTPException(
-            status_code=403,
-            detail=f"Only {team}'s front office can act on {team} players.",
-        )
-
-    holds = bios[player].get("cap_holds") or {}
-    team_opt_years = sorted((yr for yr, typ in holds.items() if typ == "TEAM_OPT"), key=_season_start)
-    if not team_opt_years:
-        if any(typ == "PLAYER_OPT" for typ in holds.values()):
-            raise HTTPException(
-                status_code=422,
-                detail=f"{player!r} has a PLAYER_OPT, not a TEAM_OPT — that decision belongs to PDC (§ 6.1).",
-            )
-        raise HTTPException(status_code=422, detail=f"{player!r} has no team option on file.")
-    year = team_opt_years[0]
-
-    txn_date = league_today_str()
-    details = OptionDetails(player=player, decision=body.decision, option_type="TEAM_OPT",
-                            year=year, cap_hold_type=body.cap_hold_type,
-                            eaps_assumption=body.eaps_assumption)
-    ctx = {
-        "bios":       bios,
-        "team_state": load_team_state(),
-        "cap_levels": json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {},
-        "cur_season": _season_for_date(txn_date),
-        "txn_date":   txn_date,
-        "trade_exceptions": load_trade_exceptions(),
-    }
-    checks = _validate_option(details, ctx)
-    if any(not c.passed and c.level == "error" for c in checks):
-        raise HTTPException(status_code=422, detail={
-            "validation": True,
-            "checks": [c.model_dump() for c in checks],
-            "can_force": False,
-        })
-
-    txn_id = secrets.token_hex(8)
     with _txn_lock:
+        bios = load_player_bios()
+        if player not in bios:
+            raise HTTPException(status_code=404, detail=f"Unknown player '{player}'.")
+
+        team = _build_team_map().get(player)
+        if not team:
+            raise HTTPException(status_code=422, detail=f"{player!r} is not on any roster.")
+        if not is_front_office(info, team):
+            raise HTTPException(
+                status_code=403,
+                detail=f"Only {team}'s front office can act on {team} players.",
+            )
+
+        holds = bios[player].get("cap_holds") or {}
+        team_opt_years = sorted((yr for yr, typ in holds.items() if typ == "TEAM_OPT"), key=_season_start)
+        if not team_opt_years:
+            if any(typ == "PLAYER_OPT" for typ in holds.values()):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"{player!r} has a PLAYER_OPT, not a TEAM_OPT — that decision belongs to PDC (§ 6.1).",
+                )
+            raise HTTPException(status_code=422, detail=f"{player!r} has no team option on file.")
+        year = team_opt_years[0]
+
+        txn_date = league_today_str()
+        details = OptionDetails(player=player, decision=body.decision, option_type="TEAM_OPT",
+                                year=year, cap_hold_type=body.cap_hold_type,
+                                eaps_assumption=body.eaps_assumption)
+        ctx = {
+            "bios":       bios,
+            "team_state": load_team_state(),
+            "cap_levels": json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {},
+            "cur_season": _season_for_date(txn_date),
+            "txn_date":   txn_date,
+            "trade_exceptions": load_trade_exceptions(),
+        }
+        checks = _validate_option(details, ctx)
+        if any(not c.passed and c.level == "error" for c in checks):
+            raise HTTPException(status_code=422, detail={
+                "validation": True,
+                "checks": [c.model_dump() for c in checks],
+                "can_force": False,
+            })
+
+        txn_id = secrets.token_hex(8)
         applied_team = _apply_option(details, info)
         txn = {
             "id": txn_id,
@@ -9052,39 +9176,39 @@ def self_release(body: SelfReleaseIn, info: dict = Depends(get_token_info)):
     `create_transaction`'s release branch does.
     """
     player = body.player
-    bios = load_player_bios()
-    if player not in bios:
-        raise HTTPException(status_code=404, detail=f"Unknown player '{player}'.")
-
-    team = _build_team_map().get(player)
-    if not team:
-        raise HTTPException(status_code=422, detail=f"{player!r} is not on any roster.")
-    if not is_front_office(info, team):
-        raise HTTPException(
-            status_code=403,
-            detail=f"Only {team}'s front office can release {team} players.",
-        )
-
-    txn_date = league_today_str()
-    details = ReleaseDetails(player=player, stretch_years=body.stretch_years)
-    ctx = {
-        "bios":       bios,
-        "team_state": load_team_state(),
-        "cap_levels": json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {},
-        "cur_season": _season_for_date(txn_date),
-        "txn_date":   txn_date,
-        "trade_exceptions": load_trade_exceptions(),
-    }
-    checks = _validate_release(details, ctx)
-    if any(not c.passed and c.level == "error" for c in checks):
-        raise HTTPException(status_code=422, detail={
-            "validation": True,
-            "checks": [c.model_dump() for c in checks],
-            "can_force": False,
-        })
-
-    txn_id = secrets.token_hex(8)
     with _txn_lock:
+        bios = load_player_bios()
+        if player not in bios:
+            raise HTTPException(status_code=404, detail=f"Unknown player '{player}'.")
+
+        team = _build_team_map().get(player)
+        if not team:
+            raise HTTPException(status_code=422, detail=f"{player!r} is not on any roster.")
+        if not is_front_office(info, team):
+            raise HTTPException(
+                status_code=403,
+                detail=f"Only {team}'s front office can release {team} players.",
+            )
+
+        txn_date = league_today_str()
+        details = ReleaseDetails(player=player, stretch_years=body.stretch_years)
+        ctx = {
+            "bios":       bios,
+            "team_state": load_team_state(),
+            "cap_levels": json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {},
+            "cur_season": _season_for_date(txn_date),
+            "txn_date":   txn_date,
+            "trade_exceptions": load_trade_exceptions(),
+        }
+        checks = _validate_release(details, ctx)
+        if any(not c.passed and c.level == "error" for c in checks):
+            raise HTTPException(status_code=422, detail={
+                "validation": True,
+                "checks": [c.model_dump() for c in checks],
+                "can_force": False,
+            })
+
+        txn_id = secrets.token_hex(8)
         applied_team, dead_cap, terminated_salary, snapshot = _apply_release(details, txn_date, info)
         txn = {
             "id": txn_id,
@@ -9173,50 +9297,50 @@ def self_convert_twoway(body: SelfConvertTwoWayIn, info: dict = Depends(get_toke
     error is always fatal; the date is server-stamped.
     """
     player = body.player
-    bios = load_player_bios()
-    if player not in bios:
-        raise HTTPException(status_code=404, detail=f"Unknown player '{player}'.")
-
-    team = _build_team_map().get(player)
-    if not team:
-        raise HTTPException(status_code=422, detail=f"{player!r} is not on any roster.")
-    if not is_front_office(info, team):
-        raise HTTPException(
-            status_code=403,
-            detail=f"Only {team}'s front office can act on {team} players.",
-        )
-
-    bio = bios[player]
-    txn_date = league_today_str()
-    cap_levels = json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {}
-    cur_season = _season_for_date(txn_date)
-    salaries = _self_convert_twoway_contract(bio, player, cap_levels, cur_season)
-    cap_holds = _self_convert_twoway_holds(bio, salaries, body.year2)
-
-    details = ConvertTwoWayDetails(
-        player=player,
-        contract=ContractIn(type="player", salaries=salaries, cap_holds=cap_holds,
-                            guarantee_dates=_self_convert_twoway_guarantee_dates(cap_holds)),
-        signing_method="minimum",
-    )
-    ctx = {
-        "bios":       bios,
-        "team_state": load_team_state(),
-        "cap_levels": cap_levels,
-        "cur_season": cur_season,
-        "txn_date":   txn_date,
-        "trade_exceptions": load_trade_exceptions(),
-    }
-    checks = _validate_convert_twoway(details, ctx)
-    if any(not c.passed and c.level == "error" for c in checks):
-        raise HTTPException(status_code=422, detail={
-            "validation": True,
-            "checks": [c.model_dump() for c in checks],
-            "can_force": False,
-        })
-
-    txn_id = secrets.token_hex(8)
     with _txn_lock:
+        bios = load_player_bios()
+        if player not in bios:
+            raise HTTPException(status_code=404, detail=f"Unknown player '{player}'.")
+
+        team = _build_team_map().get(player)
+        if not team:
+            raise HTTPException(status_code=422, detail=f"{player!r} is not on any roster.")
+        if not is_front_office(info, team):
+            raise HTTPException(
+                status_code=403,
+                detail=f"Only {team}'s front office can act on {team} players.",
+            )
+
+        bio = bios[player]
+        txn_date = league_today_str()
+        cap_levels = json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {}
+        cur_season = _season_for_date(txn_date)
+        salaries = _self_convert_twoway_contract(bio, player, cap_levels, cur_season)
+        cap_holds = _self_convert_twoway_holds(bio, salaries, body.year2)
+
+        details = ConvertTwoWayDetails(
+            player=player,
+            contract=ContractIn(type="player", salaries=salaries, cap_holds=cap_holds,
+                                guarantee_dates=_self_convert_twoway_guarantee_dates(cap_holds)),
+            signing_method="minimum",
+        )
+        ctx = {
+            "bios":       bios,
+            "team_state": load_team_state(),
+            "cap_levels": cap_levels,
+            "cur_season": cur_season,
+            "txn_date":   txn_date,
+            "trade_exceptions": load_trade_exceptions(),
+        }
+        checks = _validate_convert_twoway(details, ctx)
+        if any(not c.passed and c.level == "error" for c in checks):
+            raise HTTPException(status_code=422, detail={
+                "validation": True,
+                "checks": [c.model_dump() for c in checks],
+                "can_force": False,
+            })
+
+        txn_id = secrets.token_hex(8)
         applied_team = _apply_convert_twoway(details, txn_date, info, txn_id=txn_id)
         txn = {
             "id": txn_id,
@@ -9311,43 +9435,43 @@ def self_sign_pick(body: SelfSignPickIn, info: dict = Depends(get_token_info)):
     error is always fatal; the date is server-stamped.
     """
     player = body.player
-    bios = load_player_bios()
-    if player not in bios:
-        raise HTTPException(status_code=404, detail=f"Unknown player '{player}'.")
-
-    team = _build_team_map().get(player)
-    if not team:
-        raise HTTPException(status_code=422, detail=f"{player!r} is not on any roster.")
-    if not is_front_office(info, team):
-        raise HTTPException(
-            status_code=403,
-            detail=f"Only {team}'s front office can act on {team} players.",
-        )
-
-    bio = bios[player]
-    scale = _self_sign_pick_contract(bio, player)
-
-    txn_date = league_today_str()
-    details = SignPickDetails(player=player, contract=ContractIn(
-        type="player", salaries=scale["salaries"], cap_holds=scale["cap_holds"]))
-    ctx = {
-        "bios":       bios,
-        "team_state": load_team_state(),
-        "cap_levels": json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {},
-        "cur_season": _season_for_date(txn_date),
-        "txn_date":   txn_date,
-        "trade_exceptions": load_trade_exceptions(),
-    }
-    checks = _validate_sign_pick(details, ctx)
-    if any(not c.passed and c.level == "error" for c in checks):
-        raise HTTPException(status_code=422, detail={
-            "validation": True,
-            "checks": [c.model_dump() for c in checks],
-            "can_force": False,
-        })
-
-    txn_id = secrets.token_hex(8)
     with _txn_lock:
+        bios = load_player_bios()
+        if player not in bios:
+            raise HTTPException(status_code=404, detail=f"Unknown player '{player}'.")
+
+        team = _build_team_map().get(player)
+        if not team:
+            raise HTTPException(status_code=422, detail=f"{player!r} is not on any roster.")
+        if not is_front_office(info, team):
+            raise HTTPException(
+                status_code=403,
+                detail=f"Only {team}'s front office can act on {team} players.",
+            )
+
+        bio = bios[player]
+        scale = _self_sign_pick_contract(bio, player)
+
+        txn_date = league_today_str()
+        details = SignPickDetails(player=player, contract=ContractIn(
+            type="player", salaries=scale["salaries"], cap_holds=scale["cap_holds"]))
+        ctx = {
+            "bios":       bios,
+            "team_state": load_team_state(),
+            "cap_levels": json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {},
+            "cur_season": _season_for_date(txn_date),
+            "txn_date":   txn_date,
+            "trade_exceptions": load_trade_exceptions(),
+        }
+        checks = _validate_sign_pick(details, ctx)
+        if any(not c.passed and c.level == "error" for c in checks):
+            raise HTTPException(status_code=422, detail={
+                "validation": True,
+                "checks": [c.model_dump() for c in checks],
+                "can_force": False,
+            })
+
+        txn_id = secrets.token_hex(8)
         applied_team = _apply_sign_pick(details, txn_date, info, txn_id=txn_id)
         txn = {
             "id": txn_id,
@@ -9384,39 +9508,39 @@ def self_stash(body: SelfStashIn, info: dict = Depends(get_token_info)):
     always fatal; the date is server-stamped.
     """
     player = body.player
-    bios = load_player_bios()
-    if player not in bios:
-        raise HTTPException(status_code=404, detail=f"Unknown player '{player}'.")
-
-    team = _build_team_map().get(player)
-    if not team:
-        raise HTTPException(status_code=422, detail=f"{player!r} is not on any roster.")
-    if not is_front_office(info, team):
-        raise HTTPException(
-            status_code=403,
-            detail=f"Only {team}'s front office can act on {team} players.",
-        )
-
-    txn_date = league_today_str()
-    details = StashDetails(player=player, basis=body.basis, note=body.note)
-    ctx = {
-        "bios":       bios,
-        "team_state": load_team_state(),
-        "cap_levels": json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {},
-        "cur_season": _season_for_date(txn_date),
-        "txn_date":   txn_date,
-        "trade_exceptions": load_trade_exceptions(),
-    }
-    checks = _validate_stash(details, ctx)
-    if any(not c.passed and c.level == "error" for c in checks):
-        raise HTTPException(status_code=422, detail={
-            "validation": True,
-            "checks": [c.model_dump() for c in checks],
-            "can_force": False,
-        })
-
-    txn_id = secrets.token_hex(8)
     with _txn_lock:
+        bios = load_player_bios()
+        if player not in bios:
+            raise HTTPException(status_code=404, detail=f"Unknown player '{player}'.")
+
+        team = _build_team_map().get(player)
+        if not team:
+            raise HTTPException(status_code=422, detail=f"{player!r} is not on any roster.")
+        if not is_front_office(info, team):
+            raise HTTPException(
+                status_code=403,
+                detail=f"Only {team}'s front office can act on {team} players.",
+            )
+
+        txn_date = league_today_str()
+        details = StashDetails(player=player, basis=body.basis, note=body.note)
+        ctx = {
+            "bios":       bios,
+            "team_state": load_team_state(),
+            "cap_levels": json.loads(CAP_LEVELS_FILE.read_text()) if CAP_LEVELS_FILE.exists() else {},
+            "cur_season": _season_for_date(txn_date),
+            "txn_date":   txn_date,
+            "trade_exceptions": load_trade_exceptions(),
+        }
+        checks = _validate_stash(details, ctx)
+        if any(not c.passed and c.level == "error" for c in checks):
+            raise HTTPException(status_code=422, detail={
+                "validation": True,
+                "checks": [c.model_dump() for c in checks],
+                "can_force": False,
+            })
+
+        txn_id = secrets.token_hex(8)
         applied_team = _apply_stash(details, txn_date, info, txn_id=txn_id)
         txn = {
             "id": txn_id,

@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from .auth import get_token_info, load_members, save_members
+from .auth import _members_lock, get_token_info, load_members, save_members
 from .storage import log_write
 
 router = APIRouter()
@@ -159,7 +159,7 @@ def unlock_theme(theme_id: str, info: dict = Depends(get_token_info)):
     # One lock across the whole operation: the check for "already owned" and
     # the charge have to be atomic, or a double-clicked button pays twice for
     # the same theme.
-    with _themes_lock:
+    with _themes_lock, _members_lock:
         members = load_members()
         if name not in members:
             raise HTTPException(status_code=404, detail="Member not found")

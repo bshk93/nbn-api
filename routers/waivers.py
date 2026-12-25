@@ -716,48 +716,48 @@ def submit_waiver_claim(txn_id: str, body: WaiverClaimDetails, info: dict = Depe
         raise HTTPException(status_code=403, detail=f"'{team.lower()}' role required")
 
     _sweep_waivers()
-    txns = _load_transactions()
-    release_txn = _find_release(txn_id, txns)
-    if release_txn is None:
-        raise HTTPException(status_code=404, detail="No such release")
-    if release_txn["details"].get("team") == team:
-        raise HTTPException(status_code=422, detail="A team may not claim a player it just released")
-    deadline = _waiver_deadline(release_txn)
-    if _is_waiver_resolved(txn_id, txns) or not deadline or datetime.now(timezone.utc) >= deadline:
-        raise HTTPException(status_code=422, detail="This waiver window has closed")
-
-    existing = _waiver_claims_for(txn_id, txns)
-    if any(c["team"] == team for c in existing):
-        raise HTTPException(status_code=409, detail=f"{team} already has a claim on file for this player")
-
-    claim = {"team": team, "signing_method": body.signing_method, "eaps_assumption": body.eaps_assumption,
-             "releases": body.releases}
-    clash = _release_named_elsewhere(team, body.releases)
-    if clash:
-        raise HTTPException(status_code=422, detail=clash)
-    ctx = _val_ctx(release_txn["date"])
-    checks = _validate_waiver_claim(claim, release_txn, ctx)
-    failed = [c for c in checks if not c.passed]
-    if failed:
-        raise HTTPException(status_code=422, detail={
-            "validation": True, "checks": [c.model_dump() for c in checks],
-        })
-
-    txn = {
-        "id": secrets.token_hex(8),
-        "type": "waiver_claim",
-        "date": release_txn["date"],
-        "created_by": info.get("name", "unknown"),
-        "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "description": "",
-        "details": {
-            "released_txn_id": txn_id, "player": release_txn["details"]["player"],
-            "team": team, "signing_method": body.signing_method,
-            "eaps_assumption": body.eaps_assumption,
-            "releases": body.releases,
-        },
-    }
     with _txn_lock:
+        txns = _load_transactions()
+        release_txn = _find_release(txn_id, txns)
+        if release_txn is None:
+            raise HTTPException(status_code=404, detail="No such release")
+        if release_txn["details"].get("team") == team:
+            raise HTTPException(status_code=422, detail="A team may not claim a player it just released")
+        deadline = _waiver_deadline(release_txn)
+        if _is_waiver_resolved(txn_id, txns) or not deadline or datetime.now(timezone.utc) >= deadline:
+            raise HTTPException(status_code=422, detail="This waiver window has closed")
+
+        existing = _waiver_claims_for(txn_id, txns)
+        if any(c["team"] == team for c in existing):
+            raise HTTPException(status_code=409, detail=f"{team} already has a claim on file for this player")
+
+        claim = {"team": team, "signing_method": body.signing_method, "eaps_assumption": body.eaps_assumption,
+                 "releases": body.releases}
+        clash = _release_named_elsewhere(team, body.releases)
+        if clash:
+            raise HTTPException(status_code=422, detail=clash)
+        ctx = _val_ctx(release_txn["date"])
+        checks = _validate_waiver_claim(claim, release_txn, ctx)
+        failed = [c for c in checks if not c.passed]
+        if failed:
+            raise HTTPException(status_code=422, detail={
+                "validation": True, "checks": [c.model_dump() for c in checks],
+            })
+
+        txn = {
+            "id": secrets.token_hex(8),
+            "type": "waiver_claim",
+            "date": release_txn["date"],
+            "created_by": info.get("name", "unknown"),
+            "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "description": "",
+            "details": {
+                "released_txn_id": txn_id, "player": release_txn["details"]["player"],
+                "team": team, "signing_method": body.signing_method,
+                "eaps_assumption": body.eaps_assumption,
+                "releases": body.releases,
+            },
+        }
         _append_transaction(txn)
     from . import waiver_notify
     waiver_notify.notify_claim_submitted(release_txn["details"]["player"], team, body.signing_method)
@@ -770,28 +770,28 @@ def withdraw_waiver_claim(txn_id: str, team: str, info: dict = Depends(get_token
     if not (has_role(info, "admin") or has_role(info, team.lower())):
         raise HTTPException(status_code=403, detail=f"'{team.lower()}' role required")
 
-    txns = _load_transactions()
-    release_txn = _find_release(txn_id, txns)
-    if release_txn is None:
-        raise HTTPException(status_code=404, detail="No such release")
-    deadline = _waiver_deadline(release_txn)
-    if _is_waiver_resolved(txn_id, txns) or not deadline or datetime.now(timezone.utc) >= deadline:
-        raise HTTPException(status_code=422, detail="This waiver window has closed")
-
-    claim = next((c for c in _waiver_claims_for(txn_id, txns) if c["team"] == team), None)
-    if claim is None:
-        raise HTTPException(status_code=404, detail=f"{team} has no claim on file for this player")
-
-    txn = {
-        "id": secrets.token_hex(8),
-        "type": "waiver_claim_withdraw",
-        "date": release_txn["date"],
-        "created_by": info.get("name", "unknown"),
-        "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "description": "",
-        "details": {"claim_txn_id": claim["txn_id"], "released_txn_id": txn_id, "team": team},
-    }
     with _txn_lock:
+        txns = _load_transactions()
+        release_txn = _find_release(txn_id, txns)
+        if release_txn is None:
+            raise HTTPException(status_code=404, detail="No such release")
+        deadline = _waiver_deadline(release_txn)
+        if _is_waiver_resolved(txn_id, txns) or not deadline or datetime.now(timezone.utc) >= deadline:
+            raise HTTPException(status_code=422, detail="This waiver window has closed")
+
+        claim = next((c for c in _waiver_claims_for(txn_id, txns) if c["team"] == team), None)
+        if claim is None:
+            raise HTTPException(status_code=404, detail=f"{team} has no claim on file for this player")
+
+        txn = {
+            "id": secrets.token_hex(8),
+            "type": "waiver_claim_withdraw",
+            "date": release_txn["date"],
+            "created_by": info.get("name", "unknown"),
+            "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "description": "",
+            "details": {"claim_txn_id": claim["txn_id"], "released_txn_id": txn_id, "team": team},
+        }
         _append_transaction(txn)
     return txn
 

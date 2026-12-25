@@ -140,6 +140,20 @@ check("a June NTMLE absorption caps 27-28", cap_of(st, "27-28") == "first_apron"
 check("...and spends 26-27's exception", st["ATL"]["26-27"]["mle_used"] == 5 * M
       and not st["ATL"]["27-28"].get("mle_used"))
 
+print("\n§ 4.3 in a split trade: only the salary the exception didn't pay for")
+split = dict(exceptions={"ATL": "tmle"}, exception_players={"ATL": ["in1"]})
+_, st = run([10 * M], [15 * M, 5 * M], 180 * M, **split)
+check("the matched part is over + $250K: First Apron", cap_of(st) == "first_apron")
+_, st = run([10 * M], [10 * M, 5 * M], 180 * M, **split)
+check("the matched part isn't: only the TMLE's Second Apron cap", cap_of(st) == "second_apron")
+_, st = run([], [5 * M], 180 * M, exceptions={"ATL": "tmle"})
+check("an exception that paid for everything sets no First Apron cap", cap_of(st) == "second_apron")
+_, st = run([10 * M], [15 * M], 180 * M, exceptions={"ATL": None})
+check("an exception left blank isn't one", cap_of(st) == "first_apron")
+tpe = T.TradeIn(transfers=[], tpe_usage={"ATL": "x"})
+check("a TPE triggers nothing (§ 4.1a)",
+      T._apron1_trigger_incoming(tpe, "ATL", 15 * M, {}, {}, "26-27") == 0)
+
 print("\n" + "=" * 40)
 print(f"FAILED ({len(FAILS)}): {FAILS}" if FAILS else "ALL PASS")
 sys.exit(1 if FAILS else 0)

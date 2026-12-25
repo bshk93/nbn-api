@@ -19,6 +19,10 @@ from .storage import _load_json, _save_json, log_write
 from .league_time import league_today_str
 
 _seen_lock = threading.Lock()
+# Held across every load-change-save of members.json, in this module and the
+# others that write it, so two saves at once can't drop one of them. Not
+# reentrant: nothing called while holding it may take it again.
+_members_lock = threading.Lock()
 _SEEN_MAX = 20  # max unique values stored per member per field
 
 
@@ -485,44 +489,47 @@ def create_token(body: TokenCreate, info: dict = Depends(require_admin)):
     invalid = [r for r in body.roles if r not in VALID_ROLES]
     if invalid:
         raise HTTPException(status_code=422, detail=f"Invalid roles: {invalid}")
-    members = load_members()
-    if body.name in members:
-        if not members[body.name].get("token"):
-            members[body.name]["token"] = secrets.token_hex(32)
-        members[body.name]["roles"] = body.roles
-        token = members[body.name]["token"]
-    else:
-        token = secrets.token_hex(32)
-        members[body.name] = {"token": token, "roles": body.roles, "tenures": []}
-    save_members(members)
+    with _members_lock:
+        members = load_members()
+        if body.name in members:
+            if not members[body.name].get("token"):
+                members[body.name]["token"] = secrets.token_hex(32)
+            members[body.name]["roles"] = body.roles
+            token = members[body.name]["token"]
+        else:
+            token = secrets.token_hex(32)
+            members[body.name] = {"token": token, "roles": body.roles, "tenures": []}
+        save_members(members)
     log_write(info, f"POST tokens — upserted member {body.name!r} roles={body.roles}")
     return {"token": token, "name": body.name, "roles": body.roles}
 
 
 @router.patch("/api/tokens/{token}")
 def update_token(token: str, body: TokenUpdate, info: dict = Depends(require_admin)):
-    members = load_members()
-    target = next((name for name, m in members.items() if m.get("token") == token), None)
-    if not target:
-        raise HTTPException(status_code=404, detail="Token not found")
-    if body.roles is not None:
-        invalid = [r for r in body.roles if r not in VALID_ROLES]
-        if invalid:
-            raise HTTPException(status_code=422, detail=f"Invalid roles: {invalid}")
-        members[target]["roles"] = body.roles
-    save_members(members)
+    with _members_lock:
+        members = load_members()
+        target = next((name for name, m in members.items() if m.get("token") == token), None)
+        if not target:
+            raise HTTPException(status_code=404, detail="Token not found")
+        if body.roles is not None:
+            invalid = [r for r in body.roles if r not in VALID_ROLES]
+            if invalid:
+                raise HTTPException(status_code=422, detail=f"Invalid roles: {invalid}")
+            members[target]["roles"] = body.roles
+        save_members(members)
     log_write(info, f"PATCH tokens — updated {target!r} roles={members[target]['roles']}")
     return {"token": token, "name": target, "roles": members[target]["roles"]}
 
 
 @router.delete("/api/tokens/{token}")
 def delete_token(token: str, info: dict = Depends(require_admin)):
-    members = load_members()
-    target = next((name for name, m in members.items() if m.get("token") == token), None)
-    if not target:
-        raise HTTPException(status_code=404, detail="Token not found")
-    members[target].pop("token", None)
-    save_members(members)
+    with _members_lock:
+        members = load_members()
+        target = next((name for name, m in members.items() if m.get("token") == token), None)
+        if not target:
+            raise HTTPException(status_code=404, detail="Token not found")
+        members[target].pop("token", None)
+        save_members(members)
     dropped = _drop_sessions_for(target)
     log_write(info, f"DELETE tokens — revoked token for {target!r} ({dropped} sessions dropped)")
     return {"ok": True}
@@ -563,16 +570,17 @@ def update_my_profile(body: MemberSelfUpdate, info: dict = Depends(get_token_inf
     if body.dob is not None and body.dob != "":
         if not re.match(r'^\d{4}-\d{2}-\d{2}$', body.dob):
             raise HTTPException(status_code=422, detail="dob must be YYYY-MM-DD or empty string to clear")
-    members = load_members()
-    name = info["name"]
-    if name not in members:
-        raise HTTPException(status_code=404, detail="Member not found")
-    if body.dob is not None:
-        if body.dob == "":
-            members[name].pop("dob", None)
-        else:
-            members[name]["dob"] = body.dob
-    save_members(members)
+    with _members_lock:
+        members = load_members()
+        name = info["name"]
+        if name not in members:
+            raise HTTPException(status_code=404, detail="Member not found")
+        if body.dob is not None:
+            if body.dob == "":
+                members[name].pop("dob", None)
+            else:
+                members[name]["dob"] = body.dob
+        save_members(members)
     log_write(info, f"PATCH members/me/profile — {name!r} updated profile")
     return {"dob": members[name].get("dob")}
 
@@ -592,22 +600,23 @@ def update_my_cosmetics(body: CosmeticsUpdate, info: dict = Depends(get_token_in
 
     new_balance = wallet.debit(name, _COSMETIC_COST, "cosmetic", "Cosmetics update")
 
-    members = load_members()
-    if name not in members:
-        raise HTTPException(status_code=404, detail="Member not found")
-    cosmetics = members[name].get("cosmetics", {})
-    if body.name_color is not None:
-        if body.name_color == "":
-            cosmetics.pop("name_color", None)
-        else:
-            cosmetics["name_color"] = body.name_color
-    if body.status_text is not None:
-        if body.status_text == "":
-            cosmetics.pop("status_text", None)
-        else:
-            cosmetics["status_text"] = body.status_text
-    members[name]["cosmetics"] = cosmetics
-    save_members(members)
+    with _members_lock:
+        members = load_members()
+        if name not in members:
+            raise HTTPException(status_code=404, detail="Member not found")
+        cosmetics = members[name].get("cosmetics", {})
+        if body.name_color is not None:
+            if body.name_color == "":
+                cosmetics.pop("name_color", None)
+            else:
+                cosmetics["name_color"] = body.name_color
+        if body.status_text is not None:
+            if body.status_text == "":
+                cosmetics.pop("status_text", None)
+            else:
+                cosmetics["status_text"] = body.status_text
+        members[name]["cosmetics"] = cosmetics
+        save_members(members)
     log_write(info, f"PATCH members/me/cosmetics — {name!r} updated cosmetics")
     return {"cosmetics": cosmetics, "new_balance": new_balance}
 
@@ -643,11 +652,12 @@ async def upload_my_avatar(info: dict = Depends(get_token_info), file: UploadFil
     out_path = AVATARS_DIR / f"{name}.jpg"
     img.save(out_path, "JPEG", quality=88, optimize=True)
 
-    members = load_members()
-    if name not in members:
-        raise HTTPException(status_code=404, detail="Member not found")
-    members[name]["has_avatar"] = True
-    save_members(members)
+    with _members_lock:
+        members = load_members()
+        if name not in members:
+            raise HTTPException(status_code=404, detail="Member not found")
+        members[name]["has_avatar"] = True
+        save_members(members)
     log_write(info, f"POST members/me/avatar — {name!r} uploaded avatar")
     return {"avatar_url": f"/api/members/{name}/avatar", "new_balance": new_balance}
 
@@ -675,20 +685,21 @@ def create_member(body: MemberCreate, info: dict = Depends(require_admin)):
     name = body.name.strip()
     if not name:
         raise HTTPException(status_code=422, detail="Name cannot be empty")
-    members = load_members()
-    if name in members:
-        raise HTTPException(status_code=409, detail=f"Member '{name}' already exists")
-    invalid = [r for r in body.roles if r not in VALID_ROLES]
-    if invalid:
-        raise HTTPException(status_code=422, detail=f"Invalid roles: {invalid}")
-    for t in body.tenures:
-        if t.team.upper() not in VALID_TEAMS:
-            raise HTTPException(status_code=422, detail=f"Invalid team: {t.team}")
-        if t.position not in VALID_MEMBER_POSITIONS:
-            raise HTTPException(status_code=422, detail=f"Invalid position: {t.position}")
-    token = secrets.token_hex(32)
-    members[name] = {"token": token, "roles": body.roles, "tenures": [t.model_dump() for t in body.tenures]}
-    save_members(members)
+    with _members_lock:
+        members = load_members()
+        if name in members:
+            raise HTTPException(status_code=409, detail=f"Member '{name}' already exists")
+        invalid = [r for r in body.roles if r not in VALID_ROLES]
+        if invalid:
+            raise HTTPException(status_code=422, detail=f"Invalid roles: {invalid}")
+        for t in body.tenures:
+            if t.team.upper() not in VALID_TEAMS:
+                raise HTTPException(status_code=422, detail=f"Invalid team: {t.team}")
+            if t.position not in VALID_MEMBER_POSITIONS:
+                raise HTTPException(status_code=422, detail=f"Invalid position: {t.position}")
+        token = secrets.token_hex(32)
+        members[name] = {"token": token, "roles": body.roles, "tenures": [t.model_dump() for t in body.tenures]}
+        save_members(members)
     # Every member starts with one stream game's worth. A real ledger line,
     # not a default — see routers/wallet.py.
     from . import wallet
@@ -706,29 +717,30 @@ def update_member(name: str, body: MemberUpdate, info: dict = Depends(get_token_
         raise HTTPException(status_code=403, detail="'bod' role required")
     if body.roles is not None and not is_admin:
         raise HTTPException(status_code=403, detail="Only admin can update roles")
-    members = load_members()
-    if name not in members:
-        raise HTTPException(status_code=404, detail=f"Member '{name}' not found")
-    member = members[name]
-    roles_changed = False
-    tenures_changed = False
-    if body.roles is not None:
-        invalid = [r for r in body.roles if r not in VALID_ROLES]
-        if invalid:
-            raise HTTPException(status_code=422, detail=f"Invalid roles: {invalid}")
-        roles_changed = member.get("roles", []) != body.roles
-        member["roles"] = body.roles
-    if body.tenures is not None:
-        for t in body.tenures:
-            if t.team.upper() not in VALID_TEAMS:
-                raise HTTPException(status_code=422, detail=f"Invalid team: {t.team}")
-            if t.position not in VALID_MEMBER_POSITIONS:
-                raise HTTPException(status_code=422, detail=f"Invalid position: {t.position}")
-        new_tenures = [t.model_dump() for t in body.tenures]
-        tenures_changed = member.get("tenures", []) != new_tenures
-        member["tenures"] = new_tenures
-    members[name] = member
-    save_members(members)
+    with _members_lock:
+        members = load_members()
+        if name not in members:
+            raise HTTPException(status_code=404, detail=f"Member '{name}' not found")
+        member = members[name]
+        roles_changed = False
+        tenures_changed = False
+        if body.roles is not None:
+            invalid = [r for r in body.roles if r not in VALID_ROLES]
+            if invalid:
+                raise HTTPException(status_code=422, detail=f"Invalid roles: {invalid}")
+            roles_changed = member.get("roles", []) != body.roles
+            member["roles"] = body.roles
+        if body.tenures is not None:
+            for t in body.tenures:
+                if t.team.upper() not in VALID_TEAMS:
+                    raise HTTPException(status_code=422, detail=f"Invalid team: {t.team}")
+                if t.position not in VALID_MEMBER_POSITIONS:
+                    raise HTTPException(status_code=422, detail=f"Invalid position: {t.position}")
+            new_tenures = [t.model_dump() for t in body.tenures]
+            tenures_changed = member.get("tenures", []) != new_tenures
+            member["tenures"] = new_tenures
+        members[name] = member
+        save_members(members)
     log_write(info, f"PATCH members — updated {name!r}")
     # Local import: inbox.py imports get_token_info from this module at load
     # time, so importing it back at module scope here would be circular.
@@ -744,12 +756,13 @@ def update_member(name: str, body: MemberUpdate, info: dict = Depends(get_token_
 
 @router.post("/api/members/{name}/rotate-token")
 def rotate_member_token(name: str, info: dict = Depends(require_admin)):
-    members = load_members()
-    if name not in members:
-        raise HTTPException(status_code=404, detail=f"Member '{name}' not found")
-    new_token = secrets.token_hex(32)
-    members[name]["token"] = new_token
-    save_members(members)
+    with _members_lock:
+        members = load_members()
+        if name not in members:
+            raise HTTPException(status_code=404, detail=f"Member '{name}' not found")
+        new_token = secrets.token_hex(32)
+        members[name]["token"] = new_token
+        save_members(members)
     # Rotation exists to cut off whoever had the old token; a surviving session
     # cookie would leave them signed in for another 30 days.
     dropped = _drop_sessions_for(name)
@@ -759,11 +772,12 @@ def rotate_member_token(name: str, info: dict = Depends(require_admin)):
 
 @router.delete("/api/members/{name}")
 def delete_member(name: str, info: dict = Depends(require_admin)):
-    members = load_members()
-    if name not in members:
-        raise HTTPException(status_code=404, detail=f"Member '{name}' not found")
-    del members[name]
-    save_members(members)
+    with _members_lock:
+        members = load_members()
+        if name not in members:
+            raise HTTPException(status_code=404, detail=f"Member '{name}' not found")
+        del members[name]
+        save_members(members)
     dropped = _drop_sessions_for(name)
     log_write(info, f"DELETE members — removed {name!r} ({dropped} sessions dropped)")
     return {"ok": True}

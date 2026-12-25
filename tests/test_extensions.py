@@ -21,6 +21,7 @@ real rostered player as an integration smoke check.
 from __future__ import annotations
 
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -325,6 +326,36 @@ def main():
     c = named(checks, "extension_cap_position")
     check("real thresholds set -> a real verdict, not a warning",
           c and c.level == "error" and not c.passed)
+
+    print("\nextension_cap_position: the player is counted once, on the Hard Cap measure")
+    # $180M of teammates, $10M of it a UFA hold, plus the player's own 27-28 entry.
+    # Year 1 is $20M, so the team lands on $190M whatever that entry is.
+    levels = {"27-28": {"cap": 170_000_000, "hard_cap": 195_000_000}}
+    real_dir, real_offer = T.DATA_DIR, T._pending_offer_hold
+    T.DATA_DIR, T._pending_offer_hold = Path(tempfile.mkdtemp()), lambda team, season: 0
+    (T.DATA_DIR / "xxx-roster.csv").write_text("SLUG\np\nmate\nheld\n")
+    try:
+        for label, tag in (("an option year", "TEAM_OPT"), ("a UFA hold", "UFA")):
+            bio, _ = deal("24-25", "26-27", "26-27")
+            bio["salaries"]["27-28"] = "$15,000,000"
+            bio["cap_holds"] = {"27-28": tag}
+            details = T.ExtensionDetails(player="p", team="XXX", kind="veteran", contract=T.ContractIn(
+                type="player", salaries={"27-28": "$20,000,000", "28-29": "$21,000,000"}))
+            pin_ledger((("2024-08-01", "sign", "XXX"),))
+            T._build_team_map = lambda: {"p": "XXX"}
+            ctx = make_ctx(bio, cap_levels=levels)
+            ctx["bios"]["mate"] = {"salaries": {"27-28": "$170,000,000"}}
+            ctx["bios"]["held"] = {"salaries": {"27-28": "$10,000,000"}, "cap_holds": {"27-28": "UFA"}}
+            c = named(T._validate_extension(details, ctx), "extension_cap_position")
+            check(f"replacing {label}: $190M, under the Hard Cap",
+                  c and c.passed and "$190,000,000" in c.message)
+            check("...and the fact sheet shows everyone else's $170M",
+                  T._extension_fact_sheet(details, ctx)["team_salary_first_extended_season"] == 170_000_000)
+            ctx["bios"]["mate"]["salaries"]["27-28"] = "$176,000,000"
+            c = named(T._validate_extension(details, ctx), "extension_cap_position")
+            check("...and $6M more still blocks", c and not c.passed and c.level == "error")
+    finally:
+        T.DATA_DIR, T._pending_offer_hold = real_dir, real_offer
 
     print("\nextension_window: a PO-EXT proposal is judged as of its submission")
     # An expiring veteran (deal ends 26-27), proposed June 20 and voted on

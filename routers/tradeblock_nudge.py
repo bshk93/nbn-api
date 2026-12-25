@@ -100,7 +100,16 @@ def sweep_tradeblock_nudges(today: date | None = None, dry_run: bool = False) ->
 
     if not dry_run:
         if done["stamped"]:
-            rp.save_trading_block(data)
+            # Stamped again on a fresh copy, under the lock every other block
+            # write takes: `data` is from before the notices went out, and a
+            # team may have saved its block since.
+            with rp.trading_block_lock:
+                fresh = rp.load_trading_block()
+                for block in fresh.values():
+                    for e in block.get("players", []):
+                        if not e.get("added_at"):
+                            e["added_at"] = today.isoformat()
+                rp.save_trading_block(fresh)
         if done["nudged"]:
             _save_json(TRADEBLOCK_NUDGES_FILE, sent)
     return done

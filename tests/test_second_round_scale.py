@@ -226,6 +226,30 @@ def main():
     finally:
         tx.CAP_LEVELS_FILE, tx._current_league_year = real
 
+    print("\n§ 7.1: what else a second-rounder may sign, and by when")
+    lo, hi = tier("26-27", "0"), tier("27-28", "1")
+    usd = lambda n: f"${n:,}"
+    shape = lambda sal, **kw: tx._check_second_round_shape(
+        ContractIn(type="player", salaries=sal, **kw), BIO, CAP_LEVELS)
+    n = lambda v: int(str(v).replace("$", "").replace(",", ""))
+    r = shape({"26-27": usd(n(lo)), "27-28": usd(n(hi)), "28-29": "$5,000,000"}, cap_holds={"28-29": "RFA"})
+    check("a two-year minimum passes, its hold season not counted", r and r.passed)
+    r = shape({"26-27": "$5,000,000", "27-28": "$5,250,000"})
+    check("a two-year deal above the minimum is refused", r and not r.passed and r.level == "error")
+    r = shape({"26-27": usd(n(lo))})
+    check("a one-year deal is refused", r and not r.passed and r.level == "error")
+    check("a player with no draft round on file is left to the raise check",
+          tx._check_second_round_shape(ContractIn(type="player", salaries={"26-27": "$1"}), {}, CAP_LEVELS) is None)
+    due = lambda rnd, date, **kw: tx._check_pick_signing_deadline(
+        {"draft_year": 2026, "draft_round": rnd, **kw}, date)
+    check("a first-rounder may sign on August 31", due(1, "2026-08-31").passed)
+    check("...and is flagged, not blocked, on September 1",
+          not due(1, "2026-09-01").passed and due(1, "2026-09-01").level == "warning")
+    check("a second-rounder has until September 6",
+          due(2, "2026-09-06").passed and not due(2, "2026-09-07").passed)
+    check("a stash keeps the rights past it",
+          due(2, "2026-12-01", stash={"basis": "7.4", "date": "2026-08-01"}).passed)
+
     print("\n" + ("=" * 40))
     if FAILS:
         print(f"FAILED: {FAILS}")

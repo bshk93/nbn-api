@@ -30,7 +30,7 @@ from typing import Optional
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
-from .auth import _drop_sessions_for, load_members, save_members
+from .auth import _drop_sessions_for, _members_lock, load_members, save_members
 from .storage import log_write
 
 router = APIRouter()
@@ -68,21 +68,22 @@ def create_account(body: AccountCreate, x_nbnfl_service: Optional[str] = Header(
     if not NAME.match(name):
         raise HTTPException(status_code=422, detail="A name is 2 to 40 letters, numbers, spaces or . _ ' -, "
                                                     "starting with a letter or number")
-    members = load_members()
-    # Names differing only in case would be one person to the NFL site, which
-    # matches names without regard to case.
-    clash = next((n for n in members if n.casefold() == name.casefold()), None)
-    if clash:
-        raise HTTPException(status_code=409, detail=f"'{clash}' is already an nbn.today member. "
-                                                    "Add them under that name; they can sign in already.")
-    since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
-    recent = sum(1 for m in members.values() if m.get("created_via") == "nbnfl" and m.get("created_at", "") > since)
-    if recent >= DAILY_LIMIT:
-        raise HTTPException(status_code=429, detail=f"{DAILY_LIMIT} accounts a day at most. Try again tomorrow.")
-    token = secrets.token_hex(32)
-    members[name] = {"token": token, "roles": [], "tenures": [], "created_via": "nbnfl",
-                     "created_by": by, "created_at": datetime.now(timezone.utc).isoformat()}
-    save_members(members)
+    with _members_lock:
+        members = load_members()
+        # Names differing only in case would be one person to the NFL site, which
+        # matches names without regard to case.
+        clash = next((n for n in members if n.casefold() == name.casefold()), None)
+        if clash:
+            raise HTTPException(status_code=409, detail=f"'{clash}' is already an nbn.today member. "
+                                                        "Add them under that name; they can sign in already.")
+        since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+        recent = sum(1 for m in members.values() if m.get("created_via") == "nbnfl" and m.get("created_at", "") > since)
+        if recent >= DAILY_LIMIT:
+            raise HTTPException(status_code=429, detail=f"{DAILY_LIMIT} accounts a day at most. Try again tomorrow.")
+        token = secrets.token_hex(32)
+        members[name] = {"token": token, "roles": [], "tenures": [], "created_via": "nbnfl",
+                         "created_by": by, "created_at": datetime.now(timezone.utc).isoformat()}
+        save_members(members)
     from . import wallet
     if not wallet.has_ref(f"start:{name}"):
         wallet.credit(name, wallet.START_GRANT, "start", "Starting NB¥", ref=f"start:{name}", via="nbnfl")
@@ -94,15 +95,16 @@ def create_account(body: AccountCreate, x_nbnfl_service: Optional[str] = Header(
 def reset_token(name: str, body: AccountReset, x_nbnfl_service: Optional[str] = Header(None)):
     _require_service(x_nbnfl_service)
     by = body.by.strip()[:60] or "unknown"
-    members = load_members()
-    if name not in members:
-        raise HTTPException(status_code=404, detail=f"No nbn.today member named '{name}'")
-    if not _made_here(members[name]):
-        raise HTTPException(status_code=403, detail=f"'{name}' isn't an account the NFL site made, or it now has "
-                                                    "NBN roles. Ask an NBN admin to reset it.")
-    token = secrets.token_hex(32)
-    members[name]["token"] = token
-    save_members(members)
+    with _members_lock:
+        members = load_members()
+        if name not in members:
+            raise HTTPException(status_code=404, detail=f"No nbn.today member named '{name}'")
+        if not _made_here(members[name]):
+            raise HTTPException(status_code=403, detail=f"'{name}' isn't an account the NFL site made, or it now has "
+                                                        "NBN roles. Ask an NBN admin to reset it.")
+        token = secrets.token_hex(32)
+        members[name]["token"] = token
+        save_members(members)
     dropped = _drop_sessions_for(name)
     log_write({"name": f"nbnfl:{by}"}, f"POST nfl-accounts/{name}/reset-token ({dropped} sessions dropped)")
     return {"name": name, "token": token}

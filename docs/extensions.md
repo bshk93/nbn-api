@@ -220,7 +220,7 @@ where a rule depends on data known to be thin, it warns.
 | `extension_max_year1` | error / warning | 7 | Error against 140% of prior salary. **Warn** if the EAPS branch is the operative one — `eaps` is `0` for 26-27 and `None` for 25-26, so that comparison cannot currently be made at all. |
 | `extension_raises` | error | 8 | Reuse `_check_contract_raises` with `pct=0.08`, or `0.05` when `kind == "extend_and_trade"`. Needs the function to take an explicit pct rather than the `bird_pct` bool. |
 | `extension_start_season` | error | 10 | §4 above. |
-| `extension_cap_position` | error | 5 | Hard cap / apron for the **first extended season**, not the current one. |
+| `extension_cap_position` | error | 5 | Hard cap / apron for the **first extended season**, not the current one. The player's own hold or option for that season is left out before his new salary goes on (`_extension_other_salary`). |
 
 Deliberately **not** an extension check: the § 4.5 6-month trade restriction.
 It belongs in `_validate_trade`, keyed off the most recent `extension`

@@ -33,7 +33,7 @@ from nacl.signing import VerifyKey
 
 from .constants import TEAM_NAMES, DERIVED_DIR, DATA_DIR, ATTRIBUTES_FILE, PLAYER_BIOS_FILE, OVR_FILE  # NBS_DATA_DIR; holds raw playoff box scores
 from .storage import _load_json, _current_league_year
-from .auth import load_members, save_members
+from .auth import _members_lock, load_members, save_members
 from .tips import perform_tip, TipError
 from .invest import compute_member_pnl  # per-stock P&L
 from .players import _display_name  # 'LAST, FIRST' bio name -> title-case 'First Last'
@@ -1583,15 +1583,16 @@ def link_response(invoker: dict, member_arg: str, target_id: str) -> dict:
     member = (member_arg or "").strip()
     if not member or not target_id:
         return _error("Usage: `/link member:<name> user:@discorduser`")
-    members = load_members()
-    if member not in members:
-        return _error(f"Unknown member **{member}**.")
-    # One Discord user maps to one member: drop the id from any other member.
-    for n, m in members.items():
-        if n != member and str(m.get("discord_id") or "") == str(target_id):
-            m.pop("discord_id", None)
-    members[member]["discord_id"] = str(target_id)
-    save_members(members)
+    with _members_lock:
+        members = load_members()
+        if member not in members:
+            return _error(f"Unknown member **{member}**.")
+        # One Discord user maps to one member: drop the id from any other member.
+        for n, m in members.items():
+            if n != member and str(m.get("discord_id") or "") == str(target_id):
+                m.pop("discord_id", None)
+        members[member]["discord_id"] = str(target_id)
+        save_members(members)
     return _ephemeral(f"✅ Linked <@{target_id}> to NBN member **{member}**.")
 
 
