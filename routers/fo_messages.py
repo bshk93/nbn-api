@@ -116,8 +116,8 @@ def fa_hold_renounced(team: str, player: str) -> dict:
 
 
 def roster_limit(team: str, problems: list[str]) -> dict:
-    return msg("Your roster is outside the limits",
-               f"{bullets(problems)}\n\nThe limits are in § 2.1 of the rulebook.",
+    return msg("Check your roster limits",
+               f"{bullets(problems)}\n\nThe limits are in § 2.1 and § 2.2 of the rulebook.",
                f"/teams/{team}/", "Open your roster")
 
 

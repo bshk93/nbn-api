@@ -227,6 +227,22 @@ check("until is inclusive", all(e["date"] <= "2026-01-02"
 check("a date range narrows to one day",
       {e["date"] for e in ch.read_history(since="2026-01-03", until="2026-01-03")} == {"2026-01-03"})
 
+print("§ 2.2: two-way players carry their games played")
+saved = ch.PLAYER_SEASONS_CSV, ch.DATA_DIR
+try:
+    ch.PLAYER_SEASONS_CSV, ch.DATA_DIR = TMP / "player_seasons.csv", TMP
+    check("no build yet reads as no games", ch.season_games("26-27") == {})
+    ch.PLAYER_SEASONS_CSV.write_text("SLUG,SEASON,TEAM,G\na,26-27,ATL,30\na,26-27,BOS,21\na,25-26,ATL,60\nb,26-27,ATL,70\n")
+    (TMP / "atl-roster.csv").write_text("SLUG\nb\nc\na\n")
+    who = {"a": {"name": "A, A", "type": "two-way"}, "b": {"name": "B, B", "type": "player"},
+           "c": {"name": "C, C", "type": "two-way"}}
+    got = [(p["slug"], p["games"]) for p in ch.two_way_games("ATL", who, "26-27")]
+    check("a traded player's teams add up, this season only, two-ways only", got == [("a", 51), ("c", 0)])
+finally:
+    ch.PLAYER_SEASONS_CSV, ch.DATA_DIR = saved
+check("the live rows carry it", all("two_way_games" in r for r in ch.build_rows(teams=["UTA"])))
+check("the stored history doesn't", all("two_way_games" not in r for r in ch.read_history()))
+
 print("a corrupt line does not take the series down")
 with ch.HISTORY_FILE.open("a") as fh:
     fh.write("{ this is not json\n")

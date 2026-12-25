@@ -32,6 +32,7 @@ a `history` path segment as a team name depending on router include order. A
 separate prefix cannot collide however the routers are ordered.
 """
 
+import csv
 import json
 from typing import Optional
 
@@ -39,7 +40,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from .auth import require_role
 from .players import _display_name, player_bios_shared
-from .constants import CAP_LEVELS_FILE, DATA_DIR, VALID_TEAMS, logger
+from .constants import CAP_LEVELS_FILE, DATA_DIR, DERIVED_DIR, VALID_TEAMS, logger
 from .roster_picks import get_season_state, load_team_state
 from .storage import _current_league_year, _load_json, _parse_dollar, read_csv
 from . import season_calendar
@@ -101,6 +102,47 @@ def _roster_counts(team: str, bios: dict, season: Optional[str] = None) -> dict:
             if season and (bio.get("cap_holds") or {}).get(season) in ("UFA", "RFA"):
                 fa_holds += 1
     return {"roster": standard, "two_way": two_way, "fa_holds": fa_holds}
+
+
+PLAYER_SEASONS_CSV = DERIVED_DIR / "players" / "player_seasons.csv"
+_games_cache: tuple = (None, {})   # ((path, mtime, season), {slug: games})
+
+
+def season_games(season: str) -> dict[str, int]:
+    """slug -> regular-season games played in `season`, summed over teams (a
+    traded player has one § 2.2 limit). One season is kept, until the next build."""
+    global _games_cache
+    try:
+        key = (str(PLAYER_SEASONS_CSV), PLAYER_SEASONS_CSV.stat().st_mtime_ns, season)
+    except FileNotFoundError:
+        return {}
+    cached = _games_cache
+    if cached[0] == key:
+        return cached[1]
+    games: dict[str, int] = {}
+    with PLAYER_SEASONS_CSV.open(newline="") as fh:
+        for r in csv.DictReader(fh):
+            if r.get("SEASON") == season and r.get("SLUG"):
+                games[r["SLUG"]] = games.get(r["SLUG"], 0) + int(float(r.get("G") or 0))
+    _games_cache = (key, games)
+    return games
+
+
+def two_way_games(team: str, bios: dict, season: str) -> list[dict]:
+    """Each two-way player on the team with the games he has played, most
+    first, for § 2.2's 50-game limit."""
+    path = DATA_DIR / f"{team.lower()}-roster.csv"
+    if not path.exists():
+        return []
+    games = season_games(season)
+    out = []
+    for row in read_csv(path)[1]:
+        slug = (row.get("SLUG") or "").strip()
+        bio = bios.get(slug) or {}
+        if bio.get("type") == "two-way":
+            out.append({"slug": slug, "name": _display_name(bio.get("name") or slug),
+                        "games": games.get(slug, 0)})
+    return sorted(out, key=lambda p: (-p["games"], p["slug"]))
 
 
 def _draft_rights(team: str, bios: dict, season: Optional[str] = None) -> list[dict]:
@@ -241,6 +283,7 @@ def build_rows(on_date: Optional[str] = None, season: Optional[str] = None,
             # next. Stored per row so an old row keeps the reading of its day.
             "in_season": in_season,
             "draft_rights": _draft_rights(team, bios, season),
+            "two_way_games": two_way_games(team, bios, season),
         })
     return rows
 
@@ -284,9 +327,9 @@ def snapshot(on_date: Optional[str] = None, force: bool = False) -> dict:
     rows = build_rows(on_date)
     with HISTORY_FILE.open("a") as fh:
         for row in rows:
-            # `draft_rights` is for today's compliance read, not the time
-            # series — a daily copy of every held pick's name adds nothing.
-            row = {k: v for k, v in row.items() if k != "draft_rights"}
+            # These two are for today's compliance read, not the time series:
+            # a daily copy of every name adds nothing.
+            row = {k: v for k, v in row.items() if k not in ("draft_rights", "two_way_games")}
             fh.write(json.dumps(row, separators=(",", ":")) + "\n")
     logger.info("cap-history: recorded %d teams for %s", len(rows), on_date)
     return {"date": on_date, "written": len(rows)}

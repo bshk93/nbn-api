@@ -152,6 +152,7 @@ CHECK_SECTIONS: dict[str, tuple[str, ...]] = {
     # one check name covers all four absorption routes, so it is the only
     # enforcement § 4.2a and the BAE's trade half have.
     "salary_matching_{}":         ("3.5", "4.1a", "4.2", "4.2a", "4.3"),
+    "sat_before_season":          ("3.14",),
     "sat_bird_rights_{}":         ("3.14",),
     "sat_contract_length_{}":     ("3.14",),
     "sat_no_mle_{}":              ("3.14",),
@@ -219,7 +220,7 @@ SECTION_REVIEW: dict[str, str] = {
             "restrictions are read by hand",
     "2.2":  "experience is enforced on NBN years, but a player with no draft "
             "year or ledger history is confirmed by hand; the 50-game limit is "
-            "not tracked",
+            "counted and flagged, but nothing stops the game being played",
     "3.1":  "eligibility and the declared method are checked, and a Bird "
             "method against ledger tenure, but where the ledger has no answer "
             "the team's declaration stands with a warning; a "
@@ -240,7 +241,7 @@ SECTION_REVIEW: dict[str, str] = {
             "the scale moves is manual",
     "3.13": "salary years and the raise ceiling are checked; option and "
             "guarantee structure is reviewed",
-    "3.14": "the four sign-and-trade restrictions are checked; the trade half "
+    "3.14": "the sign-and-trade restrictions and the opening-night cutoff are checked; the trade half "
             "still goes through committee review",
     "3.15": "the offer sheet and the match decision are checked; the funding "
             "the match consumes is not linked back to the holds",

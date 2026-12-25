@@ -171,6 +171,25 @@ def test_deadline():
         (cal.trade_deadline, cal.draft_days), tx.BRACKETS_FILE = saved, saved_file
 
 
+def test_sign_and_trade_timing():
+    print("\n-- § 3.14: a sign-and-trade has to be done before opening night --")
+    cal = tx.season_calendar
+    saved = cal.opening_night
+    cal.opening_night = lambda s: "2026-10-20" if s == "26-27" else None
+    try:
+        def run(day, agreed=None, sat=True):
+            return [c.passed for c in tx._check_sign_and_trade_timing(
+                trade(("ATL", "BOS", []), is_sign_and_trade=sat), {"txn_date": day, "agreed_date": agreed})]
+        check("the day before", run("2026-10-19") == [True])
+        check("opening night", run("2026-10-20") == [False])
+        check("agreed before, finished after", run("2026-10-21", "2026-10-19") == [False])
+        check("after the season, before the new league year", run("2027-06-20") == [False])
+        check("the next summer, no schedule yet", run("2027-07-10") == [])
+        check("an ordinary trade isn't checked", run("2026-12-01", sat=False) == [])
+    finally:
+        cal.opening_night = saved
+
+
 def test_holds():
     print("\n-- § 4.5: a free-agent hold isn't a contract to trade --")
     ctx = {"cur_season": "26-27", "bios": {
@@ -274,7 +293,7 @@ def main():
         registry.save_registry(registry._empty())
         try:
             for fn in (test_protections, test_terms, test_ladders, test_unrecorded,
-                       test_deadline, test_holds, test_rollback):
+                       test_deadline, test_sign_and_trade_timing, test_holds, test_rollback):
                 fn()
         finally:
             registry.REGISTRY_FILE = orig

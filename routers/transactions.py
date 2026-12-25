@@ -5371,6 +5371,26 @@ def _check_trade_deadline(details: TradeIn, ctx: dict) -> list[CheckResult]:
                         message=f"The {season} trade deadline was {deadline}. Trades reopen when the season ends (§ 4.5).")]
 
 
+def _check_sign_and_trade_timing(details: TradeIn, ctx: dict) -> list[CheckResult]:
+    """§ 3.14: a sign-and-trade must be completed before the regular season
+    starts. It's the day of the trade that counts, not the day it was agreed.
+    Closed from opening night to the end of the league year; a season with no
+    schedule on file has no check."""
+    if not details.is_sign_and_trade:
+        return []
+    trade_date = ctx.get("txn_date") or league_today_str()
+    season = _season_for_date(trade_date)
+    opening = season_calendar.opening_night(season)
+    if not opening:
+        return []
+    if trade_date < opening:
+        return [CheckResult(check="sat_before_season", passed=True,
+                            message=f"Completed before the {season} regular season starts on {opening} (§ 3.14).")]
+    return [CheckResult(check="sat_before_season", passed=False, level="error",
+                        message=(f"A sign-and-trade must be completed before the regular season starts. "
+                                 f"{season} opened on {opening} (§ 3.14)."))]
+
+
 def _check_traded_holds(details: TradeIn, ctx: dict) -> list[CheckResult]:
     """§ 4.5: a team that has only a free-agent hold on a player has no
     contract to trade (ruled 2026-12-24). A sign-and-trade is how he moves.
@@ -6006,6 +6026,7 @@ def _validate_trade(details: TradeIn, ctx: dict) -> list[CheckResult]:
 
     # ── The trade deadline, and players on only a free-agent hold (§ 4.5) ──────
     checks.extend(_check_trade_deadline(details, ctx))
+    checks.extend(_check_sign_and_trade_timing(details, ctx))
     checks.extend(_check_traded_holds(details, ctx))
 
     # ── Releases on the trade (§ 5.1) ──────────────────────────────────────────

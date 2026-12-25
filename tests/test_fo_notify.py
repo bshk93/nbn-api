@@ -332,6 +332,10 @@ check("13 is short", rp({"roster": 13, "two_way": 0}, in_season=False, days_to_o
 check("offseason 17 is fine until opening night is near",
       not rp({"roster": 17, "two_way": 0}, in_season=False, days_to_opening=60)
       and rp({"roster": 17, "two_way": 0}, in_season=False, days_to_opening=10))
+tw = lambda n: fo_jobs.two_way_problems([{"slug": "x", "name": "P.J. X", "games": n}])
+check("§ 2.2: 39 two-way games says nothing", tw(39) == [])
+check("40 and 49 are one stage, so one message", tw(40)[0][0] == tw(49)[0][0] == "x:near" and "49 of the 50" in tw(49)[0][1])
+check("50 is used up, 51 is over", tw(50)[0][0] == "x:used" and tw(51)[0][0] == tw(52)[0][0] == "x:over")
 lp = fo_jobs.lineup_problems
 mins = {"minutes": {"0": {"slug": "a", "minutes": 30}, "1": {"slug": "b", "minutes": 20}}}
 check("a clean lineup", lp(mins, {"a", "b"}, {}, str) == [])

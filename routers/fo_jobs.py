@@ -20,7 +20,7 @@ from datetime import date, timedelta
 from typing import Callable, Optional
 
 from . import fo_channels, fo_messages as m, fo_notify
-from .constants import DATA_DIR, ROSTER_MAX, ROSTER_MIN, ROSTER_OFFSEASON_MAX, TWO_WAY_MAX, logger
+from .constants import DATA_DIR, ROSTER_MAX, ROSTER_MIN, ROSTER_OFFSEASON_MAX, TWO_WAY_GAME_LIMIT, TWO_WAY_MAX, logger
 from .league_time import league_now
 from .storage import _current_league_year, _load_json, _load_json_shared, _save_json, _season_start, read_csv
 
@@ -28,6 +28,7 @@ SEEN_FILE = DATA_DIR / "fo-notify-seen.json"
 RUN_AT = 9 * 60 + 30
 YOUNG_MAX, VET_MIN = 24, 29      # same cut-offs as trade/index.html's wantsMatch
 ROSTER_WARN_DAYS = 14
+TWO_WAY_WARN_GAMES = 40          # same mark as the gold badge in teams/team.js
 RATINGS_DAYS = 14
 
 
@@ -155,8 +156,26 @@ def roster_problems(counts: dict, *, in_season: bool, days_to_opening: Optional[
     return out
 
 
+def two_way_problems(players: list[dict]) -> list[tuple[str, str]]:
+    """§ 2.2's game limit, as (key, sentence). The key names the player and the
+    stage but not the count, so a team hears once per stage, not per game."""
+    out = []
+    convert = "Convert to a standard contract before playing them again."
+    for p in players:
+        n, name = p["games"], p["name"]
+        if n > TWO_WAY_GAME_LIMIT:
+            out.append((f"{p['slug']}:over", f"{name} has played {n} games on a two-way. "
+                                             f"The most allowed is {TWO_WAY_GAME_LIMIT}. {convert}"))
+        elif n == TWO_WAY_GAME_LIMIT:
+            out.append((f"{p['slug']}:used", f"{name} has used all {TWO_WAY_GAME_LIMIT} two-way games. {convert}"))
+        elif n >= TWO_WAY_WARN_GAMES:
+            out.append((f"{p['slug']}:near", f"{name} has played {n} of the {TWO_WAY_GAME_LIMIT} games "
+                                             "a two-way player gets."))
+    return out
+
+
 def roster_limits() -> None:
-    from .cap_history import _roster_counts
+    from .cap_history import _roster_counts, two_way_games
     from .season_calendar import is_regular_season, opening_night
     teams = fo_notify.teams_wanting("roster_limit")
     if not teams:
@@ -170,7 +189,9 @@ def roster_limits() -> None:
                                    in_season=is_regular_season(today.isoformat()), days_to_opening=days)
         last = told.get(team)
         # The countdown changes daily, so compare without the last clause.
-        sig = "|".join(p.split(".")[0] for p in problems)
+        two_way = two_way_problems(two_way_games(team, bios, season))
+        sig = "|".join([p.split(".")[0] for p in problems] + [key for key, _ in two_way])
+        problems += [text for _, text in two_way]
         if not problems:
             told.pop(team, None)
         elif not last or last["sig"] != sig or (today - date.fromisoformat(last["date"])).days >= 7:
