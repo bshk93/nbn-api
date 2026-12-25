@@ -14,6 +14,7 @@ directly by `rosters`: same ledger shape, same Discord post.
 import logging
 import secrets
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -22,7 +23,7 @@ from pydantic import BaseModel
 
 import season_clock
 
-from . import fo_hooks, inbox, trc_notify
+from . import extend_and_trade as ent, fo_hooks, inbox, poext, trc_notify
 from .constants import TRADE_REQUESTS_FILE
 from .storage import _load_json, _save_json, log_write
 from .auth import get_token_info, has_role, require_role, is_front_office
@@ -39,6 +40,15 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 _trc_lock = threading.Lock()
+
+
+@contextmanager
+def _locked():
+    """Both locks a write to a request takes. A linked extension can change
+    with it, and extend_and_trade.py sets the order: PO-EXT's first."""
+    with poext._poext_lock, _trc_lock:
+        yield
+
 
 # A fixed count, not a fraction of assigned members — TRC has no per-request
 # sub-committee assignment (unlike PDC/POEXT's per-player ballot rosters);
@@ -90,8 +100,14 @@ def _refuse_if_terminal(item: dict):
 
 def _agreed_date(item: dict) -> Optional[str]:
     """The league day every team had consented by, or None before that. A trade
-    agreed by the deadline can be finalized after it (§ 4.5)."""
-    at = next((h["at"] for h in item["history"] if h["action"] == "all_consented"), None)
+    agreed by the deadline can be finalized after it (§ 4.5). New terms on a
+    linked extension undo the consents, so only what came after them counts."""
+    at = None
+    for h in item["history"]:
+        if h["action"] == "all_consented" and at is None:
+            at = h["at"]
+        elif h["action"] == "extension_changed":
+            at = None
     if at is None:
         return None
     utc = datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
@@ -136,8 +152,10 @@ def _live_check(item: dict) -> dict:
     release_problems = [c.message for c in checks
                         if c.check.startswith("trade_release_") and not c.passed]
 
+    extension = ent.live_check(item, ctx)
+
     return {
-        "legal": legal and not ownership_problems,
+        "legal": legal and not ownership_problems and (extension is None or extension["legal"]),
         "checks": [c.model_dump() for c in checks],
         "ownership_problems": ownership_problems,
         "release_problems": release_problems,
@@ -145,6 +163,8 @@ def _live_check(item: dict) -> dict:
         # the checks used, so the dashboard shows the money without doing any
         # cap math of its own.
         "fact_sheet": _trade_fact_sheet(trade, ctx),
+        # A linked extension's own checks and status; None without one.
+        "extension": extension,
     }
 
 
@@ -159,8 +179,13 @@ def _public_view(item: dict) -> dict:
     It keeps the block's shape, with `legal` None for "not judged"."""
     if item["status"] in _TERMINAL_STATUSES:
         return {**item, "validation": {"legal": None, "checks": [], "ownership_problems": [],
-                                       "release_problems": [], "fact_sheet": None}}
+                                       "release_problems": [], "fact_sheet": None, "extension": None}}
     return {**item, "validation": _live_check(item)}
+
+
+class TradeRequestCreate(TradeValidateInput):
+    # An `extend_and_trade` draft the trade depends on (§ 6.2, extend_and_trade.py).
+    extension_proposal_id: Optional[str] = None
 
 
 class WithdrawBody(BaseModel):
@@ -231,7 +256,7 @@ def get_trade_request(request_id: str, info: dict = Depends(get_token_info)):
 
 
 @router.post("/api/trade-requests")
-def create_trade_request(body: TradeValidateInput, info: dict = Depends(get_token_info)):
+def create_trade_request(body: TradeRequestCreate, info: dict = Depends(get_token_info)):
     ctx = _validation_ctx()
     _require_trade_validatable(body, ctx)
     parties = _parties(body.transfers)
@@ -256,7 +281,10 @@ def create_trade_request(body: TradeValidateInput, info: dict = Depends(get_toke
     # the request, and re-set by apply_trade when it is finalized.
     _describe_pick_claims(body)
     now = _now()
-    with _trc_lock:
+    # Tests and Discord hand over a plain trade, which has no such field.
+    proposal_id = getattr(body, "extension_proposal_id", None)
+    with _locked():
+        extension = ent.link(proposal_id, body, info) if proposal_id else None
         store = _load_store()
         store["seq"] += 1
         item = {
@@ -266,7 +294,8 @@ def create_trade_request(body: TradeValidateInput, info: dict = Depends(get_toke
             "created_by": info["name"],
             "created_at": now,
             "updated_at": now,
-            "trade": body.model_dump(),
+            "trade": body.model_dump(exclude={"extension_proposal_id"}),
+            "extension": extension,
             "parties": parties,
             # Every party, including the proposer's own team — one rule, no
             # auto-consent for whoever happened to click submit (decided
@@ -281,6 +310,8 @@ def create_trade_request(body: TradeValidateInput, info: dict = Depends(get_toke
         }
         store["items"].append(item)
         _save_store(store)
+        if proposal_id:
+            ent.set_link(proposal_id, item["id"])
     log_write(info, f"POST trade-requests — #{item['number']} {'/'.join(parties)}")
 
     # Fired outside the lock, same as notify_transaction — a Discord/inbox
@@ -304,8 +335,8 @@ def create_trade_request(body: TradeValidateInput, info: dict = Depends(get_toke
 @router.post("/api/trade-requests/{request_id}/consent")
 def consent_trade_request(request_id: str, info: dict = Depends(get_token_info)):
     now = _now()
-    ready_for_ballot = False
-    with _trc_lock:
+    ready_for_ballot = ready_for_extension = False
+    with _locked():
         store = _load_store()
         idx = _find(store, request_id)
         item = store["items"][idx]
@@ -320,35 +351,42 @@ def consent_trade_request(request_id: str, info: dict = Depends(get_token_info))
             item["consents"][p] = {"consented": True, "by": info["name"], "at": now}
             item["history"].append({"at": now, "by": info["name"], "action": "consented", "team": p})
         if item["status"] == "awaiting_consent" and all(c["consented"] for c in item["consents"].values()):
-            item["status"] = "balloting"
+            # An extend-and-trade waits for the player's answer before the TRC sees it.
+            linked = bool(item.get("extension"))
+            item["status"] = "awaiting_extension" if linked else "balloting"
             item["history"].append({"at": now, "by": info["name"], "action": "all_consented"})
-            ready_for_ballot = True
+            ready_for_extension, ready_for_ballot = linked, not linked
         item["updated_at"] = now
         _save_store(store)
     log_write(info, f"POST trade-requests/{request_id}/consent")
     fo_hooks.trade_consented(item, owned)
 
     if ready_for_ballot:
-        text = (f"The {trc_notify.trade_name(item)} has every "
-                f"party's consent and is ready for a vote.")
-        # Both roles, not just trc — notify_team/notify_role check a member's
-        # literal roles list, not ROLE_IMPLIES, so a trc_head-only member
-        # would otherwise never hear about it (see docs/trc-trade-pipeline.md).
-        inbox.notify_role("trc", text, link=trc_notify.trade_path(item))
-        inbox.notify_role("trc_head", text, link=trc_notify.trade_path(item))
-        _tell_parties(item, f"Every team has consented to the {trc_notify.trade_name(item)}. "
-                            "It's with the TRC for a vote.")
+        return announce_ballot(item, f"Every team has consented to the {trc_notify.trade_name(item)}.")
+    if ready_for_extension:
+        ent.announce_consented(item)
+    return _public_view(item)
 
+
+def announce_ballot(item: dict, why: str) -> dict:
+    """Tell the TRC a request is theirs to vote on, and the teams that it is.
+    `why` is what just happened. Returns the request's view."""
+    text = f"The {trc_notify.trade_name(item)} has every party's consent and is ready for a vote."
+    # Both roles, not just trc — notify_team/notify_role check a member's
+    # literal roles list, not ROLE_IMPLIES, so a trc_head-only member
+    # would otherwise never hear about it (see docs/trc-trade-pipeline.md).
+    inbox.notify_role("trc", text, link=trc_notify.trade_path(item))
+    inbox.notify_role("trc_head", text, link=trc_notify.trade_path(item))
+    _tell_parties(item, f"{why} It's with the TRC for a vote.")
     view = _public_view(item)
-    if ready_for_ballot:
-        trc_notify.notify_ready_for_vote(view, APPROVALS_NEEDED)
+    trc_notify.notify_ready_for_vote(view, APPROVALS_NEEDED)
     return view
 
 
 @router.post("/api/trade-requests/{request_id}/withdraw")
 def withdraw_trade_request(request_id: str, body: WithdrawBody, info: dict = Depends(get_token_info)):
     now = _now()
-    with _trc_lock:
+    with _locked():
         store = _load_store()
         idx = _find(store, request_id)
         item = store["items"][idx]
@@ -362,9 +400,11 @@ def withdraw_trade_request(request_id: str, body: WithdrawBody, info: dict = Dep
         item["history"].append({"at": now, "by": info["name"], "action": "withdrawn", "reason": body.reason})
         item["updated_at"] = now
         _save_store(store)
+        why = f" Reason: {body.reason.strip()}" if body.reason.strip() else ""
+        closed = ent.trade_closed(item, info, f"The trade it depends on was withdrawn.{why}")
     log_write(info, f"POST trade-requests/{request_id}/withdraw")
-    why = f" Reason: {body.reason.strip()}" if body.reason.strip() else ""
     _tell_parties(item, f"{info['name']} withdrew the {trc_notify.trade_name(item)}.{why}")
+    ent.announce_trade_closed(closed)
     return _public_view(item)
 
 
@@ -383,7 +423,7 @@ def ballot_trade_request(request_id: str, body: BallotBody, info: dict = Depends
         raise HTTPException(status_code=422, detail="note is required — votes judge fairness, not just legality")
 
     now = _now()
-    with _trc_lock:
+    with _locked():
         store = _load_store()
         idx = _find(store, request_id)
         item = store["items"][idx]
@@ -423,7 +463,7 @@ def ballot_trade_request(request_id: str, body: BallotBody, info: dict = Depends
 @router.post("/api/trade-requests/{request_id}/reject")
 def reject_trade_request(request_id: str, body: RejectBody, info: dict = Depends(require_role("trc_head"))):
     now = _now()
-    with _trc_lock:
+    with _locked():
         store = _load_store()
         idx = _find(store, request_id)
         item = store["items"][idx]
@@ -433,15 +473,17 @@ def reject_trade_request(request_id: str, body: RejectBody, info: dict = Depends
         item["history"].append({"at": now, "by": info["name"], "action": "rejected", "reason": body.reason})
         item["updated_at"] = now
         _save_store(store)
+        closed = ent.trade_closed(item, info, f"The TRC rejected the trade it depends on. Reason: {body.reason}")
     log_write(info, f"POST trade-requests/{request_id}/reject")
     _tell_parties(item, f"The TRC rejected the {trc_notify.trade_name(item)}. Reason: {body.reason}")
+    ent.announce_trade_closed(closed)
     return _public_view(item)
 
 
 @router.post("/api/trade-requests/{request_id}/finalize")
 def finalize_trade_request(request_id: str, body: FinalizeBody = FinalizeBody(),
                             info: dict = Depends(require_role("trc_head"))):
-    with _trc_lock:
+    with _locked():
         store = _load_store()
         idx = _find(store, request_id)
         item = store["items"][idx]
@@ -453,6 +495,7 @@ def finalize_trade_request(request_id: str, body: FinalizeBody = FinalizeBody(),
                 status_code=422,
                 detail=f"Request has {_approve_count(item)} approvals, needs {APPROVALS_NEEDED} first")
 
+        extension = ent.ready_to_write(item)
         live = _live_check(item)
         # Ownership problems ("this asset isn't here anymore") are never
         # forceable, regardless of body.force: apply_trade has no ownership
@@ -470,6 +513,12 @@ def finalize_trade_request(request_id: str, body: FinalizeBody = FinalizeBody(),
             raise HTTPException(status_code=422, detail={
                 "message": "One or more of this trade's releases can't happen",
                 "release_problems": live["release_problems"],
+            })
+        if extension and not live["extension"]["legal"]:
+            raise HTTPException(status_code=422, detail={
+                "message": "The extension this trade depends on no longer passes its checks",
+                "checks": live["extension"]["checks"],
+                "can_force": False,
             })
         if not live["legal"] and not body.force:
             raise HTTPException(status_code=422, detail={
@@ -499,7 +548,8 @@ def finalize_trade_request(request_id: str, body: FinalizeBody = FinalizeBody(),
             description=description, force=body.force,
             # Same rule as _live_check's `legal`: only an error blocks. The
             # committee voted with the warnings in front of it.
-            force_warnings_only=True, agreed_date=_agreed_date(item))
+            force_warnings_only=True, agreed_date=_agreed_date(item),
+            **({"extension": poext._extension_details(extension)} if extension else {}))
 
         numbers[league_year] = trade_number
 
@@ -511,9 +561,15 @@ def finalize_trade_request(request_id: str, body: FinalizeBody = FinalizeBody(),
         if body.force:
             finalize_history["override_reason"] = body.override_reason
         item["history"].append(finalize_history)
+        if extension:
+            item["finalized"]["extension_txn_id"] = txn["extension_txn_id"]
         item["updated_at"] = now
         _save_store(store)
+        if extension:
+            ent.written(extension, txn["extension_txn_id"])
     log_write(info, f"POST trade-requests/{request_id}/finalize — txn {txn['id']}")
     trc_notify.post_trade(item, trade_number)
     _tell_parties(item, f"The {trc_notify.trade_name(item)} is done. It's Trade {trade_number}.")
+    if extension:
+        ent.announce_written(extension, item)
     return _public_view(item)

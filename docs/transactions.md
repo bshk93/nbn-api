@@ -489,6 +489,9 @@ salaries and holds written as a signing writes them.
 
 **Details:** `{"player", "team", "contract": {...ContractIn}, "kind": "veteran" | "rookie_scale" | "extend_and_trade", "bird_rights_type"?, "eaps_assumption"?, "announced_date"?, "submitted_date"?, "attested_contract_start"?}`
 
+An extension tied to a trade is written by `apply_trade` along with it, not
+through here (`extend-and-trade.md`).
+
 `contract` is the extended term only. The live years stay as they are and the
 new years start the season after the existing deal's last guaranteed year
 (§ 6.2 rule 10). Only the incumbent team may extend. `submitted_date` is the day

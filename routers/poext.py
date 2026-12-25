@@ -38,7 +38,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from . import fo_hooks, inbox, poext_notify, revisions
+from . import extend_and_trade as ent, fo_hooks, inbox, poext_notify, revisions
 from .auth import get_token_info, has_role, load_members, require_role
 from .constants import (POEXT_PROPOSALS_FILE, POEXT_STATE_FILE,
                         POEXT_VOTES_FILE, VALID_TEAMS)
@@ -53,7 +53,7 @@ from .transactions import (ContractIn, ExtensionDetails, _refuse_unlock_over_txn
                            _extension_in_final_year, _extension_is_rookie_scale,
                            _require_validatable, _validate_extension,
                            _validation_ctx, apply_extension,
-                           apply_with_warning_confirm)
+                           apply_with_warning_confirm, check_extension)
 
 router = APIRouter()
 
@@ -89,7 +89,7 @@ _PROPOSAL_TERMS = ("kind", "contract", "bird_rights_type", "eaps_assumption",
 
 def _proposal_view(info: dict, p: dict) -> dict:
     own = has_role(info, p["team"].lower()) or p["team"] in _member_teams(info.get("name") or "")
-    return revisions.view(p, own)
+    return revisions.view(ent.view(p), own)
 
 
 def _load_proposals() -> list[dict]:
@@ -437,6 +437,8 @@ def create_proposal(body: ProposalCreate, info: dict = Depends(get_token_info)):
         proposals = _load_proposals()
         if _live_proposal_for(proposals, body.player):
             raise HTTPException(409, "There's already a live proposal on this player")
+        if any(p["player"] == body.player and p.get("awaiting_trade") for p in proposals):
+            raise HTTPException(409, "This player has already agreed to an extension that's waiting on its trade")
         state["seq"] += 1
         proposal = {
             "id": secrets.token_hex(4), "number": state["seq"],
@@ -476,6 +478,7 @@ def patch_proposal(proposal_id: str, body: ProposalPatch, info: dict = Depends(g
         if not _is_live(p) or p["status"] not in ("draft", "returned"):
             raise HTTPException(409, "A submitted proposal is final — the committee may send it "
                                      "back, the team may not withdraw it")
+        ent.refuse_edit(p, fields.get("kind"))
         terms = revisions.editable(p, _PROPOSAL_TERMS)
         if "contract" in fields:
             terms["contract"] = body.contract.model_dump()
@@ -489,7 +492,10 @@ def patch_proposal(proposal_id: str, body: ProposalPatch, info: dict = Depends(g
         p["updated_at"] = _now()
         proposals[idx] = p
         _save_proposals(proposals)
+        # A returned proposal's edits reach its trade when they're resubmitted.
+        changed = ent.terms_changed(p, info) if p["status"] == "draft" else None
     log_write(info, f"PATCH poext/proposals/{proposal_id}")
+    ent.announce_terms_changed(changed)
     return _proposal_view(info, p)
 
 
@@ -501,6 +507,7 @@ def delete_proposal(proposal_id: str, info: dict = Depends(get_token_info)):
         _require_team_role(info, p["team"])
         if p["status"] != "draft":
             raise HTTPException(409, "Only a draft can be deleted — a submitted proposal is final")
+        ent.refuse_delete(p)
         proposals.pop(idx)
         _save_proposals(proposals)
     log_write(info, f"DELETE poext/proposals/{proposal_id}")
@@ -517,6 +524,7 @@ def submit_proposal(proposal_id: str, info: dict = Depends(get_token_info)):
         _require_team_role(info, p["team"])
         if not _is_live(p) or p["status"] not in ("draft", "returned"):
             raise HTTPException(409, f"Proposal is {p['status']}, not submittable")
+        ent.refuse_submit(p)
         resubmit = p["status"] == "returned"
         revisions.apply(p)   # nothing is saved unless every check below passes
         state = _load_state()
@@ -524,7 +532,7 @@ def submit_proposal(proposal_id: str, info: dict = Depends(get_token_info)):
             raise HTTPException(422, f"§ 6.3: three proposals on {p['player']} have already "
                                      f"been rejected — no further opportunities arise")
 
-        ctx = _validation_ctx()
+        ctx = {**_validation_ctx(), **ent.trade_ctx(p)}
         validation = _run_validation(p, ctx)
         if not validation["legal"]:
             failing = [c["check"] for c in validation["checks"]
@@ -549,7 +557,9 @@ def submit_proposal(proposal_id: str, info: dict = Depends(get_token_info)):
                              "to": "submitted", "version": p["version"]})
         proposals[idx] = p
         _save_proposals(proposals)
+        changed = ent.terms_changed(p, info)
     log_write(info, f"POST poext/proposals/{proposal_id}/submit — v{p['version']}")
+    ent.announce_terms_changed(changed)
     # Both the first submission and a resubmission after a remand post here —
     # one endpoint, one announcement path, same as fa_notify.notify_offer_submitted.
     poext_notify.notify_proposal_submitted(p)
@@ -642,7 +652,10 @@ def void_proposal(proposal_id: str, body: dict, info: dict = Depends(get_token_i
         p["updated_at"] = p["void"]["at"]
         proposals[idx] = p
         _save_proposals(proposals)
+        trade = ent.extension_closed(
+            p, info, f"{_player_display_name(p['player'])}'s extension was voided: {reason}")
     log_write(info, f"POST poext/proposals/{proposal_id}/void")
+    ent.announce_closed(trade)
     poext_notify.notify_proposal_voided(p)
     fo_hooks.extension(p, f"Your proposal was voided: {reason}")
     recipient = p.get("submitted_by") or p.get("created_by")
@@ -668,7 +681,7 @@ def restore_proposal(proposal_id: str, info: dict = Depends(get_token_info)):
         if any(o["team"] == p["team"] and o["player"] == p["player"] and o["id"] != p["id"] and _is_live(o)
                for o in proposals):
             raise HTTPException(409, f"{p['team']} has since submitted another proposal on this player")
-        voided = p.get("void") or {}
+        trade = ent.reopen_with_extension(p, info)
         p["status"] = back
         p["void"] = None
         p.pop("published", None)
@@ -677,6 +690,7 @@ def restore_proposal(proposal_id: str, info: dict = Depends(get_token_info)):
         proposals[idx] = p
         _save_proposals(proposals)
     log_write(info, f"POST poext/proposals/{proposal_id}/restore")
+    ent.announce_reopened(trade)
     poext_notify.notify_proposal_restored(p)
     fo_hooks.extension(p, "Your proposal was restored. It's live again.")
     recipient = p.get("submitted_by") or p.get("created_by")
@@ -855,7 +869,7 @@ def review_player(slug: str, info: dict = Depends(get_token_info)):
 
     revalidation = None
     if live:
-        ctx = _validation_ctx()
+        ctx = {**_validation_ctx(), **ent.trade_ctx(live)}
         try:
             revalidation = _run_validation(live, ctx)
         except HTTPException as e:
@@ -1070,11 +1084,18 @@ def finalize_player(slug: str, body: FinalizeBody = FinalizeBody(),
         if body.eaps_assumption is not None and body.eaps_assumption not in ("above", "below"):
             raise HTTPException(422, "eaps_assumption must be 'above' or 'below'")
 
-        txn = None
+        txn = trade = None
         if outcome == "agreed":
+            trade = ent.refuse_agreed(live)
             details = _extension_details(live)
             if body.eaps_assumption:
                 details.eaps_assumption = body.eaps_assumption
+        if trade:
+            # An extend-and-trade is written with its trade, once the TRC
+            # finalizes that. The checks still run now, so the head sees them.
+            apply_with_warning_confirm(check_extension, details, league_today_str(),
+                                       confirm_warnings=body.confirm_warnings, **ent.trade_ctx(live))
+        elif outcome == "agreed":
             txn = apply_with_warning_confirm(
                 apply_extension, details,
                 league_today_str(), info,
@@ -1089,6 +1110,9 @@ def finalize_player(slug: str, body: FinalizeBody = FinalizeBody(),
         if outcome == "agreed" and body.eaps_assumption:
             live["eaps_assumption"] = body.eaps_assumption
         live["status"] = outcome
+        awaiting = {"request_id": trade["id"], "link": ent._trade_link(trade)} if trade else None
+        if trade:
+            live["awaiting_trade"] = awaiting
         # One stamp for the lock and the archive: unlock finds the proposals
         # to bring back by matching it.
         live["archived_at"] = _now()
@@ -1113,18 +1137,27 @@ def finalize_player(slug: str, body: FinalizeBody = FinalizeBody(),
             "abstained": [m for m in assigned if m not in counted],
             "rejections_total": rejections, "rejection_limit": limited, "exhausted": exhausted,
             "txn_id": txn["id"] if txn else None,
+            "awaiting_trade": awaiting,
         }
         _save_proposals(proposals)
         _save_votes(votes)
         _save_state(state)
+        ent.terms_changed(live, info)   # the head's EAPS answer; never one that needs consent again
+        if outcome == "rejected":
+            trade = ent.extension_closed(live, info, f"{_player_display_name(slug)} turned down the extension.")
+        elif trade:
+            trade = ent.extension_agreed(trade, info)
     log_write(info, f"POST poext/players/{slug}/finalize — {outcome}")
     poext_notify.notify_player_finalized(slug, live, node["final"])
-    tail = (" — no further extension opportunities arise (§ 6.3)" if outcome == "rejected" and exhausted else "")
+    tail = (" — no further extension opportunities arise (§ 6.3)" if outcome == "rejected" and exhausted else
+            ". It takes effect once the TRC finalizes the trade" if awaiting else "")
     fo_hooks.extension(live, f"Voting closed: {outcome}{tail}")
     recipient = live.get("submitted_by") or live.get("created_by")
     if recipient:
         inbox.notify_member(recipient, f"Voting closed on {_player_display_name(slug)}'s extension: {outcome}{tail}",
                             link="/extensions")
+    if trade:
+        (ent.announce_agreed if awaiting else ent.announce_closed)(trade)
     return node["final"]
 
 
@@ -1139,6 +1172,7 @@ def unlock_player(slug: str, info: dict = Depends(require_role("poext_head"))):
         if not final:
             raise HTTPException(409, "Not finalized")
         _refuse_unlock_over_txn(final.get("txn_id"))
+        trade = ent.reopen_with_extension(next(p for p in proposals if p["id"] == cycle), info)
         if final["outcome"] == "rejected":
             state = _load_state()
             entry = state["players"].setdefault(slug, {})
@@ -1152,8 +1186,10 @@ def unlock_player(slug: str, info: dict = Depends(require_role("poext_head"))):
                 p["archived_at"] = None
                 # In play again, so its thread is private again too.
                 p.pop("published", None)
+                p.pop("awaiting_trade", None)
                 p["status"] = "submitted" if p["status"] in ("agreed", "rejected") else p["status"]
         _save_proposals(proposals)
         _save_votes(votes)
     log_write(info, f"POST poext/players/{slug}/unlock")
+    ent.announce_reopened(trade)
     return {"player": slug, "undid": final}

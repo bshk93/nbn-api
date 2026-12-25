@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from .constants import (
-    DATA_DIR, DERIVED_DIR, CAP_LEVELS_FILE, TRANSACTIONS_FILE, VALID_TEAMS, ROOM_ZONE_BASELINE_FILE,
+    DATA_DIR, PLAYER_BIOS_FILE, DERIVED_DIR, CAP_LEVELS_FILE, TRANSACTIONS_FILE, VALID_TEAMS, ROOM_ZONE_BASELINE_FILE,
     ROOKIE_SCALE_FILE, ATTRIBUTES_FILE, FA_STATE_FILE,
     PICKS_FILE, TRADING_BLOCK_FILE, TEAM_STATE_FILE, TRADE_EXCEPTIONS_FILE,
     _txn_lock, _deadcap_lock, _state_lock, _picks_lock, _trade_exc_lock,
@@ -1517,14 +1517,15 @@ def _trade_ownership_problems_now(details: TradeIn) -> list[str]:
 
 
 @contextmanager
-def _all_or_nothing(teams: set[str]):
+def _all_or_nothing(teams: set[str], *extra: Path):
     """Put every file a trade writes back if anything inside fails, so a trade
     is on the books whole or not at all. The caller holds `_txn_lock` and
-    `_picks_lock`. A file nothing changed is left alone."""
+    `_picks_lock`, and names any `extra` file it writes too. A file nothing
+    changed is left alone."""
     from picks_conveyance import registry, seed_store
     files = [DATA_DIR / f"{t.lower()}-roster.csv" for t in sorted(teams)] + [
         PICKS_FILE, registry.REGISTRY_FILE, seed_store.DEFAULT_OUT, TRADING_BLOCK_FILE,
-        TEAM_STATE_FILE, TRADE_EXCEPTIONS_FILE, TRANSACTIONS_FILE]
+        TEAM_STATE_FILE, TRADE_EXCEPTIONS_FILE, TRANSACTIONS_FILE, *extra]
     before = {f: f.read_text() if f.exists() else None for f in files}
     try:
         yield
@@ -6474,11 +6475,31 @@ def _extension_other_salary(team: str, player: str, bios: dict, season: str) -> 
 
     The player's own figure for that season is the option year or the hold the
     extension replaces, so leaving it in counted him twice (2026-12-25)."""
-    bio = bios.get(player) or {}
-    own = 0
-    if (bio.get("cap_holds") or {}).get(season) not in _FA_HOLD_TYPES:
-        own = _parse_dollar((bio.get("salaries") or {}).get(season, ""))
-    return _compute_team_salary_ex_holds(team, bios, season) - own
+    return _compute_team_salary_ex_holds(team, bios, season) - _salary_ex_hold(player, bios, season)
+
+
+def _salary_ex_hold(slug: str, bios: dict, season: str) -> int:
+    """One player's part of `_compute_team_salary_ex_holds`."""
+    bio = bios.get(slug) or {}
+    if (bio.get("cap_holds") or {}).get(season) in _FA_HOLD_TYPES:
+        return 0
+    return _parse_dollar((bio.get("salaries") or {}).get(season, ""))
+
+
+def _extension_payer(details: ExtensionDetails, ctx: dict, season: str) -> tuple[str, int]:
+    """(team, everyone else's salary) for the team that will pay the extended
+    term in `season`. Normally the team extending him. For an extend-and-trade
+    (`ctx["with_trade"]`) it's the team he is traded to, after the trade."""
+    bios, team = ctx["bios"], details.team.upper()
+    trade = ctx.get("with_trade")
+    if not trade:
+        return team, _extension_other_salary(team, details.player, bios, season)
+    _, _, out_players, in_players = _trade_flows(trade, bios, season)
+    payer = next((t for t, slugs in in_players.items() if details.player in slugs), team)
+    arriving = [s for s in in_players.get(payer, []) if s != details.player]
+    return payer, (_compute_team_salary_ex_holds(payer, bios, season)
+                   + sum(_salary_ex_hold(s, bios, season) for s in arriving)
+                   - sum(_salary_ex_hold(s, bios, season) for s in out_players.get(payer, [])))
 
 
 def _validate_extension(details: ExtensionDetails, ctx: dict) -> list[CheckResult]:
@@ -6747,7 +6768,8 @@ def _validate_extension(details: ExtensionDetails, ctx: dict) -> list[CheckResul
                 ),
             ))
         else:
-            projected = _extension_other_salary(team, player, bios, yr1_season) + yr1_salary
+            payer, others = _extension_payer(details, ctx, yr1_season)
+            projected = others + yr1_salary
             over_hard = cl.get("hard_cap") and projected > cl["hard_cap"]
             estimate_prefix = "ESTIMATED — not yet finalized: " if is_estimate else ""
             estimate_suffix = " This is provisional and may change once the real figure is announced." if is_estimate else ""
@@ -6759,14 +6781,14 @@ def _validate_extension(details: ExtensionDetails, ctx: dict) -> list[CheckResul
                     # "error" (blocking). A real threshold still blocks outright.
                     check="extension_cap_position", passed=False,
                     level="warning" if is_estimate else "error",
-                    message=f"{estimate_prefix}{team} projects to ${projected:,} in {yr1_season}, "
+                    message=f"{estimate_prefix}{payer} projects to ${projected:,} in {yr1_season}, "
                             f"over the league Hard Cap (${cl['hard_cap']:,}).{estimate_suffix}",
                 ))
             else:
                 checks.append(CheckResult(
                     check="extension_cap_position", passed=True,
                     **({"level": "warning"} if is_estimate else {}),
-                    message=f"{estimate_prefix}{team} projects to ${projected:,} in {yr1_season}"
+                    message=f"{estimate_prefix}{payer} projects to ${projected:,} in {yr1_season}"
                             + (f" (Cap: ${cl['cap']:,})" if cl.get("cap") else "") + f".{estimate_suffix}",
                 ))
     else:
@@ -6835,7 +6857,7 @@ def _extension_fact_sheet(details: ExtensionDetails, ctx: dict) -> dict:
         min(details.contract.salaries, key=_season_start) if details.contract.salaries else None)
     cl = ctx["cap_levels"].get(yr1_season, {}) if yr1_season else {}
     # Without the player himself, the same figure extension_cap_position adds Year 1 to.
-    team_salary = _extension_other_salary(team, player, bios, yr1_season) if yr1_season else None
+    payer, team_salary = _extension_payer(details, ctx, yr1_season) if yr1_season else (team, None)
     rookie_scale = _extension_is_rookie_scale(bio, frame)
     cap1 = ({"ceiling": None, "basis": None} if rookie_scale
             else _extension_year1_ceiling(frame["prior_salary"], cl))
@@ -6878,6 +6900,8 @@ def _extension_fact_sheet(details: ExtensionDetails, ctx: dict) -> dict:
         # § 3.11's maximum for Year 1, the same figure extension_max_salary checks.
         "max_salary": {k: mx.get(k) for k in ("amount", "label", "cap_basis", "rose", "rose_amount", "why")},
         "eaps": cl.get("eaps"),
+        # The team those figures are for: in an extend-and-trade, the one he goes to.
+        "cap_team": payer,
         "team_salary_first_extended_season": team_salary,
         "cap_first_extended_season": cl.get("cap") or None,
         "hard_cap_first_extended_season": cl.get("hard_cap") or None,
@@ -7789,6 +7813,59 @@ def apply_offer_sheet(details: OfferSheetDetails, txn_date: str, info: dict, *,
     return txn
 
 
+def _extension_failures(details: ExtensionDetails, ctx: dict, *, force: bool = False,
+                        force_warnings_only: bool = False, can_force: bool = True) -> list[CheckResult]:
+    """Run § 6.2's checks and 422 on any that blocks. Returns the failures let
+    through. `force_warnings_only` is `apply_sign`'s."""
+    checks = _run_validation("extension", details, ctx)
+    failed = [c for c in checks if not c.passed]
+    blocking = [c for c in failed if c.level == "error"] if force_warnings_only else failed
+    if blocking and not force:
+        raise HTTPException(status_code=422, detail={
+            "validation": True,
+            "checks": [c.model_dump() for c in checks],
+            "can_force": can_force,
+        })
+    return failed
+
+
+def check_extension(details: ExtensionDetails, txn_date: str, *, with_trade: TradeIn,
+                    force_warnings_only: bool = False) -> None:
+    """`apply_extension`'s checks without the write, for an extend-and-trade
+    the player has agreed to: it is written later, with its trade."""
+    _extension_failures(details, {**_validation_ctx(), "cur_season": _season_for_date(txn_date),
+                                  "txn_date": txn_date, "with_trade": with_trade},
+                        force_warnings_only=force_warnings_only)
+
+
+def _extension_under_lock(details: ExtensionDetails, txn_date: str, info: dict, description: str,
+                          failed: list[CheckResult]) -> tuple[dict, Optional[list[str]]]:
+    """Write a checked extension and its ledger entry. The caller holds
+    `_txn_lock` and announces it once the lock is released."""
+    txn_id = secrets.token_hex(8)
+    team = _apply_extension(details, txn_date, info, txn_id=txn_id)
+    stored_details = details.model_dump()
+    stored_details["team"] = team
+    # § 4.5's six-month trade freeze must be stamped by the write that
+    # records the agreement, not by anything that could fail/retry/replay
+    # (a Discord post) — see poext-extension-pipeline.md § 2.7.
+    stored_details["announced_date"] = details.announced_date or txn_date
+    forced_checks = [c.check for c in failed] if failed else None
+    if forced_checks:
+        stored_details["_forced_checks"] = forced_checks
+    txn = {
+        "id": txn_id,
+        "type": "extension",
+        "date": txn_date,
+        "created_by": info.get("name", "unknown"),
+        "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "description": description,
+        "details": stored_details,
+    }
+    _append_transaction(txn)
+    return txn, forced_checks
+
+
 def apply_extension(details: ExtensionDetails, txn_date: str, info: dict, *,
                     description: str = "", force: bool = False,
                     force_warnings_only: bool = False,
@@ -7806,37 +7883,8 @@ def apply_extension(details: ExtensionDetails, txn_date: str, info: dict, *,
             "txn_date":    txn_date,
             "trade_exceptions": load_trade_exceptions(),
         }
-        checks = _run_validation("extension", details, val_ctx)
-        failed = [c for c in checks if not c.passed]
-        blocking = [c for c in failed if c.level == "error"] if force_warnings_only else failed
-        if blocking and not force:
-            raise HTTPException(status_code=422, detail={
-                "validation": True,
-                "checks": [c.model_dump() for c in checks],
-                "can_force": True,
-            })
-
-        txn_id = secrets.token_hex(8)
-        team = _apply_extension(details, txn_date, info, txn_id=txn_id)
-        stored_details = details.model_dump()
-        stored_details["team"] = team
-        # § 4.5's six-month trade freeze must be stamped by the write that
-        # records the agreement, not by anything that could fail/retry/replay
-        # (a Discord post) — see poext-extension-pipeline.md § 2.7.
-        stored_details["announced_date"] = details.announced_date or txn_date
-        forced_checks = [c.check for c in failed] if failed else None
-        if forced_checks:
-            stored_details["_forced_checks"] = forced_checks
-        txn = {
-            "id": txn_id,
-            "type": "extension",
-            "date": txn_date,
-            "created_by": info.get("name", "unknown"),
-            "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "description": description,
-            "details": stored_details,
-        }
-        _append_transaction(txn)
+        failed = _extension_failures(details, val_ctx, force=force, force_warnings_only=force_warnings_only)
+        txn, forced_checks = _extension_under_lock(details, txn_date, info, description, failed)
 
     notify_transaction(txn, forced_checks, relay_to_roster_log=relay_to_roster_log)
     return txn
@@ -7910,7 +7958,8 @@ def apply_trade(details: TradeIn, txn_date: str, info: dict, *,
                 description: str = "", force: bool = False,
                 force_warnings_only: bool = False,
                 relay_to_roster_log: bool = False,
-                agreed_date: Optional[str] = None) -> dict:
+                agreed_date: Optional[str] = None,
+                extension: Optional[ExtensionDetails] = None) -> dict:
     """Validate, apply, ledger-append and announce a trade — the exact slice
     of create_transaction's type=="trade" path, factored out so a second
     caller (TRC's finalize, routers/trade_requests.py) can execute a real
@@ -7926,8 +7975,16 @@ def apply_trade(details: TradeIn, txn_date: str, info: dict, *,
     offseason, say) blocked the trade even though finalize had already called
     it legal, and the head got a 422 with no way through but a forced override.
 
-    `agreed_date` is the day every team had agreed, for `_check_trade_deadline`."""
+    `agreed_date` is the day every team had agreed, for `_check_trade_deadline`.
+
+    `extension` is an extend-and-trade's extension (§ 6.2), written with the
+    trade or not at all. The trade is checked before the extension reaches the
+    ledger, so the new deal's own six-month freeze (§ 4.5) can't block it,
+    while an older extension's still does. `force` never covers its errors:
+    PO-EXT has no override for them either. Its ledger id comes back as
+    `extension_txn_id`."""
     txn_id = secrets.token_hex(8)
+    ext_txn = ext_forced = None
     before: list = []   # (release, its forced checks), announced once the lock is off
 
     def _release_note(label: str) -> str:
@@ -7965,6 +8022,9 @@ def apply_trade(details: TradeIn, txn_date: str, info: dict, *,
                     "checks": [c.model_dump() for c in checks],
                     "can_force": True,
                 })
+            ext_failed = _extension_failures(
+                extension, {**val_ctx, "with_trade": details},
+                force_warnings_only=True, can_force=False) if extension else []
 
             # Releases of the team's own players come first, each its own ordinary
             # release — own ledger entry, dead cap, waiver wire; releases of players
@@ -7985,8 +8045,13 @@ def apply_trade(details: TradeIn, txn_date: str, info: dict, *,
                     description=_release_note("before"), force_warnings_only=True))
 
             trade_teams = {t for x in details.transfers for t in (x.from_team, x.to_team)}
-            with _picks_lock, _all_or_nothing(trade_teams):
+            with _picks_lock, _all_or_nothing(trade_teams, *([PLAYER_BIOS_FILE] if extension else [])):
                 _describe_pick_claims(details)
+                if extension:
+                    # First, while he is still on the team extending him.
+                    ext_txn, ext_forced = _extension_under_lock(
+                        extension, txn_date, info,
+                        "Extend-and-trade" + (f", with {description}" if description else ""), ext_failed)
                 teams = _apply_trade(details, txn_date, info, txn_id=txn_id)
                 stored_details = details.model_dump()
                 stored_details["teams"] = teams
@@ -8008,6 +8073,9 @@ def apply_trade(details: TradeIn, txn_date: str, info: dict, *,
         for rel, rel_forced in before:
             announce_release(rel, rel_forced, relay_to_roster_log=relay_to_roster_log)
 
+    if ext_txn:
+        # Always relayed, like PO-EXT's own: nobody types it into #roster-log.
+        notify_transaction(ext_txn, ext_forced, relay_to_roster_log=True)
     notify_transaction(txn, forced_checks, relay_to_roster_log=relay_to_roster_log)
 
     release_txns = [rel for rel, _ in before]
@@ -8017,6 +8085,8 @@ def apply_trade(details: TradeIn, txn_date: str, info: dict, *,
                      for _, slug, kind in release_plan if kind == "after"]
     if release_txns:
         txn = {**txn, "release_txn_ids": [r["id"] for r in release_txns]}
+    if ext_txn:
+        txn = {**txn, "extension_txn_id": ext_txn["id"]}
     return txn
 
 

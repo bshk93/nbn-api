@@ -58,12 +58,16 @@ def _in_days(n: int) -> str:
 # ── 1. Deadlines and decisions ────────────────────────────────────────────────
 
 def trade_consent(team: str, parties: list[str], legs: str, proposed_by: str,
-                  request_id: str, link: str) -> dict:
+                  request_id: str, link: str, extension: str = "", changed: bool = False) -> dict:
+    after = ("the extension goes to the player, and if they agree the trade goes to the TRC for a vote"
+             if extension else "it goes to the TRC for a vote")
     return msg(
-        f"Trade needs {team}'s OK",
-        f"{proposed_by} proposed a trade between {', '.join(parties)}.\n\n{legs}\n\n"
+        f"Trade needs {team}'s OK" + (" again" if changed else ""),
+        (f"The extension terms changed in the trade between {', '.join(parties)}." if changed
+         else f"{proposed_by} proposed a trade between {', '.join(parties)}.")
+        + f"\n\n{legs}\n\n" + (f"{extension}\n\n" if extension else "") +
         f"**What the buttons do.** A click counts right away; there is no second step.\n"
-        f"• **Consent** gives {team}'s OK. Once every team has consented, it goes to the TRC for a vote.\n"
+        f"• **Consent** gives {team}'s OK. Once every team has consented, {after}.\n"
         f"• **Decline** withdraws the whole trade, for every team in it.\n"
         f"Anyone in {team}'s front office can click, as long as their Discord is linked to NBN.",
         link, "View the trade",

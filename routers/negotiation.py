@@ -549,6 +549,8 @@ def publish_thread(kind: str, rec_id: str, published: bool = True,
         ctx, idx, rec = _find(ad, rec_id)
         if published and _is_open(rec):
             raise HTTPException(409, "Publish a thread once the negotiation is over")
+        if published and rec.get("awaiting_trade"):
+            raise HTTPException(409, "This extension is waiting on its trade. Publish once the trade is done.")
         if published and _still_contested(rec, ctx):
             raise HTTPException(409, "Other offers on this player are still live — "
                                      "publish once the decision is made")

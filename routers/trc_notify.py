@@ -22,7 +22,7 @@ import logging
 import os
 
 from . import discord_transport as transport
-from .discord_notify import SITE, _player_name
+from .discord_notify import SITE, _contract_str, _player_name
 from .players import load_player_bios
 
 logger = logging.getLogger(__name__)
@@ -106,6 +106,18 @@ def _legs(item: dict) -> str:
     return _truncate("\n".join(lines), 1000) or "—"
 
 
+def extension_line(item: dict) -> str:
+    """The extension an extend-and-trade depends on, or ""."""
+    ext = item.get("extension")
+    if not ext:
+        return ""
+    try:
+        name = _player_name(ext["player"], load_player_bios()) or ext["player"]
+    except Exception:
+        name = ext["player"]
+    return f"**Only if {name} agrees to an extension**: {_contract_str(ext.get('contract') or {}) or '—'}"
+
+
 def _releases(item: dict) -> dict:
     return {t: s for t, s in ((item.get("trade") or {}).get("releases") or {}).items() if s}
 
@@ -135,9 +147,12 @@ def notify_ready_for_vote(item: dict, needed: int) -> None:
     def build():
         return {"embeds": [{
             "title": _title(item, "ready for a vote"),
-            "description": f"Every team has consented. It needs {needed} approvals.",
+            "description": f"Every team has consented{' and the player agreed to the extension' if item.get('extension') else ''}. "
+                           f"It needs {needed} approvals.",
             "color": COLOR_ACTION,
             "fields": [{"name": "Trade", "value": _legs(item), "inline": False},
+                       *([{"name": "Extension", "value": extension_line(item), "inline": False}]
+                         if item.get("extension") else []),
                        {"name": "Legality", "value": _legality(item), "inline": False}],
             "url": SITE + trade_path(item),
         }], "components": vote_buttons(item["id"])}

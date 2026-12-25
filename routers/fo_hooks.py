@@ -40,12 +40,24 @@ def _name(slug: str) -> str:
 # ── Trades ────────────────────────────────────────────────────────────────────
 
 @_safe
+def trade_changed(item: dict) -> None:
+    """New terms on a linked extension: every team is asked again."""
+    fo_notify.drop(f"trade:{item['id']}")
+    _ask_consent(item, changed=True)
+
+
+@_safe
 def trade_proposed(item: dict) -> None:
+    _ask_consent(item)
+
+
+def _ask_consent(item: dict, changed: bool = False) -> None:
     from . import trc_notify
     legs = trc_notify._truncate(trc_notify._legs(item), 2500)
     for team in item["parties"]:
         fo_notify.emit(team, "trade_consent", m.trade_consent(
-            team, item["parties"], legs, item["created_by"], item["id"], trc_notify.trade_path(item)),
+            team, item["parties"], legs, item["created_by"], item["id"], trc_notify.trade_path(item),
+            extension=trc_notify.extension_line(item), changed=changed),
             ref=f"trade:{item['id']}")
 
 

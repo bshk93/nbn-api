@@ -259,12 +259,20 @@ def notify_player_finalized(slug: str, proposal: dict, final: dict) -> None:
             "url": _link(slug),
         }
         if outcome == "agreed":
-            embed["footer"] = {"text": f"Written to the ledger — txn {final.get('txn_id', '?')}."}
+            embed["footer"] = {"text": "Not written yet: it waits on its trade, which goes to the TRC next."
+                               if final.get("awaiting_trade")
+                               else f"Written to the ledger — txn {final.get('txn_id', '?')}."}
         return {"embeds": [embed]}
     _alert(build)
 
-    if outcome != "agreed":
-        return
+    # An extend-and-trade isn't public until its trade is done, when
+    # extend_and_trade.py calls `announce_agreed`.
+    if outcome == "agreed" and not final.get("awaiting_trade"):
+        announce_agreed(slug, proposal)
+
+
+def announce_agreed(slug: str, proposal: dict, to_team: Optional[str] = None) -> None:
+    """The public `fa-news` line. `to_team` is where an extend-and-trade sent him."""
 
     # No direct #roster-log post here any more. finalize now calls
     # apply_extension for real (transactions.py), which already posts to
@@ -282,5 +290,6 @@ def notify_player_finalized(slug: str, proposal: dict, final: dict) -> None:
     # nothing to hide (decided 2026-10-19). What stays from fa_notify is the
     # boundary: only this accept path reaches the public channel.
     contract_line = _contract_str(proposal.get("contract") or {})
-    _news(slug, f"✍️ **{_name(slug)}** has agreed to a contract extension with **{team}**"
-                + (f": {contract_line}." if contract_line else "."), ping=team)
+    _news(slug, f"✍️ **{_name(slug)}** has agreed to a contract extension with **{proposal['team']}**"
+                + (f" and been traded to **{to_team}**" if to_team else "")
+                + (f": {contract_line}." if contract_line else "."), ping=to_team or proposal["team"])
