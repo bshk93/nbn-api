@@ -511,6 +511,26 @@ check("...and the snapshot covers every one of them",
       trimmed == set(_RENOUNCE_SNAPSHOT_FIELDS))
 
 
+# ── rescinding after the player has moved on ──────────────────────────────────
+print("\nrescind — refused once his contract has changed again")
+
+REN = {"id": "ren", "type": "renounce", "details": {"player": "doe-john", "team": "LAL"}}
+later = lambda *after: txn._later_contract_change(REN, "doe-john", [REN, *after])
+check("nothing since: allowed", later() is None)
+check("another player's signing doesn't count",
+      later({"id": "a", "type": "sign", "details": {"player": "roe-jane"}}) is None)
+check("a match on someone else's offer sheet doesn't count",
+      later({"id": "a", "type": "offer_sheet_decision", "details": {"player": "roe-jane"}}) is None)
+check("a signing since blocks it",
+      (later({"id": "a", "type": "sign", "details": {"player": "doe-john"}}) or {}).get("id") == "a")
+check("so does a trade that moved him",
+      (later({"id": "t", "type": "trade", "details": {"transfers": [
+          {"assets": [{"type": "pick"}, {"type": "player", "slug": "doe-john"}]}]}}) or {}).get("id") == "t")
+check("what came before the renounce doesn't count",
+      txn._later_contract_change(REN, "doe-john", [
+          {"id": "s", "type": "sign", "details": {"player": "doe-john"}}, REN]) is None)
+
+
 print()
 if FAILS:
     print(f"FAILED: {FAILS}")

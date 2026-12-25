@@ -467,6 +467,9 @@ def _sweep_ffa_expiry(state: Optional[dict] = None) -> None:
     requests observing the same expiry must produce one post, not two. A clock
     that expired long ago is still stamped here (so it can never surface later)
     but not announced — see `fa_notify.notify_ffa_closed`.
+
+    The stamp also goes on the `state` passed in: a caller that saves its own
+    copy afterwards would otherwise wipe it and announce the close again.
     """
     state = state if state is not None else _load_state()
     if state.get("mode") != "ffa":
@@ -482,10 +485,12 @@ def _sweep_ffa_expiry(state: Optional[dict] = None) -> None:
         for slug in due:
             entry = fresh["players"].get(slug) or {}
             ffa = entry.get("ffa") or {}
-            if not ffa.get("deadline") or ffa.get("closed_posted") or not _ffa_expired(entry):
+            if not ffa.get("deadline") or not _ffa_expired(entry):
                 continue
-            ffa["closed_posted"] = _now()
-            posted.append((slug, dict(ffa)))
+            if not ffa.get("closed_posted"):
+                ffa["closed_posted"] = _now()
+                posted.append((slug, dict(ffa)))
+            state["players"][slug]["ffa"]["closed_posted"] = ffa["closed_posted"]
         if posted:
             _save_state(fresh)
     for slug, ffa in posted:

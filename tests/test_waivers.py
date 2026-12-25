@@ -293,7 +293,31 @@ def test_sweep_survives_a_bad_waiver():
             setattr(w, n, f)
 
 
+def test_a_waiver_result_cant_be_deleted():
+    print("deleting a waiver_clear")
+    import routers.transactions as t
+    from fastapi import HTTPException
+    ledger = [{"id": "r1", "type": "release", "details": {}}, clear_txn("c1", "r1", "claimed")]
+    saved = {n: getattr(t, n) for n in ("_load_transactions", "_save_json", "log_write")}
+    wrote = []
+    t._load_transactions = lambda: ledger
+    t._save_json = lambda path, data: wrote.append(data)
+    t.log_write = lambda *a: None
+    try:
+        try:
+            t.delete_transaction("c1", {"name": "x"})
+            check("refused", False)
+        except HTTPException as e:
+            check("refused, and nothing written", e.status_code == 422 and not wrote)
+        t.delete_transaction("r1", {"name": "x"})
+        check("anything else still deletes", [x["id"] for x in wrote[0]] == ["c1"])
+    finally:
+        for n, f in saved.items():
+            setattr(t, n, f)
+
+
 def main():
+    test_a_waiver_result_cant_be_deleted()
     test_sweep_survives_a_bad_waiver()
     test_h2h_record()
     test_relevant_record_season()

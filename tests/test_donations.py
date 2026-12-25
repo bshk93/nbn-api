@@ -123,6 +123,27 @@ raw = json.loads(donations.DONATIONS_FILE.read_text())
 check("exactly one row", len(raw) == 1)
 check("the edit persisted", raw[0]["team"] == "ATL" and raw[0]["amount"] == 50)
 
+# ── the NB¥ an edit moves ───────────────────────────────────────────────────
+
+print("the NB¥ an edit moves")
+RATE = donations.wallet.NBY_PER_DOLLAR
+bal = lambda m: donations.wallet.balances().get(m, 0)
+body = {"team": "LAL", "member": "Late", "amount": 10, "date": "2026-09-07"}
+
+late = c.post("/api/donations", json=body, headers=BOD).json()["id"]
+check("a donor who isn't a member is credited nothing", bal("Late") == 0)
+donations.load_members = lambda: {"Late": {}, "Other": {}}
+c.put(f"/api/donations/{late}", json={**body, "date": "2026-09-08"}, headers=BOD)
+check("once they join, any edit credits the donation in full", bal("Late") == 10 * RATE)
+c.put(f"/api/donations/{late}", json={**body, "amount": 4}, headers=BOD)
+check("lowering the amount takes back the difference", bal("Late") == 4 * RATE)
+c.put(f"/api/donations/{late}", json={**body, "member": "Other"}, headers=BOD)
+check("moving it to another member moves the NB¥",
+      (bal("Late"), bal("Other")) == (0, 10 * RATE))
+donations.load_members = lambda: {}
+c.put(f"/api/donations/{late}", json={**body, "member": "Someone"}, headers=BOD)
+check("a donor who has since left still gives back what they were paid", bal("Other") == 0)
+
 print()
 if FAILS:
     print(f"{len(FAILS)} FAILED: " + ", ".join(FAILS))

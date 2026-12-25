@@ -24,8 +24,8 @@ differently from how a fresh signing would.
 
 Scope: rostered, non-two-way players; holds from the current season on.
 Two-way deals keep the $0/$1 convention. A hold after a rookie-scale deal
-(§ 3.10's 250%/300% row) is not implemented anywhere, so those are listed
-for a human rather than guessed at.
+(§ 3.10's 250%/300% row) isn't priced here: a pick signing takes it from the
+rookie scale table. Anyone in MANUAL is listed for a human instead.
 
     venv/bin/python repair_fa_holds.py                 # dry run: the plan
     venv/bin/python repair_fa_holds.py --player hauser-sam
@@ -59,18 +59,21 @@ from routers.transactions import (                                     # noqa: E
     _FA_HOLD_TYPES, _autofill_fa_hold_amounts, _season_shift,
 )
 
-# Holds after a rookie-scale deal: § 3.10's 250%/300% row has no
-# implementation, so a percentage here would be a guess.
-MANUAL = {
-    "prosper-omax": "hold follows a rookie-scale deal (§ 3.10 250%/300% row isn't implemented)",
-}
+# Players to report and leave alone, slug -> why.
+MANUAL: dict[str, str] = {}
 
-# A deal that pays exactly the minimum but was entered under another method.
+# Minimum deals the contract record doesn't show as one.
+#
+# Omax Prosper's rookie option was declined, and NYK signed him on 2026-04-12 to
+# a minimum deal that climbs a tier a year ($2,296,274 / $2,497,812 / $2,707,612),
+# then traded him to DAL. His hold follows that deal, not the rookie one.
+#
 # Larry Nance's 1-year CLE deal (2026-08-11) went in as `bird_rights` at the
 # 26-27 1-year minimum, $2,449,421; the league sheet holds him as a minimum
 # player ($1 shorthand), and a 190% Full Bird hold on a minimum salary is not
 # what § 3.10 describes.
 METHOD_OVERRIDE = {
+    "prosper-omax": "minimum",
     "nance-larry": "minimum",
 }
 
@@ -93,9 +96,11 @@ def _governing_method(slug: str, bio: dict, prev_season: str, cap_levels: dict, 
     § 3.10, and a salary at or under that season's 2-year minimum confirms
     it. A real figure with no record is the sheet's own pricing — often a
     second-round or rookie deal — and is left alone."""
+    if slug in METHOD_OVERRIDE:
+        return METHOD_OVERRIDE[slug]
     contracts = bio.get("contracts") or []
     if contracts and prev_season in (contracts[-1].get("salaries") or {}):
-        return METHOD_OVERRIDE.get(slug) or contracts[-1].get("signing_method")
+        return contracts[-1].get("signing_method")
     if not stub:
         return None
     prev = _parse_dollar((bio.get("salaries") or {}).get(prev_season, "") or "")

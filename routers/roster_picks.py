@@ -149,9 +149,19 @@ def save_picks(picks: list[dict]) -> dict | None:
     # Keep the conveyance model (picks_conveyance/) in sync with every write to
     # the flat ledger — never raises, so a bug here can't corrupt the write above
     # (which has already completed). A trade checks what comes back and undoes
-    # itself on None; the other callers carry on.
+    # itself on None; a single-pick write goes through save_picks_or_undo.
     from picks_conveyance import resync as _pc_resync
     return _pc_resync.resync()
+
+
+def save_picks_or_undo(picks: list[dict], before: list[dict]) -> None:
+    """`save_picks`, or put `before` back and refuse with a 500. The site reads
+    the conveyance store, so a flat ledger it couldn't be rebuilt from is a pick
+    change nobody can see. The caller holds `_picks_lock`."""
+    if save_picks(picks) is None:
+        save_picks(before)
+        raise HTTPException(status_code=500, detail=(
+            "The pick ledger couldn't be rebuilt with this change, so nothing was saved."))
 
 
 def _pick_year_horizon(season: str) -> int:
@@ -347,12 +357,13 @@ def upsert_pick(
                "FROZEN_REASON": body.frozen_reason.strip()}
 
     with _picks_lock:
-        picks = load_picks()
+        before = load_picks()
+        picks = list(before)
         for i, p in enumerate(picks):
             if p.get("YEAR") == str(year) and p.get("ROUND") == str(rnd) and p.get("ORIG", "").upper() == orig:
                 old_owner = p.get("OWNER", "")
                 picks[i] = updated
-                save_picks(picks)
+                save_picks_or_undo(picks, before)
                 action = f"traded to {owner}" if old_owner.upper() != owner else "updated"
                 log_write(info, f"PUT picks {year} R{rnd} {orig} — {action} pick={body.pick} protected={body.protected} swap_owner={swap_owner or None} notes={body.notes!r} frozen={body.frozen}")
                 responses = [pick_to_response(p) for p in picks]
@@ -362,7 +373,7 @@ def upsert_pick(
         # New pick
         picks.append(updated)
         picks.sort(key=lambda p: (p["YEAR"], p["ROUND"], p["ORIG"]))
-        save_picks(picks)
+        save_picks_or_undo(picks, before)
         log_write(info, f"PUT picks {year} R{rnd} {orig} (new) — owner={owner}")
         responses = [pick_to_response(p) for p in picks]
         enrich_swap_conveys(responses)
@@ -379,7 +390,7 @@ def delete_pick(year: int, rnd: int, orig: str, info: dict = Depends(require_rol
                              and p.get("ORIG", "").upper() == orig)]
         if len(new_picks) == len(picks):
             raise HTTPException(status_code=404, detail="Pick not found")
-        save_picks(new_picks)
+        save_picks_or_undo(new_picks, picks)
     log_write(info, f"DELETE picks {year} R{rnd} {orig}")
     return {"ok": True}
 

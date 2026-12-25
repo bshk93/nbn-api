@@ -51,17 +51,28 @@ def _nbyen(member: str, amount: int) -> tuple[str, int] | None:
     return member, amount * wallet.NBY_PER_DOLLAR
 
 
-def _credit_lines(donation_id: str, old: tuple[str, int] | None, new: tuple[str, int] | None) -> list[dict]:
-    """Ledger lines taking a donation from `old` (member, NB¥) to `new`. An add
-    has no old; an edit reverses what changed. Both carry the donation's id."""
+def _credited(donation_id: str) -> dict[str, float]:
+    """What a donation has actually paid out so far, per member. Read from the
+    ledger, not worked out from today's membership: a donor who joined after
+    donating was never credited, and there is nothing of theirs to take back."""
     ref = f"donation:{donation_id}"
-    delta: dict[str, int] = {}
-    if old:
-        delta[old[0]] = delta.get(old[0], 0) - old[1]
+    paid: dict[str, float] = {}
+    for r in wallet.read_ledger():
+        if r.get("ref") == ref:
+            paid[r["member"]] = paid.get(r["member"], 0) + r["delta"]
+    return {m: d for m, d in paid.items() if d}
+
+
+def _credit_lines(donation_id: str, old: dict[str, float], new: tuple[str, int] | None,
+                  reason: str) -> list[dict]:
+    """Ledger lines taking a donation from `old` (NB¥ paid per member) to `new`.
+    An add has no old; an edit reverses what changed. Both carry the donation's id."""
+    ref = f"donation:{donation_id}"
+    delta = {m: -paid for m, paid in old.items()}
     if new:
         delta[new[0]] = delta.get(new[0], 0) + new[1]
     return [{"member": m, "delta": d, "kind": "donation", "ref": ref,
-             "reason": "Donation" if not old else "Donation corrected"}
+             "reason": reason}
             for m, d in delta.items() if d]
 
 
@@ -87,7 +98,8 @@ def add_donation(body: DonationIn, info: dict = Depends(require_role("bod"))):
         data = _load_donations()
         data.append(donation)
         _save_donations(data)
-        lines = _credit_lines(donation["id"], None, _nbyen(donation["member"], donation["amount"]))
+        lines = _credit_lines(donation["id"], {}, _nbyen(donation["member"], donation["amount"]),
+                              "Donation")
         if lines:
             wallet.post(lines)
     log_write(info, f"POST donations — {donation['team']} {donation['member']} ${donation['amount']}")
@@ -101,7 +113,6 @@ def edit_donation(donation_id: str, body: DonationIn, info: dict = Depends(requi
         data = _load_donations()
         for d in data:
             if d["id"] == donation_id:
-                before = _nbyen(d["member"], d["amount"])
                 d.update({
                     "team": body.team.upper(),
                     "member": body.member.strip(),
@@ -113,7 +124,8 @@ def edit_donation(donation_id: str, body: DonationIn, info: dict = Depends(requi
                 _save_donations(data)
                 # A correction can take back NB¥ the member already spent, so
                 # it's allowed to leave them below zero.
-                lines = _credit_lines(donation_id, before, _nbyen(d["member"], d["amount"]))
+                lines = _credit_lines(donation_id, _credited(donation_id),
+                                      _nbyen(d["member"], d["amount"]), "Donation corrected")
                 if lines:
                     wallet.post(lines, allow_negative=True)
                 log_write(info, f"PUT donations/{donation_id} — {d['team']} {d['member']} ${d['amount']}")

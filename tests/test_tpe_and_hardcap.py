@@ -160,8 +160,18 @@ def test_buyout_detection():
                                  "star-player", "2027-01-15", SEASON, {}, "")) is None)
 
 
+def test_tpe_expiry_uses_the_trade_date():
+    print("a Trade Exception's expiry is judged on the trade's date")
+    tpes = {"LAL": [{"id": "x", "amount": 10_000_000, "remaining": 10_000_000,
+                     "acquired_date": "2025-07-01", "expires_date": "2026-07-01"}]}
+    on = lambda day: T._check_tpe_absorption("LAL", 5_000_000, 0, "x", tpes, SEASON, day).passed
+    check("good on its last day, even when entered later", on("2026-07-01") is True)
+    check("not the day after", on("2026-07-02") is False)
+
+
 def main():
     test_tpe_bankable()
+    test_tpe_expiry_uses_the_trade_date()
     test_buyout_detection()
     print("\n" + "=" * 40)
     if FAILS:

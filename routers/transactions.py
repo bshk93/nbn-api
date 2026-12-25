@@ -36,7 +36,7 @@ from . import years_of_service
 from .league_time import league_today_str, LEAGUE_TZ
 from .players import load_player_bios, save_player_bios, _build_team_map, _scrub_trading_block, _display_name
 from .roster_picks import (
-    load_picks, save_picks, _all_picks_flat, _pick_year_horizon,
+    load_picks, save_picks, save_picks_or_undo, _all_picks_flat, _pick_year_horizon,
     load_team_state, save_team_state, get_season_state,
     DEFAULT_SEASON_STATE, _maybe_set_hard_cap, _bae_available,
     load_trade_exceptions, save_trade_exceptions,
@@ -600,6 +600,29 @@ def _apply_renounce(details: RenounceDetails, txn_date: str, info: dict) -> tupl
     return team, snapshot
 
 
+# Transactions that change the contract of the one player they name.
+_CONTRACT_CHANGE_TYPES = {
+    "sign", "sign_pick", "pick", "convert_twoway", "extension", "accept_qo", "release",
+    "renounce", "waiver_clear", "offer_sheet", "offer_sheet_decision", "void_player", "stash",
+}
+
+
+def _later_contract_change(src: dict, player: str, txns: list[dict]) -> dict | None:
+    """The first transaction logged after `src` that changed `player`'s contract
+    or moved him, or None. The ledger is append-only, so its order is the order
+    things were applied in, whatever date each one carries."""
+    start = next(i for i, t in enumerate(txns) if t.get("id") == src.get("id")) + 1
+    for t in txns[start:]:
+        d = t.get("details") or {}
+        if t.get("type") in _CONTRACT_CHANGE_TYPES and d.get("player") == player:
+            return t
+        if t.get("type") == "trade" and any(
+                a.get("slug") == player
+                for x in d.get("transfers") or [] for a in x.get("assets") or []):
+            return t
+    return None
+
+
 def _apply_rescind_renounce(details: "RescindRenounceDetails", txn_date: str, info: dict) -> tuple[str, str]:
     """Restore a renounced free agent to the team that renounced them, from the
     snapshot the renounce recorded. Returns ``(team, player)``.
@@ -653,6 +676,15 @@ def _apply_rescind_renounce(details: "RescindRenounceDetails", txn_date: str, in
             status_code=422,
             detail=(f"{player!r} is already on {current_team}'s roster — a renounce can only be "
                     "rescinded while the player is still unsigned."),
+        )
+    # Unsigned now isn't enough: he may have signed elsewhere and been released
+    # since, and the snapshot would overwrite what that contract left behind.
+    later = _later_contract_change(src, player, txns)
+    if later:
+        raise HTTPException(
+            status_code=422,
+            detail=(f"{player!r} has had a {later['type']} since this renounce ({later.get('date')}), "
+                    "so it can't be rescinded."),
         )
 
     bio = bios[player]
@@ -1376,6 +1408,31 @@ def _apply_pick(details: PickDetails, txn_date: str, info: dict):
     if "SLUG" not in headers:
         raise HTTPException(status_code=422, detail=f"Roster for {team} uses legacy format; migrate before using transactions")
 
+    pick = details.pick
+    updated_row = {
+        "YEAR": str(pick.year), "ROUND": str(pick.round), "ORIG": orig,
+        "OWNER": team,
+        "PICK": str(pick.pick_number) if pick.pick_number is not None else "",
+        "PLAYER": details.player,
+        "PROTECTED": "", "SWAP_OWNER": "", "NOTES": "",
+    }
+    # The pick goes first: it's the one write here that can be refused, and
+    # refusing it must leave the player untouched.
+    new_row = False
+    with _picks_lock:
+        before = load_picks()
+        picks = list(before)
+        for i, p in enumerate(picks):
+            if (p.get("YEAR") == str(pick.year) and p.get("ROUND") == str(pick.round)
+                    and p.get("ORIG", "").upper() == orig):
+                picks[i] = updated_row
+                break
+        else:
+            new_row = True
+            picks.append(updated_row)
+            picks.sort(key=lambda p: (p["YEAR"], p["ROUND"], p["ORIG"]))
+        save_picks_or_undo(picks, before)
+
     # A pick conveys draft rights only — the player lands on the roster with no
     # contract. The salary comes later via a separate `sign` step. (Roster CSVs
     # store SLUG,OVR only; the TYPE here is dropped on write — bio.type is the
@@ -1395,28 +1452,8 @@ def _apply_pick(details: PickDetails, txn_date: str, info: dict):
         bio["draft_pick"] = details.pick.pick_number
     save_player_bios(bios)
 
-    pick = details.pick
-    updated_row = {
-        "YEAR": str(pick.year), "ROUND": str(pick.round), "ORIG": orig,
-        "OWNER": team,
-        "PICK": str(pick.pick_number) if pick.pick_number is not None else "",
-        "PLAYER": details.player,
-        "PROTECTED": "", "SWAP_OWNER": "", "NOTES": "",
-    }
-    with _picks_lock:
-        picks = load_picks()
-        for i, p in enumerate(picks):
-            if (p.get("YEAR") == str(pick.year) and p.get("ROUND") == str(pick.round)
-                    and p.get("ORIG", "").upper() == orig):
-                picks[i] = updated_row
-                save_picks(picks)
-                log_write(info, f"TXN pick — {details.player} → {team} ({pick.year} R{pick.round} {orig})")
-                return
-        picks.append(updated_row)
-        picks.sort(key=lambda p: (p["YEAR"], p["ROUND"], p["ORIG"]))
-        save_picks(picks)
-
-    log_write(info, f"TXN pick — {details.player} → {team} ({pick.year} R{pick.round} {orig} — new row)")
+    log_write(info, f"TXN pick — {details.player} → {team} ({pick.year} R{pick.round} {orig}"
+                    f"{' — new row' if new_row else ''})")
 
 
 def _normalize_trade_assets(details: TradeIn) -> tuple[set[str], set[tuple]]:
@@ -3425,12 +3462,15 @@ def _check_tpe_absorption(
     tpe_id: str,
     trade_exceptions: dict,
     season: str,
+    trade_date: str | None = None,
 ) -> CheckResult:
     """Trade Exception (TPE) absorption (§ 4.1a): a team may use a banked TPE
     to acquire a player at or below its remaining balance, without sending
     matching salary back. Cannot be combined with outgoing salary in the same
     acquisition (checked here) or with another exception (checked by the
-    caller, which picks this path or the MLE path, never both)."""
+    caller, which picks this path or the MLE path, never both). Expiry is
+    judged on the trade's own date, so one entered late still uses a TPE that
+    was good on the day."""
     check_name = f"salary_matching_{team.lower()}"
     record = next((e for e in trade_exceptions.get(team, []) if e.get("id") == tpe_id), None)
     if record is None:
@@ -3438,8 +3478,7 @@ def _check_tpe_absorption(
             check=check_name, passed=False, level="error",
             message=f"{team}: no Trade Exception with id {tpe_id!r} on file.",
         )
-    today = league_today_str()
-    if record.get("expires_date", "") < today:
+    if record.get("expires_date", "") < (trade_date or league_today_str()):
         return CheckResult(
             check=check_name, passed=False, level="error",
             message=(f"{team}: Trade Exception {tpe_id} expired {record['expires_date']} "
@@ -5725,7 +5764,8 @@ def _validate_trade(details: TradeIn, ctx: dict) -> list[CheckResult]:
                 ))
             elif tpe_id:
                 checks.append(_check_tpe_absorption(team, match_inc, out, tpe_id,
-                                                    ctx.get("trade_exceptions", {}), season))
+                                                    ctx.get("trade_exceptions", {}), season,
+                                                    ctx.get("txn_date")))
             else:
                 sm = None
                 absorbed, matched_inc, split_err = _exception_absorption_split(
@@ -8313,6 +8353,12 @@ def delete_transaction(txn_id: str, info: dict = Depends(require_role("rosters")
         filtered = [t for t in txns if t.get("id") != txn_id]
         if len(filtered) == len(txns):
             raise HTTPException(status_code=404, detail="Transaction not found")
+        # Its record is all that marks the waiver settled: without it the next
+        # read of /api/waivers would settle the same waiver a second time.
+        if any(t.get("id") == txn_id and t.get("type") == "waiver_clear" for t in txns):
+            raise HTTPException(status_code=422, detail=(
+                "A waiver result can't be deleted: the waiver would reopen and be settled "
+                "again. Correct the player's contract or roster instead."))
         _save_json(TRANSACTIONS_FILE, filtered)
     log_write(info, f"TXN delete — {txn_id}")
     return {"deleted": txn_id}

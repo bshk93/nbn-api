@@ -34,6 +34,7 @@ Nothing here touches the network — the transport's enqueue is a list append.
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
 from datetime import datetime, timedelta, timezone
@@ -494,6 +495,13 @@ check("...and never again, however often it is observed", len(news()) == 1, news
 check("the guard is persisted, not just in memory",
       STATE["players"]["curry-stephen"]["ffa"].get("closed_posted") and SAVED["n"] == 1,
       SAVED["n"])
+
+reset()
+stale = json.loads(json.dumps(STATE))
+fa._sweep_ffa_expiry(stale)
+check("the caller's own copy is stamped too, so saving it keeps the guard",
+      stale["players"]["curry-stephen"]["ffa"].get("closed_posted")
+      == STATE["players"]["curry-stephen"]["ffa"].get("closed_posted") is not None)
 
 reset()
 STATE["players"]["curry-stephen"]["ffa"] = {"deadline": iso(-1)}
