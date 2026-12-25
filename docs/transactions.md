@@ -48,6 +48,13 @@ Adds player to a team roster and sets their contract.
 
 **Auto-computed trailing cap hold (§ 3.10):** if `contract.cap_holds` names a season as `UFA`/`RFA` but `contract.salaries` didn't already price that season, the dollar figure is computed automatically from the last real contract year's salary × the Bird-rights percentage (150%/190% Full Bird, 130% Early Bird, 120% Non-Bird), clamped to that player's min/max salary for the hold season, and written into `player-bios.json`'s `salaries`. Bird tier comes from `bird_rights_type` if given, else is derived from how many consecutive prior seasons the player's own `contracts` history shows them with this team (3+ = Full Bird/QVFA, 2 = Early Bird/EQVFA, else Non-Bird). A Full Bird hold additionally needs to know whether the prior salary is above or below that season's EAPS — if EAPS isn't on file yet for that season, pass `eaps_assumption: "above"` or `"below"` or the request 422s; the resulting figure is recorded as a placeholder in `player-bios.json`'s `cap_hold_notes[season]` pending real EAPS. Not yet implemented: the rookie-scale-final-year (250%/300%) and coming-off-a-minimum-contract carve-outs in § 3.10 — both still need an explicit dollar figure in `contract.salaries` for now. Same logic applies to `offer_sheet` (via its internal `sign` call), `convert_twoway`, and `sign_pick`, all of which also accept `bird_rights_type`/`eaps_assumption`.
 
+**Funding:** a declared exception is checked for its amount and its own maximum
+length (`exception_length_{team}`: NTMLE 4 years, TMLE 2, BAE 2, Room 3; option years
+count). Another team's RFA can't be entered as a `sign` (`rfa_outside_signing`, § 3.15):
+it has to be an `offer_sheet`. Only the office's path runs that check, since the PDC
+scores a rival's offer with the same validator and then writes it as an offer sheet;
+`/api/validate/sign?office=1` turns it on for the office form and the simulator.
+
 **Releases to make room (§ 2.1, § 5.1):** `releases: ["slug", ...]` names players on the signing team that it releases only if the signing goes through. They count in the roster-size check, and each is released as its own ordinary `release` (dead cap, waiver wire) right after the signing is written; the sign row's response carries `release_txn_ids`. A named player who is the signee, is listed twice, or has no contract left is an error that `force` can't clear. One who has since left the team is a warning and isn't counted. The same field is on `offer_sheet` (carried out by an `offer_sheet_decision` of `not_matched`; a match releases nobody), on FA offers (`POST /api/fa/offers`, carried out when the offer wins), and on waiver claims (`POST /api/waivers/{id}/claim`, carried out when the claim is awarded). A team's pending FA offers and waiver claims can't name the same cut twice. Checks: `_signing_release_checks`.
 
 ---
@@ -68,6 +75,10 @@ hold until it resolves.
   "bird_rights_type": null
 }
 ```
+
+`signing_method` is required: a blank one is an error
+(`signing_method_declared_{team}`). The funding is checked again when the offer goes
+unmatched, since the team's room can change while it is open.
 
 No `outcome` — that is a separate decision by a different team, and collapsing
 the two attributed the incumbent's choice to whoever typed the transaction.
@@ -439,6 +450,10 @@ Promotes a two-way player to a full player contract. No dead cap, no roster move
 - `{team}-roster.csv` → clears the `TYPE` field on the player's row
 
 **Validation:** player must currently have `type = "two-way"` and be on a roster.
+`signing_method` must be declared. A `minimum` conversion is allowed at any time but
+has to run as long as the two-way deal it replaces (`conversion_length`, § 2.2); any
+other needs cap room or an exception. The converted player can't be traded for three
+months or until December 15, whichever is earlier (`conversion_trade_freeze_{slug}`).
 
 ---
 

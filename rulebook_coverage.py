@@ -75,11 +75,14 @@ CHECK_SECTIONS: dict[str, tuple[str, ...]] = {
     "buyout_signing_{}":          ("1.5",),
     "byc_{}":                     ("4.2",),
     "contract_has_salary_years":  ("3.13",),
+    "conversion_length":          ("2.2",),
+    "conversion_trade_freeze_{}": ("2.2", "4.5"),
     "declared_experience":        ("3.12",),
     "draft_rights":               ("7.1",),
     "early_bird_length":          ("3.8",),
     "early_bird_year1":           ("3.8",),
     "empty_roster_charge_{}":     ("2.1a",),
+    "exception_length_{}":        ("3.3", "3.4", "3.5", "3.6"),
     "extension_cap_position":     ("6.2",),
     "extension_eligibility":      ("6.2",),
     "extension_max_year1":        ("6.2",),
@@ -138,6 +141,7 @@ CHECK_SECTIONS: dict[str, tuple[str, ...]] = {
     "renounce_eligible":          ("3.10",),
     "rescind_cap_restriction":    ("3.10",),
     "rookie_scale":               ("7.1",),
+    "rfa_outside_signing":        ("3.15",),
     "roster_minimum":             ("2.1", "2.1a"),
     "roster_size":                ("2.1",),
     "roster_size_{}":             ("2.1",),
@@ -158,7 +162,7 @@ CHECK_SECTIONS: dict[str, tuple[str, ...]] = {
     "signing_method_declared_{}": ("3.1", "3.6"),
     # `_check_exception_absorption` resolves the MLE bucket here, which is what
     # makes NTMLE/TMLE availability at each apron a real check.
-    "signing_method_{}":          ("1.6", "3.2", "3.3", "3.4", "3.6"),
+    "signing_method_{}":          ("1.2", "1.6", "3.2", "3.3", "3.4", "3.6"),
     "stash_draft_rights":         ("7.1", "7.4"),
     "stash_grounds":              ("7.1", "7.4"),
     "stash_not_in_2k":            ("7.1",),
@@ -203,8 +207,8 @@ SECTION_ENFORCED_BY: dict[str, str] = {
 SECTION_REVIEW: dict[str, str] = {
     "2.3":  "a secondary outside the pool is saved and flagged, not "
             "refused: the streamer OKs the exception by setting it in 2K",
-    "1.2":  "no check blocks a team for being over the soft cap; the position "
-            "is reported and read by a human",
+    "1.2":  "a signing, conversion or offer sheet has to be funded by cap room or "
+            "an exception the team has; a figure edited in by hand is not checked",
     "1.3":  "the ceiling is enforced on every write, but the grace period is not "
             "modeled — an over-the-cap team inside it is cleared by hand",
     "1.5":  "only the buyout-signing restriction is checked; the rest of the "
@@ -238,7 +242,7 @@ SECTION_REVIEW: dict[str, str] = {
             "still goes through committee review",
     "3.15": "the offer sheet and the match decision are checked; the funding "
             "the match consumes is not linked back to the holds",
-    "4.5":  "the trade limit, the post-signing and extension trade freezes, and "
+    "4.5":  "the trade limit, the post-signing, conversion and extension trade freezes, and "
             "re-acquisition on a signing are checked; re-acquisition by trade "
             "and the rest of § 4.5 are read by a human",
     "4.6":  "the Touch Rule is not modeled — multi-team trades are reviewed",
