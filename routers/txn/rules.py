@@ -3,7 +3,7 @@
 Moved out of routers/transactions.py; see routers/txn/__init__.py."""
 import re
 from .. import season_calendar, years_of_service
-from ..constants import ROSTER_CHARGE_MIN, ROSTER_MAX, ROSTER_MIN, ROSTER_OFFSEASON_MAX, SALARY_MATCH_TIER1_CAP, SALARY_MATCH_TIER2_CAP, TWO_WAY_MAX, VALID_TEAMS
+from ..constants import ROSTER_CHARGE_MIN, ROSTER_MAX, ROSTER_MIN, ROSTER_OFFSEASON_MAX, SALARY_MATCH_BASE, SALARY_MATCH_BASE_CAP, TWO_WAY_MAX, VALID_TEAMS
 from ..league_time import LEAGUE_TZ
 from ..players import _display_name
 from ..roster_picks import _bae_available, get_season_state
@@ -900,14 +900,19 @@ def _universal_hard_cap_check(team: str, projected: int, season: str,
     )
 
 
-def _salary_match_limit(outgoing: int) -> int:
-    """Max incoming salary allowed under standard (below First Apron) tiered matching (§ 4.2)."""
-    if outgoing <= SALARY_MATCH_TIER1_CAP:
-        return 2 * outgoing + 250_000
-    elif outgoing <= SALARY_MATCH_TIER2_CAP:
-        return outgoing + 8_527_000
-    else:
-        return round(1.25 * outgoing) + 250_000
+def _salary_match_amount(cap: Optional[int]) -> int:
+    """The flat amount in § 4.2's middle tier: $7.5M in 2023-24, grown with the
+    cap and rounded to the nearest $1,000 ($9,096,000 for 26-27). With no cap
+    on file it stays at the base."""
+    return round(SALARY_MATCH_BASE * (cap or SALARY_MATCH_BASE_CAP) / SALARY_MATCH_BASE_CAP / 1000) * 1000
+
+
+def _salary_match_limit(outgoing: int, cap: Optional[int]) -> int:
+    """Max incoming salary allowed under standard (below First Apron) tiered
+    matching (§ 4.2). Written as the CBA has it, not as fixed cutoffs, so the
+    tiers always meet and sending more never lowers the limit."""
+    return max(min(2 * outgoing + 250_000, outgoing + _salary_match_amount(cap)),
+               round(1.25 * outgoing) + 250_000)
 
 
 def _check_contract_raises(

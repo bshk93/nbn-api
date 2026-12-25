@@ -48,6 +48,17 @@ def passes(out, inc, full, c):
     return sm is None or sm.passed
 
 
+print("\n§ 4.2's limit is the NBA's formula")
+CAP = 164_961_000   # 26-27
+check("the middle amount is $9,096,000 for 26-27", T._salary_match_amount(CAP) == 9_096_000)
+check("and the NBA's own $8,527,000 for 25-26", T._salary_match_amount(154_647_000) == 8_527_000)
+for out, want in ((8_000_000, 16_250_000), (8_846_000, 17_942_000), (20_000_000, 29_096_000),
+                  (35_384_000, 44_480_000), (40_000_000, 50_250_000)):
+    got = T._salary_match_limit(out, CAP)
+    check(f"${out:,} out takes back ${want:,}", got == want, got)
+limits = [T._salary_match_limit(o, CAP) for o in range(0, 60_000_000, 1_000)]
+check("sending more never lowers the limit", all(a <= b for a, b in zip(limits, limits[1:])))
+
 print("\nover the cap, below the First Apron: § 4.2 tiers")
 at_salary(190_000_000)
 c = ctx()

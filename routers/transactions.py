@@ -20,7 +20,6 @@ from .constants import (
     _txn_lock, _deadcap_lock, _state_lock, _picks_lock, _trade_exc_lock,
     ROSTER_MAX, ROSTER_OFFSEASON_MAX, ROSTER_MIN, ROSTER_CHARGE_MIN, TWO_WAY_MAX,
     TRADE_LIMIT, TRADE_LIMIT_FROM,
-    SALARY_MATCH_TIER1_CAP, SALARY_MATCH_TIER2_CAP,
 )
 from .storage import (
     read_csv, write_csv, _atomic_write, _load_json, _save_json, log_write, _parse_dollar, _season_start, _season_shift,
@@ -60,7 +59,7 @@ from .txn.rules import (  # noqa: F401
     _YEAR_RE_TXN, _season_start_of, _signing_season_of, _OFFSEASON_START,
     _compute_fa_hold_amount, _minimum_contract_hold,
     _one_year_min_cap_hit, _empty_roster_charge, _real_empty_roster_charge, _FA_HOLD_TYPES,
-    _hard_cap_check, _universal_hard_cap_check, _salary_match_limit, _check_contract_raises,
+    _hard_cap_check, _universal_hard_cap_check, _salary_match_amount, _salary_match_limit, _check_contract_raises,
     _tpe_bankable, _check_bae_eligibility, _mle_zone_from_salary, _resolve_mle_bucket,
     _check_bae_absorption, _check_exception_length, _contract_year_count, _tmle_used, _room_lock_problem, _exception_absorption_split, _cap_room_absorbed, _check_trailing_hold,
     _min_scale_for_season, _min_salary_floor, _minimum_year_ceiling, _prorate,
@@ -3682,7 +3681,7 @@ def _check_salary_matching(
                 ),
             )
     else:
-        limit = _salary_match_limit(outgoing)
+        limit = _salary_match_limit(outgoing, cap)
         if incoming > limit:
             over = incoming - limit
             return CheckResult(
@@ -8217,7 +8216,7 @@ def _trade_fact_sheet(details, ctx: dict) -> dict:
         elif current_ex_holds >= apron1_lvl:
             max_incoming = out + 250_000
         else:
-            max_incoming = _salary_match_limit(out)
+            max_incoming = _salary_match_limit(out, cl_season.get("cap"))
 
         # The largest single outgoing salary — what this team could send without
         # aggregating. If the incoming total needs more than that one leg
@@ -8233,7 +8232,7 @@ def _trade_fact_sheet(details, ctx: dict) -> dict:
         else:
             unaggregated_max_incoming = (unaggregated + 250_000
                                           if current_ex_holds >= apron1_lvl
-                                          else _salary_match_limit(unaggregated))
+                                          else _salary_match_limit(unaggregated, cl_season.get("cap")))
             needs_aggregation = len(leg_salaries) >= 2 and inc > unaggregated_max_incoming
 
         projected_ex_holds = current_ex_holds - out + inc + charge
@@ -8270,6 +8269,7 @@ def _trade_fact_sheet(details, ctx: dict) -> dict:
     return {
         "season": season,
         "cap_levels": ctx["cap_levels"].get(season, {}),
+        "salary_match_amount": _salary_match_amount(ctx["cap_levels"].get(season, {}).get("cap")),
         "teams": teams,
     }
 

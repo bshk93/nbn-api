@@ -294,6 +294,6 @@ TWO_WAY_MAX = 3            # G-League two-way slots, outside the standard limit 
 TRADE_LIMIT = 15           # § 4.5: trades per team per league year (July 1 – June 30); draft-day trades and one deadline-day trade don't count
 TRADE_LIMIT_FROM = "26-27"  # § 4.5: "Effective 2026-27" — no limit is counted for earlier league years
 
-# § 4.2 tier boundary constants
-SALARY_MATCH_TIER1_CAP = 8_527_000
-SALARY_MATCH_TIER2_CAP = 29_000_000
+# § 4.2: the NBA's $7.5M matching amount was set in 2023-24 and grows with the cap
+SALARY_MATCH_BASE = 7_500_000
+SALARY_MATCH_BASE_CAP = 136_021_000
