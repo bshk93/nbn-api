@@ -97,9 +97,11 @@ def _contract_target(bio: dict, season: str, cap_levels: dict, entry: dict):
     target = fn(bio, season, cap_levels, contract)
     # An in-season signing's Year 1 pays only the days that were left (§ 3.12),
     # recorded on the entry when it was signed. Re-pricing it as a full season
-    # would hand the player days he was never under contract for.
+    # would hand the player days he was never under contract for. Only a 1-year
+    # deal is prorated (2026-11-27 ruling, `_is_one_year_deal`); older multi-year
+    # entries still carry the record.
     proration = entry.get("proration")
-    if target is not None and proration and proration.get("season") == season:
+    if is_one_year and target is not None and proration and proration.get("season") == season:
         target = _prorate(target, proration)
     return target
 
