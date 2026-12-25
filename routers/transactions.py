@@ -178,8 +178,18 @@ def _apply_option(details: OptionDetails, info: dict) -> Optional[str]:
     if details.decision == "accept":
         bio["cap_holds"] = {yr: typ for yr, typ in holds.items()
                             if yr != details.year}
+        # A decline reversed by the league office: the limit it set goes too.
+        if (bio.get("declined_rookie_option") or {}).get("season") == details.year:
+            bio.pop("declined_rookie_option")
     else:
         key = _season_start(details.year)
+        if details.option_type == "TEAM_OPT" and season_calendar.is_rookie_scale_option(bio, details.year):
+            # § 3.1: what he can be paid by a team that held this deal. The
+            # hold overwrites the option's salary below, so keep it here.
+            bio["declined_rookie_option"] = {
+                "season": details.year, "team": team, "date": league_today_str(),
+                "amount": _parse_dollar((bio.get("salaries") or {}).get(details.year) or "") or None,
+            }
         bio["salaries"] = {yr: amt for yr, amt in bio.get("salaries", {}).items()
                            if _season_start(yr) < key}
         # § 3.10: auto-compute the resulting hold's dollar figure when the
@@ -205,6 +215,52 @@ def _apply_option(details: OptionDetails, info: dict) -> Optional[str]:
     save_player_bios(bios)
     log_write(info, f"TXN option — {details.player} {details.decision} {details.option_type} {details.year}")
     return team
+
+
+def _declined_rookie_option(slug: str, bio: dict, season: str) -> Optional[dict]:
+    """The declined rookie-scale option (§ 3.1) that `slug` reaches `season`'s
+    free agency from, plus `teams`, everyone the limit binds: the team that
+    signed the rookie deal and each team it was later traded to or claimed by.
+    None when he has no such option or has signed another deal since.
+
+    `_apply_release` drops the record, since a waived player's free agency
+    comes from the waiver and not from the option."""
+    rec = bio.get("declined_rookie_option") or {}
+    if rec.get("season") != season:
+        return None
+    events = _player_acquisition_index().get(slug, [])
+    if any(kind == "sign" and date > rec["date"] for date, kind, _ in events):
+        return None
+    signed = next((i for i, (_, kind, _t) in enumerate(events) if kind == "sign"), None)
+    teams = {t for _, kind, t in events[signed or 0:] if kind in ("sign", "trade")}
+    if signed is None and bio.get("draft_team"):
+        teams.add(bio["draft_team"].upper())
+    return {**rec, "teams": teams | {rec["team"], *rec.get("claimed_by", [])}}
+
+
+def _check_declined_rookie_option(details: SignDetails, bios: dict, season: str) -> Optional[CheckResult]:
+    """§ 3.1: a team that held a first-rounder's rookie-scale deal can't pay
+    him more in Year 1 than the option on it that was declined, even with cap
+    room. Any other team can."""
+    team, bio = details.team.upper(), bios.get(details.player) or {}
+    salaries = details.contract.salaries or {}
+    rec = _declined_rookie_option(details.player, bio, season)
+    if details.contract.type == "two-way" or season not in salaries or not rec or team not in rec["teams"]:
+        return None
+    year1, limit = _parse_dollar(salaries[season]), rec.get("amount")
+    if not limit:
+        return CheckResult(
+            check="declined_rookie_option", passed=False, level="warning",
+            message=(f"His {season} rookie-scale option was declined, so {team} can't pay him more than it "
+                     f"was worth (§ 3.1), but the option's amount isn't on file. Check it by hand."),
+        )
+    ok = year1 <= limit
+    return CheckResult(
+        check="declined_rookie_option", passed=ok, level="error",
+        message=(f"Year 1 salary (${year1:,}) is {'within' if ok else 'over'} ${limit:,}, what his declined "
+                 f"{season} rookie-scale option was worth. {team} held that deal, so it can't pay him more "
+                 f"than the option would have (§ 3.1)."),
+    )
 
 
 def _declined_option_hold(bio: dict, team: str, details: "OptionDetails",
@@ -406,6 +462,10 @@ def _apply_release(details: ReleaseDetails, txn_date: str, info: dict) -> tuple[
 
     bio = bios[details.player]
     snapshot = {f: json.loads(json.dumps(bio.get(f))) for f in _RENOUNCE_SNAPSHOT_FIELDS if f in bio}
+    # Waived, he no longer reaches free agency through the declined option. A
+    # claiming team gets the record back with the contract.
+    if "declined_rookie_option" in bio:
+        snapshot["declined_rookie_option"] = bio.pop("declined_rookie_option")
     terminated_salary = str((bio.get("salaries") or {}).get(cur_season, "") or "")
     holds_map = bio.get("cap_holds") or {}
     guaranteed = bio.get("guaranteed", {})
@@ -4023,6 +4083,10 @@ def _validate_sign(details: SignDetails, ctx: dict) -> list[CheckResult]:
     if r:
         checks.append(r)
 
+    r = _check_declined_rookie_option(details, bios, season)
+    if r:
+        checks.append(r)
+
     r = _check_early_bird_year1(details, bios, season, ctx["cap_levels"])
     if r:
         checks.append(r)
@@ -6469,6 +6533,33 @@ def _extension_season(details: ExtensionDetails, ctx: dict) -> str:
     return ctx["cur_season"]
 
 
+def _extend_and_trade_limits(details: ExtensionDetails, ctx: dict, rookie_scale: bool) -> Optional[dict]:
+    """§ 6.2's extend-and-trade limits, or None when they don't apply:
+    `{why, until, last_season, year1_pct, raise_pct}`.
+
+    They cover an extend-and-trade, and a veteran extension within six months
+    of his team trading for him, which would otherwise be a way around them.
+    `last_season` counts four seasons from the one the extension is signed in.
+    `year1_pct` is None for a rookie-scale extension, which has no ceiling."""
+    last_season = _season_shift(_extension_season(details, ctx), 3)
+    if details.kind == "extend_and_trade":
+        return {"why": "This is an extend-and-trade", "until": None, "last_season": last_season,
+                "year1_pct": None if rookie_scale else 120, "raise_pct": 0.05}
+    if rookie_scale:
+        return None
+    team = details.team.upper()
+    signed = details.submitted_date or ctx.get("txn_date") or league_today_str()
+    trades = [d for d, kind, t in _player_acquisition_index().get(details.player, [])
+              if kind == "trade" and t == team and d <= signed]
+    if not trades:
+        return None
+    until = _add_months(datetime.strptime(max(trades), "%Y-%m-%d"), 6).date().isoformat()
+    if signed >= until:
+        return None
+    return {"why": f"{team} traded for him on {max(trades)}, so the extend-and-trade limits apply until {until}",
+            "until": until, "last_season": last_season, "year1_pct": 120, "raise_pct": 0.05}
+
+
 def _extension_other_salary(team: str, player: str, bios: dict, season: str) -> int:
     """Everyone else's salary in the first extended season, on the Hard Cap
     measure (§ 1.3: no free-agent or draft-rights holds).
@@ -6646,6 +6737,29 @@ def _validate_extension(details: ExtensionDetails, ctx: dict) -> list[CheckResul
         checks.append(CheckResult(check="extension_min_length", passed=True,
                                   message=f"{len(real_years)} guaranteed years."))
 
+    # ── extension_max_length (extend-and-trade limits: 4 seasons in all) ────
+    limits = _extend_and_trade_limits(details, ctx, rookie_scale)
+    if limits:
+        # A trailing UFA/RFA line is the hold after the deal, not a season of it.
+        seasons = [y for y in details.contract.salaries
+                   if (details.contract.cap_holds or {}).get(y) not in _FA_HOLD_TYPES]
+        last = max(seasons, key=_season_start) if seasons else None
+        ok = not last or _season_start(last) <= _season_start(limits["last_season"])
+        checks.append(CheckResult(
+            check="extension_max_length", passed=ok, level="error",
+            message=(f"{limits['why']}. It can cover at most 4 seasons counting this one, so it must end by "
+                     f"{limits['last_season']} (§ 6.2)" + ("." if ok else f", and this one ends in {last}.")),
+        ))
+
+    # ── extension_no_rookie_option (§ 6.2) ──────────────────────────────────
+    # Otherwise extending him is a way around § 3.1's limit on re-signing him.
+    if frame["first_extended_season"] and _declined_rookie_option(player, bio, frame["first_extended_season"]):
+        checks.append(CheckResult(
+            check="extension_no_rookie_option", passed=False, level="error",
+            message=(f"{name}'s {frame['first_extended_season']} rookie-scale option was declined, so his rookie "
+                     f"deal can't be extended (§ 6.2). He can be re-signed as a free agent, within § 3.1's limit."),
+        ))
+
     # ── extension_start_season (rule 10) ────────────────────────────────────
     submitted_first = min(details.contract.salaries, key=_season_start) if details.contract.salaries else None
     if frame["first_extended_season"] and submitted_first and submitted_first != frame["first_extended_season"]:
@@ -6668,11 +6782,13 @@ def _validate_extension(details: ExtensionDetails, ctx: dict) -> list[CheckResul
         ))
 
     # ── extension_max_year1 (§ 6.2: the greater of 140% of prior salary and
-    # 140% of EAPS; a rookie-scale extension is outside it) ─────────────────
+    # 140% of EAPS, or 120% of each under the extend-and-trade limits; a
+    # rookie-scale extension is outside it) ─────────────────────────────────
     yr1_season = frame["first_extended_season"] or submitted_first
     yr1_salary = _parse_dollar(details.contract.salaries.get(yr1_season, "")) if yr1_season else 0
     yr1_cl = cap_levels.get(yr1_season, {}) if yr1_season else {}
-    cap1 = _extension_year1_ceiling(frame["prior_salary"], yr1_cl)
+    pct1 = (limits or {}).get("year1_pct") or 140
+    cap1 = _extension_year1_ceiling(frame["prior_salary"], yr1_cl, pct1)
     if rookie_scale:
         checks.append(CheckResult(
             check="extension_max_year1", passed=True, level="info",
@@ -6683,7 +6799,7 @@ def _validate_extension(details: ExtensionDetails, ctx: dict) -> list[CheckResul
         checks.append(CheckResult(
             check="extension_max_year1", passed=True, level="warning",
             message=(f"No prior-salary figure on file and EAPS for {yr1_season} is unset — the "
-                     f"140% ceiling can't be checked."),
+                     f"{pct1}% ceiling can't be checked."),
         ))
     elif yr1_salary <= cap1["ceiling"]:
         checks.append(CheckResult(
@@ -6693,12 +6809,12 @@ def _validate_extension(details: ExtensionDetails, ctx: dict) -> list[CheckResul
                     f"({cap1['label']}).",
         ))
     elif not cap1["eaps_set"]:
-        # Over 140% of prior salary, but the EAPS half can't be priced yet,
+        # Over the limit on prior salary, but the EAPS half can't be priced yet,
         # and it might be the greater one — so this can't be called illegal.
         checks.append(CheckResult(
             check="extension_max_year1", passed=False, level="warning",
-            message=(f"Year 1 (${yr1_salary:,}) is over 140% of prior salary (${cap1['ceiling']:,}). "
-                     f"§ 6.2 allows the greater of that and 140% of EAPS, and EAPS for {yr1_season} "
+            message=(f"Year 1 (${yr1_salary:,}) is over {pct1}% of prior salary (${cap1['ceiling']:,}). "
+                     f"§ 6.2 allows the greater of that and {pct1}% of EAPS, and EAPS for {yr1_season} "
                      f"is unset — so this can't be confirmed either way."),
         ))
     else:
@@ -6746,8 +6862,8 @@ def _validate_extension(details: ExtensionDetails, ctx: dict) -> list[CheckResul
                          f"({mx['label']}){basis}.{tail}"),
             ))
 
-    # ── extension_raises (rule 8: <= 8%, or 5% for extend-and-trade) ────────
-    pct = 0.05 if details.kind == "extend_and_trade" else 0.08
+    # ── extension_raises (rule 8: <= 8%, or 5% under the extend-and-trade limits)
+    pct = limits["raise_pct"] if limits else 0.08
     r = _check_contract_raises(details.contract, bird_pct=False, cur_season=yr1_season or cur_season,
                                bio=bio, cap_levels=cap_levels, pct=pct)
     if r:
@@ -6859,8 +6975,9 @@ def _extension_fact_sheet(details: ExtensionDetails, ctx: dict) -> dict:
     # Without the player himself, the same figure extension_cap_position adds Year 1 to.
     payer, team_salary = _extension_payer(details, ctx, yr1_season) if yr1_season else (team, None)
     rookie_scale = _extension_is_rookie_scale(bio, frame)
+    limits = _extend_and_trade_limits(details, ctx, rookie_scale)
     cap1 = ({"ceiling": None, "basis": None} if rookie_scale
-            else _extension_year1_ceiling(frame["prior_salary"], cl))
+            else _extension_year1_ceiling(frame["prior_salary"], cl, (limits or {}).get("year1_pct") or 140))
     mx = _extension_max_salary(player, bio, yr1_season, _extension_season(details, ctx), ctx["cap_levels"], rookie_scale)
     # Same helper `_signing_fact_sheet` uses — an extension's trailing UFA/RFA
     # hold is auto-priced by `_apply_extension` through the same
@@ -6897,6 +7014,10 @@ def _extension_fact_sheet(details: ExtensionDetails, ctx: dict) -> dict:
         # Both None for a rookie-scale extension, which has no 140% ceiling (§ 6.2).
         "max_year1_ceiling": cap1["ceiling"],
         "max_year1_basis": cap1["basis"],
+        # 140, or 120 under the extend-and-trade limits below.
+        "max_year1_pct": cap1.get("pct"),
+        # `_extend_and_trade_limits`, or None when they don't apply.
+        "trade_limits": limits,
         # § 3.11's maximum for Year 1, the same figure extension_max_salary checks.
         "max_salary": {k: mx.get(k) for k in ("amount", "label", "cap_basis", "rose", "rose_amount", "why")},
         "eaps": cl.get("eaps"),

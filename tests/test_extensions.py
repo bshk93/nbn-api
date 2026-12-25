@@ -271,6 +271,53 @@ def main():
     c = named(checks, "extension_raises")
     check("8% step passes the normal (non-extend-and-trade) ceiling", c is None or c.passed)
 
+    print("\nextend-and-trade limits (§ 6.2: 4 seasons, 120%, 5% raises)")
+    signed, traded = ("2023-08-01", "sign", "YYY"), ("2026-10-01", "trade", "XXX")
+    levels = {"27-28": {"eaps": 4_000_000}}
+
+    def limited(year1=6_000_000, years=3, kind="veteran", on="2027-01-15", events=(signed, traded), hold=False, **kw):
+        seasons = ["27-28", "28-29", "29-30", "30-31"]
+        sal = {y: f"${year1:,}" for y in seasons[:years + hold]}
+        return extend(kw.pop("bio", bio), {"type": "player", "salaries": sal,
+                                           "cap_holds": {seasons[years]: "UFA"} if hold else {}},
+                      cur_season=cur, kind=kind, events=events, cap_levels=levels, txn_date=on, **kw)
+
+    ids = lambda r: {c.check: c for c in r[0]}  # noqa: E731
+    eat = dict(kind="extend_and_trade", events=(("2023-08-01", "sign", "XXX"),))
+    check("extend-and-trade: this season plus 3 new ones is 4 -> passes", ids(limited(**eat))["extension_max_length"].passed)
+    check("...a trailing UFA hold isn't a fifth season", ids(limited(hold=True, **eat))["extension_max_length"].passed)
+    c = ids(limited(years=4, **eat))["extension_max_length"]
+    check("...4 new ones is 5 -> error", not c.passed and c.level == "error")
+    check("...120% of $5M exactly passes", ids(limited(**eat))["extension_max_year1"].passed)
+    c = ids(limited(6_000_001, **eat))["extension_max_year1"]
+    check("...a dollar over is an error", not c.passed and c.level == "error" and "120%" in c.message)
+
+    r = ids(limited(6_000_001, years=4))
+    check("veteran extension within 6 months of the trade: same length and Year 1 limits",
+          not r["extension_max_length"].passed and not r["extension_max_year1"].passed)
+    checks, ctx = extend(bio, big_step | {"salaries": {"27-28": "$5,000,000", "28-29": "$5,400,000"}},
+                         cur_season=cur, events=(signed, traded), cap_levels=levels, txn_date="2027-01-15")
+    check("...and 5% raises", not named(checks, "extension_raises").passed)
+    sheet = T._extension_fact_sheet(T.ExtensionDetails(player="p", team="XXX", contract=T.ContractIn(
+        type="player", salaries={"27-28": "$5,000,000"})), ctx)
+    check("...and the fact sheet agrees", sheet["max_year1_ceiling"] == 6_000_000 and sheet["max_year1_pct"] == 120
+          and sheet["trade_limits"]["until"] == "2027-04-01")
+    r = ids(limited(7_000_000, years=4, on="2027-04-01"))
+    check("six months to the day after the trade they are gone",
+          "extension_max_length" not in r and r["extension_max_year1"].passed)
+    check("...the day before, they aren't", "extension_max_length" in ids(limited(on="2027-03-31")))
+    check("a PO-EXT proposal is judged on the day it was submitted",
+          "extension_max_length" in ids(limited(on="2027-04-20", submitted_date="2027-03-20")))
+    check("a trade to some other team doesn't count",
+          "extension_max_length" not in ids(limited(events=(("2023-08-01", "sign", "XXX"), ("2026-10-01", "trade", "ZZZ")))))
+    rook = {**bio, "draft_year": 2023, "draft_round": 1, "draft_pick": 5}
+    r = ids(limited(20_000_000, years=4, kind="rookie_scale", bio=rook))
+    check("a rookie-scale extension after a trade is exempt",
+          "extension_max_length" not in r and r["extension_max_year1"].passed)
+    r = ids(limited(20_000_000, years=4, kind="extend_and_trade", bio=rook))
+    check("...but a rookie extend-and-trade is still held to 4 seasons, with no Year 1 ceiling",
+          not r["extension_max_length"].passed and r["extension_max_year1"].passed)
+
     print("\nextension_min_length (rule 6: >= 2 guaranteed years)")
     checks, _ = extend(bio, {"type": "player", "salaries": {"27-28": "$5,000,000"}, "cap_holds": {}},
                        cur_season=cur, events=(("2024-08-01", "sign", "XXX"),))

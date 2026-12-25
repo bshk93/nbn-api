@@ -219,6 +219,8 @@ where a rule depends on data known to be thin, it warns.
 | `extension_not_minimum` | error | 4 | Reuse `_min_salary_floor`. |
 | `extension_min_length` | error | 6 | ≥ 2 years. |
 | `extension_max_year1` | error / warning | 7 | Error against 140% of prior salary. **Warn** if the EAPS branch is the operative one — `eaps` is `0` for 26-27 and `None` for 25-26, so that comparison cannot currently be made at all. |
+| `extension_max_length` | error | § 6.2 | At most 4 seasons from the one it is signed in. Only under the extend-and-trade limits: `kind == "extend_and_trade"`, or a veteran extension within six months of the team trading for him (`_extend_and_trade_limits`). They also make the Year 1 ceiling 120% and raises 5%. |
+| `extension_no_rookie_option` | error | § 6.2 | A deal whose rookie-scale option was declined can't be extended. Reads `declined_rookie_option` off the bio. |
 | `extension_raises` | error | 8 | Reuse `_check_contract_raises` with `pct=0.08`, or `0.05` when `kind == "extend_and_trade"`. Needs the function to take an explicit pct rather than the `bird_pct` bool. |
 | `extension_start_season` | error | 10 | §4 above. |
 | `extension_cap_position` | error | 5 | Hard cap / apron for the **first extended season**, not the current one. The player's own hold or option for that season is left out before his new salary goes on. In an extend-and-trade it is the acquiring team's position after the trade (`_extension_payer`). |

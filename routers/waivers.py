@@ -52,7 +52,7 @@ from .constants import (
 )
 from .storage import read_csv, write_csv, _parse_dollar, _season_for_date
 from .auth import get_token_info, require_role, has_role, _resolve_token
-from .players import load_player_bios
+from .players import load_player_bios, save_player_bios
 from .roster_picks import load_team_state
 from .boxscores import allstats_path
 from .transactions import (
@@ -450,6 +450,14 @@ def _apply_waiver_transfer(release_txn: dict, claim: dict, txn_date: str, info: 
         eaps_assumption=claim.get("eaps_assumption"),
     )
     _apply_sign(sign_details, txn_date, info, txn_id=secrets.token_hex(8))
+    if snapshot.get("declined_rookie_option"):
+        # The claimed deal is still his rookie one, so § 3.1's limit on
+        # re-signing him now binds the claiming team too.
+        bios = load_player_bios()
+        rec = snapshot["declined_rookie_option"]
+        bios[player]["declined_rookie_option"] = {
+            **rec, "claimed_by": [*rec.get("claimed_by", []), claim["team"].upper()]}
+        save_player_bios(bios)
 
     dc_path = DATA_DIR / f"{old_team.lower()}-deadcap.csv"
     if dc_path.exists():

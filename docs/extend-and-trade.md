@@ -34,6 +34,10 @@ step 5, not step 4.
 
 ## Rules worth knowing
 
+- **The NBA's limits apply** (`_extend_and_trade_limits`): 4 seasons from the one
+  it is signed in, Year 1 up to 120% of prior salary or EAPS, 5% raises. They
+  also cover a veteran extension within six months of the team trading for the
+  player, or trading first and extending the next day would get around them.
 - **New terms need consent again.** A change to `contract` or `promises` clears
   every consent and the agreement date. A new pitch doesn't. An edit to a
   proposal the committee returned counts when it's resubmitted.

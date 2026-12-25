@@ -1721,20 +1721,21 @@ def _extension_contract_years(bio: dict) -> list[str]:
     )
 
 
-def _extension_year1_ceiling(prior_salary: int, cl: dict) -> dict:
-    """§ 6.2's Year 1 ceiling for a veteran extension: the greater of 140% of
-    prior salary and 140% of the first extended season's EAPS. One helper so
-    the validator and the fact sheet can't disagree. `ceiling` is None when
-    neither half can be priced."""
+def _extension_year1_ceiling(prior_salary: int, cl: dict, pct: int = 140) -> dict:
+    """§ 6.2's Year 1 ceiling for a veteran extension: the greater of `pct`% of
+    prior salary and `pct`% of the first extended season's EAPS. 140 normally,
+    120 under the extend-and-trade limits. One helper so the validator and the
+    fact sheet can't disagree. `ceiling` is None when neither half can be
+    priced."""
     eaps = cl.get("eaps") or None
     halves = []
     if prior_salary:
-        halves.append((round(prior_salary * 1.4), "prior_salary",
-                       f"140% of prior salary ${prior_salary:,}"))
+        halves.append((round(prior_salary * pct / 100), "prior_salary",
+                       f"{pct}% of prior salary ${prior_salary:,}"))
     if eaps:
-        halves.append((round(eaps * 1.4), "eaps", f"140% of EAPS ${eaps:,}"))
+        halves.append((round(eaps * pct / 100), "eaps", f"{pct}% of EAPS ${eaps:,}"))
     best = max(halves, key=lambda h: h[0]) if halves else (None, None, None)
-    return {"ceiling": best[0], "basis": best[1], "label": best[2],
+    return {"ceiling": best[0], "basis": best[1], "label": best[2], "pct": pct,
             "eaps_set": bool(eaps), "eaps_estimate": bool(eaps and cl.get("is_estimate"))}
 
 
