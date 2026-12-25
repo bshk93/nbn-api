@@ -62,7 +62,7 @@ from .txn.rules import (  # noqa: F401
     _one_year_min_cap_hit, _empty_roster_charge, _real_empty_roster_charge, _FA_HOLD_TYPES,
     _hard_cap_check, _universal_hard_cap_check, _salary_match_limit, _check_contract_raises,
     _tpe_bankable, _check_bae_eligibility, _mle_zone_from_salary, _resolve_mle_bucket,
-    _check_bae_absorption, _room_lock_problem, _exception_absorption_split, _cap_room_absorbed, _check_trailing_hold,
+    _check_bae_absorption, _check_exception_length, _contract_year_count, _tmle_used, _room_lock_problem, _exception_absorption_split, _cap_room_absorbed, _check_trailing_hold,
     _min_scale_for_season, _min_salary_floor, _minimum_year_ceiling, _prorate,
     _check_declared_experience, _min_salary_for, _check_max_salary, _check_early_bird_year1,
     _check_early_bird_length, _check_non_bird_year1, _release_contract_years,
@@ -1003,7 +1003,8 @@ def _apply_convert_twoway(details: ConvertTwoWayDetails, txn_date: str, info: di
     # pre-conversion Team Salary the validator would score (§ 3.2).
     salary_before = _compute_team_salary(team, bios, cur_season)
     salary_ex_holds_before = _compute_team_salary_ex_holds(team, bios, cur_season)
-    past, past_gtd, past_gtd_dates, past_gtd_sched = _retained_history(bio, cur_season)
+    past, past_gtd, past_gtd_dates, past_gtd_sched = _retained_history(
+        bio, cur_season, details.contract.salaries)
     bio["salaries"] = {**past, **details.contract.salaries}
     bio["cap_holds"] = details.contract.cap_holds
     bio["guaranteed"] = {**past_gtd, **details.contract.guaranteed}
@@ -1117,7 +1118,8 @@ def _apply_sign_pick(details: SignPickDetails, txn_date: str, info: dict, txn_id
     bio["type"] = new_type
     bio.pop("stash", None)   # signed — the rights are no longer being held
     cur_season = _season_for_date(txn_date)
-    past, past_gtd, past_gtd_dates, past_gtd_sched = _retained_history(bio, cur_season)
+    past, past_gtd, past_gtd_dates, past_gtd_sched = _retained_history(
+        bio, cur_season, details.contract.salaries)
     bio["salaries"] = {**past, **details.contract.salaries}
     bio["cap_holds"] = details.contract.cap_holds
     bio["guaranteed"] = {**past_gtd, **details.contract.guaranteed}
@@ -1235,7 +1237,8 @@ def _apply_sign(details: SignDetails, txn_date: str, info: dict, txn_id: Optiona
     # for any release logged before `terminated_salary` was stored on the
     # transaction itself.
     prior_season_salary = str((bio.get("salaries") or {}).get(cur_season, "") or "")
-    past, past_gtd, past_gtd_dates, past_gtd_sched = _retained_history(bio, cur_season)
+    past, past_gtd, past_gtd_dates, past_gtd_sched = _retained_history(
+        bio, cur_season, details.contract.salaries)
     bio["salaries"] = {**past, **details.contract.salaries}
     bio["cap_holds"] = details.contract.cap_holds
     bio["guaranteed"] = {**past_gtd, **details.contract.guaranteed}
@@ -3296,9 +3299,10 @@ def _check_signing_method_funding(
     `cap_space` is measured against the **with-holds** Team Salary — an
     unrenounced hold occupies room until cleared (§ 3.10) — while the § 3.3
     apron test uses the ex-holds figure, matching `_check_bae_eligibility`.
-    `bird_rights`, `minimum`, `bae` and `sign_and_trade` are out of scope here:
-    Bird Rights carry no amount ceiling of their own, and the other three have
-    dedicated checks.
+    `bird_rights`, `minimum` and `sign_and_trade` are out of scope here: Bird
+    Rights carry no amount ceiling of their own, and the other two have
+    dedicated checks. For `bae` only the amount is checked here (§ 1.1); who
+    may use it is `_check_bae_eligibility`.
 
     `bios` (optional) gates a further § 3.2 check: the Room Exception is
     unavailable unless Team Salary was more than the full NTMLE amount below
@@ -3310,11 +3314,20 @@ def _check_signing_method_funding(
     (this module's own test suite) skip that gate entirely, exactly as before
     it existed.
     """
-    if method not in ("cap_space", "mle", "ntmle", "tmle", "room_exception"):
+    if method not in ("cap_space", "mle", "ntmle", "tmle", "room_exception", "bae"):
         return None
 
     cl = cap_levels.get(season, {})
     check_name = f"signing_method_{team.lower()}"
+    if method == "bae":
+        bae = cl.get("bae_amount")
+        if bae is not None and new_sal > bae:
+            return CheckResult(
+                check=check_name, passed=False, level="error",
+                message=(f"{team} cannot sign for ${new_sal:,} using the Bi-Annual Exception — "
+                         f"it is worth ${bae:,} in {season} (§ 3.5)."),
+            )
+        return None
     ts = get_season_state(team_state or {}, team, season)
 
     if method == "cap_space":
@@ -3768,6 +3781,35 @@ def _signing_books(team: str, player: str, salaries: Optional[dict],
     )
 
 
+def _signing_length_check(team: str, method: Optional[str], contract, books: SigningBooks,
+                          season: str, ctx: dict) -> Optional[CheckResult]:
+    """`_check_exception_length`, off the figures the funding check used."""
+    return _check_exception_length(
+        team, method, contract, get_season_state(ctx["team_state"] or {}, team, season),
+        books.funding_base, books.funding_base_ex_holds, ctx["cap_levels"].get(season, {}))
+
+
+def _check_rfa_outside_signing(player: str, team: str, bios: dict, season: str) -> Optional[CheckResult]:
+    """§ 3.15: another team's restricted free agent can't be signed outright.
+    It has to be an offer sheet, so his team gets its chance to match.
+
+    Only the office's own sign path runs this (`ctx["office_sign"]`). An FA
+    offer through the PDC is scored by `_validate_sign` too, and is legal: the
+    PDC writes a rival's winning offer as an offer sheet. A sign-and-trade is
+    his own team signing him."""
+    holder = _build_team_map().get(player)
+    if not holder or holder == team:
+        return None
+    if not _rfa_eligibility(player, bios, season)[0]:
+        return None
+    name = _display_name((bios.get(player) or {}).get("name") or player)
+    return CheckResult(
+        check="rfa_outside_signing", passed=False, level="error",
+        message=(f"{name} is {holder}'s restricted free agent, so {team} can't sign him outright. "
+                 f"Enter it as an offer sheet, which gives {holder} the right to match (§ 3.15)."),
+    )
+
+
 def _validate_sign(details: SignDetails, ctx: dict) -> list[CheckResult]:
     checks = []
     bios = ctx["bios"]; season = ctx["cur_season"]
@@ -3826,6 +3868,14 @@ def _validate_sign(details: SignDetails, ctx: dict) -> list[CheckResult]:
     )
     if r:
         checks.append(r)
+    r = _signing_length_check(team, details.signing_method, details.contract, books, season, ctx)
+    if r:
+        checks.append(r)
+
+    if ctx.get("office_sign"):
+        r = _check_rfa_outside_signing(details.player, team, bios, season)
+        if r:
+            checks.append(r)
 
     # ── § 1.5.2: no mid-season buyout signings above the NTMLE ───────────────
     # Only bars teams already at or above the First Apron. Below it the signing
@@ -4866,6 +4916,10 @@ def _validate_offer_sheet(details: OfferSheetDetails, ctx: dict) -> list[CheckRe
     books = _signing_books(team, details.player, details.contract.salaries, bios, season,
                            ctx["cap_levels"], two_way=details.contract.type == "two-way")
 
+    # A blank method skips the funding gate below, so it has to be named.
+    r = _check_signing_method_declared(team, details.signing_method, details.contract.type)
+    if r:
+        checks.append(r)
     r = _hard_cap_check(team, books.projected_ex_holds, season, ctx["team_state"], ctx["cap_levels"])
     if r:
         checks.append(r)
@@ -4881,6 +4935,14 @@ def _validate_offer_sheet(details: OfferSheetDetails, ctx: dict) -> list[CheckRe
     )
     if r:
         checks.append(r)
+    r = _signing_length_check(team, details.signing_method, details.contract, books, season, ctx)
+    if r:
+        checks.append(r)
+    if details.signing_method == "bae":
+        r = _check_bae_eligibility(team, books.current_ex_holds, ctx["cap_levels"].get(season, {}),
+                                   ctx["team_state"], season)
+        if r:
+            checks.append(r)
 
     r = _check_bird_rights_declaration(details.player, team, details.bird_rights_type, season, bios,
                                        method=details.signing_method)
@@ -4977,6 +5039,24 @@ def _validate_offer_sheet_decision(details: OfferSheetDecisionDetails, ctx: dict
             checks.append(r)
 
     if details.outcome == "not_matched":
+        # The money has to be there on the day the offer becomes a contract,
+        # not just the day it was made: the team may have spent it since. The
+        # offer's own hold is on its books already, so it is backed out.
+        method = offer.get("signing_method")
+        own_hold = offer["hold"] if season == _current_league_year() else 0
+        r = _check_signing_method_funding(
+            team, method, new_sal, books.funding_base - own_hold, books.funding_base_ex_holds,
+            season, ctx["cap_levels"], ctx["team_state"],
+            unrenounced_holds=max(books.other_holds - own_hold, 0), bios=bios,
+        )
+        if r:
+            checks.append(r)
+        if method == "bae":
+            r = _check_bae_eligibility(team, books.current_ex_holds, ctx["cap_levels"].get(season, {}),
+                                       ctx["team_state"], season)
+            if r:
+                checks.append(r)
+
         release_checks, releases = _signing_release_checks(
             team, offer.get("releases") or [], offer["player"], bios, season)
         checks.extend(release_checks)
@@ -5064,8 +5144,8 @@ def _check_extension_trade_restriction(details: TradeIn, ctx: dict) -> list[Chec
 def _fa_signing_dates() -> dict[str, list[str]]:
     """{slug: [date, ...]} of every free-agent signing on the ledger, for
     § 4.5's newly-signed restriction. Settled 2026-09-30: every free-agent
-    signing starts the clock, including re-signing a team's own free agent
-    and either outcome of an offer sheet. Not a sign-and-trade (the player is
+    signing starts the clock, including re-signing a team's own free agent,
+    accepting a qualifying offer, and either outcome of an offer sheet. Not a sign-and-trade (the player is
     signed *to be* traded), not a draft-pick signing, not a waiver claim.
 
     Built in the same pass as `_player_acquisition_index`'s cache would be,
@@ -5092,6 +5172,8 @@ def _fa_signing_dates() -> dict[str, list[str]]:
             method = d.get("signing_method") or (d.get("contract") or {}).get("signing_method")
             if method == "sign_and_trade" or not d.get("player"):
                 continue
+            dates.setdefault(d["player"], []).append(date)
+        elif txn.get("type") == "accept_qo" and d.get("player"):
             dates.setdefault(d["player"], []).append(date)
         elif txn.get("type") in ("offer_sheet", "offer_sheet_decision"):
             src = d
@@ -5160,6 +5242,54 @@ def _check_fa_signing_trade_restriction(details: TradeIn, ctx: dict) -> list[Che
                     check=f"fa_signing_trade_freeze_{slug}", passed=True,
                     message=f"{name} signed on {signed}; tradeable since {eligible} (§ 4.5).",
                 ))
+    return checks
+
+
+def _conversion_dates() -> dict[str, list[str]]:
+    """{slug: [date, ...]} of every two-way conversion on the ledger."""
+    dates: dict[str, list[str]] = {}
+    for txn in _load_transactions():
+        slug = (txn.get("details") or {}).get("player")
+        if txn.get("type") == "convert_twoway" and slug and txn.get("date"):
+            dates.setdefault(slug, []).append(txn["date"])
+    for v in dates.values():
+        v.sort()
+    return dates
+
+
+def _conversion_window(slug: str, trade_date: str,
+                       conversions: dict[str, list[str]]) -> Optional[tuple[str, str]]:
+    """(converted, eligible) for `slug`'s latest two-way conversion on or
+    before `trade_date`, or None. § 2.2: three months or December 15,
+    whichever is earlier, so a conversion on or after Dec 15 freezes nobody.
+    Shared by the trade check below and GET /api/trade-locks."""
+    prior = [d for d in conversions.get(slug, []) if d <= trade_date]
+    if not prior:
+        return None
+    converted = prior[-1]
+    months = _add_months(datetime.strptime(converted, "%Y-%m-%d"), 3).strftime("%Y-%m-%d")
+    dec15 = f"{_season_start(_season_for_date(converted)) + 2000}-12-15"
+    return converted, max(converted, min(months, dec15))
+
+
+def _check_conversion_trade_restriction(details: TradeIn, ctx: dict) -> list[CheckResult]:
+    """§ 2.2: a player converted from a two-way deal can't be traded for three
+    months or until December 15, whichever comes first."""
+    checks: list[CheckResult] = []
+    trade_date = ctx.get("txn_date") or league_today_str()
+    conversions = _conversion_dates()
+    for slug in sorted({a.slug for tr in details.transfers for a in tr.assets
+                        if a.type == "player" and a.slug}):
+        window = _conversion_window(slug, trade_date, conversions)
+        if not window or trade_date >= window[1]:
+            continue
+        name = _display_name((ctx.get("bios") or {}).get(slug, {}).get("name", "")) or slug
+        checks.append(CheckResult(
+            check=f"conversion_trade_freeze_{slug}", passed=False, level="error",
+            message=(f"{name} was converted from a two-way contract on {window[0]} and can't be "
+                     f"traded until {window[1]} (§ 2.2: three months or December 15, whichever "
+                     f"is earlier)."),
+        ))
     return checks
 
 
@@ -5852,6 +5982,7 @@ def _validate_trade(details: TradeIn, ctx: dict) -> list[CheckResult]:
 
     # ── Newly signed free agents: 90 days and December 15 (§ 4.5) ──────────────
     checks.extend(_check_fa_signing_trade_restriction(details, ctx))
+    checks.extend(_check_conversion_trade_restriction(details, ctx))
 
     # ── Trade limit: 15 per team per league year (§ 4.5) ────────────────────────
     checks.extend(_check_trade_limit(details, ctx))
@@ -5997,6 +6128,26 @@ def _validate_pick(details: PickDetails, ctx: dict) -> list[CheckResult]:
     return []
 
 
+def _check_conversion_length(details: ConvertTwoWayDetails, bio: dict) -> Optional[CheckResult]:
+    """§ 2.2: a two-way converted on the minimum keeps the length of the
+    two-way deal it replaces. A longer deal needs cap room or an exception.
+    None when the two-way's own length can't be read off the bio."""
+    if details.signing_method != "minimum":
+        return None
+    prior = _current_two_way_deal(bio)
+    if not prior:
+        return None
+    was = _contract_year_count(SimpleNamespace(**prior))
+    now = _contract_year_count(details.contract)
+    if was not in (1, 2) or was == now:
+        return None
+    return CheckResult(
+        check="conversion_length", passed=False, level="error",
+        message=(f"This two-way deal runs {was} year{'s' if was != 1 else ''}, so a minimum "
+                 f"conversion has to as well; this contract runs {now} (§ 2.2)."),
+    )
+
+
 def _validate_convert_twoway(details: ConvertTwoWayDetails, ctx: dict) -> list[CheckResult]:
     checks = []
     bios = ctx["bios"]; season = ctx["cur_season"]
@@ -6031,6 +6182,29 @@ def _validate_convert_twoway(details: ConvertTwoWayDetails, ctx: dict) -> list[C
                                "converting this two-way contract", ctx.get("txn_date"))
         if r:
             checks.append(r)
+
+        # § 2.2: the new deal is a standard contract and needs funding like
+        # any other signing. Ryan's, Martin's and Bradley's all came through
+        # with nothing checking the exception's room, length or amount.
+        books = _signing_books(team, details.player, details.contract.salaries, bios, season,
+                               ctx["cap_levels"])
+        for r in (
+            _check_signing_method_declared(team, details.signing_method, "player"),
+            _check_signing_method_funding(
+                team, details.signing_method, new_sal, books.funding_base,
+                books.funding_base_ex_holds, season, ctx["cap_levels"], ctx["team_state"],
+                unrenounced_holds=books.other_holds, bios=bios),
+            _signing_length_check(team, details.signing_method, details.contract, books, season, ctx),
+        ):
+            if r:
+                checks.append(r)
+
+    r = _check_conversion_length(details, bios.get(details.player) or {})
+    if r:
+        checks.append(r)
+    r = _check_max_salary(details, bios, season, ctx["cap_levels"])
+    if r:
+        checks.append(r)
 
     r = _check_contract_raises(details.contract, bird_pct=False, cur_season=season,
                                bio=bios.get(details.player) or {}, cap_levels=ctx["cap_levels"])
@@ -6168,7 +6342,11 @@ def _extension_frame(slug: str, team: str, bio: dict, cur_season: str,
 
     final_gtd_year = _final_guaranteed_year(bio)
     first_extended_season = _season_shift(final_gtd_year, 1) if final_gtd_year else None
-    prior_salary = _parse_dollar((bio.get("salaries") or {}).get(contract_end, "")) if contract_end else 0
+    # The last year he will actually be paid under the old deal. An option past
+    # it is declined by the extension, so its salary is never paid (Durant's
+    # $44.6M 27-28 option put his ceiling $4.7M too high, 2026-12-25).
+    last_paid = final_gtd_year or contract_end
+    prior_salary = _parse_dollar((bio.get("salaries") or {}).get(last_paid, "")) if last_paid else 0
 
     frame = {
         "contract_start": start_season,
@@ -6326,8 +6504,9 @@ def _validate_extension(details: ExtensionDetails, ctx: dict) -> list[CheckResul
         checks.append(CheckResult(**{**r.model_dump(), "check": "extension_not_minimum"}))
 
     # ── extension_min_length (rule 6: >= 2 guaranteed years) ────────────────
-    hold_years = {yr for yr, ht in (details.contract.cap_holds or {}).items() if ht in _FA_HOLD_TYPES}
-    real_years = [y for y in details.contract.salaries if y not in hold_years]
+    # An option or non-guaranteed year isn't a guaranteed one.
+    tagged = set(details.contract.cap_holds or {})
+    real_years = [y for y in details.contract.salaries if y not in tagged]
     if len(real_years) < 2:
         checks.append(CheckResult(
             check="extension_min_length", passed=False, level="error",
@@ -6335,7 +6514,7 @@ def _validate_extension(details: ExtensionDetails, ctx: dict) -> list[CheckResul
         ))
     else:
         checks.append(CheckResult(check="extension_min_length", passed=True,
-                                  message=f"{len(real_years)} years extended."))
+                                  message=f"{len(real_years)} guaranteed years."))
 
     # ── extension_start_season (rule 10) ────────────────────────────────────
     submitted_first = min(details.contract.salaries, key=_season_start) if details.contract.salaries else None
@@ -6639,7 +6818,8 @@ def _apply_extension(details: ExtensionDetails, txn_date: str, info: dict,
     final_gtd = _final_guaranteed_year(bio)
     cutoff = _season_shift(final_gtd, 1) if final_gtd else min(details.contract.salaries, key=_season_start)
 
-    past, past_gtd, past_gtd_dates, past_gtd_sched = _retained_history(bio, _season_shift(cutoff, -1))
+    past, past_gtd, past_gtd_dates, past_gtd_sched = _retained_history(
+        bio, _season_shift(cutoff, -1), details.contract.salaries)
     bio["salaries"] = {**past, **details.contract.salaries}
     bio["cap_holds"] = {**{k: v for k, v in (bio.get("cap_holds") or {}).items() if k < cutoff},
                         **details.contract.cap_holds}
@@ -7304,6 +7484,7 @@ def apply_sign(details: SignDetails, txn_date: str, info: dict, *,
         "cur_season":  _season_for_date(txn_date),
         "txn_date":    txn_date,
         "trade_exceptions": load_trade_exceptions(),
+        "office_sign": True,
     }
     _prorate_minimum_year1(details, val_ctx["bios"], val_ctx["cap_levels"], txn_date)
     checks = _run_validation("sign", details, val_ctx)
@@ -7997,8 +8178,10 @@ def _trade_fact_sheet(details, ctx: dict) -> dict:
     outgoing, incoming, out_players, in_players = _trade_flows(details, bios, season)
 
     draft_holds = _trade_draft_holds(details, bios, season)
+    # Releases on the trade count toward the roster here as in _validate_trade.
+    releases = _valid_trade_releases(details, bios, ctx.get("txn_date"))
     teams: dict[str, dict] = {}
-    for team in sorted(set(outgoing) | set(incoming) | set(out_players) | set(in_players)):
+    for team in sorted(set(outgoing) | set(incoming) | set(out_players) | set(in_players) | set(releases)):
         out = outgoing.get(team, 0)
         inc = incoming.get(team, 0)
         before = _count_standard_roster(team)
@@ -8008,7 +8191,9 @@ def _trade_fact_sheet(details, ctx: dict) -> dict:
                       if _is_standard_roster_slot(bios.get(s, {}).get("type", "")))
         current = _compute_team_salary(team, bios, season)
         current_ex_holds = _compute_team_salary_ex_holds(team, bios, season)
-        after = before - out_std + in_std
+        released_std = sum(1 for s in releases.get(team, [])
+                           if _is_standard_roster_slot(bios.get(s, {}).get("type", "")))
+        after = before - out_std + in_std - released_std
         deficiency, charge = _empty_roster_charge(after, season, ctx["cap_levels"])
         # Which hard cap (if any) this team is actually locked to (§ 1.4) — the
         # sim needs this to show the *correct* apron, not always "1st Apron"
@@ -8363,13 +8548,17 @@ def validate_trade_fit(body: TradeFitIn):
 
 
 @router.post("/api/validate/sign")
-def validate_sign(body: SignDetails):
+def validate_sign(body: SignDetails, office: bool = False):
     """Non-mutating § 3.1–§ 3.13 check of a free-agent signing, for the
     transaction simulator. Shares `_validate_sign` with `POST
     /api/transactions`, so a "legal" verdict here is what the office accepts —
     but this endpoint never writes: no roster, bio, team-state or ledger
-    change, and no auth, exactly like `/api/validate/trade`."""
-    ctx = _validation_ctx()
+    change, and no auth, exactly like `/api/validate/trade`.
+
+    `?office=1` judges it as the office's own signing, which refuses another
+    team's RFA (§ 3.15). The FA offer form and the PDC leave it off: there a
+    rival's offer on an RFA is legal, and becomes an offer sheet if it wins."""
+    ctx = {**_validation_ctx(), "office_sign": office}
     _require_validatable(body.team, body.player, ctx)
     # Judged as it would be signed today, Year 1 prorated as apply_sign does.
     prorated = _prorate_minimum_year1(body, ctx["bios"], ctx["cap_levels"], ctx["txn_date"])

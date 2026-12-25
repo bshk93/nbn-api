@@ -642,7 +642,8 @@ def delete_profile(profile_id: int, info: dict = Depends(get_token_info)):
 def _square(contents: bytes) -> "Image.Image":
     """The picture cropped to its centre square and shrunk to AVATAR_PX."""
     from PIL import Image, ImageOps
-    img = ImageOps.exif_transpose(Image.open(io.BytesIO(contents)))
+    from . import uploads
+    img = ImageOps.exif_transpose(uploads.open_image(contents, AVATAR_PX))
     img = img.convert("RGB")
     side = min(img.size)
     left, top = (img.width - side) // 2, (img.height - side) // 2

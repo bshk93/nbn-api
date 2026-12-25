@@ -251,6 +251,18 @@ check("published list has it", [t["id"] for t in neg.published_threads()] == ["o
 neg.publish_thread("offer", "o1", False, HEAD)
 raises("unpublished again", 404, lambda: neg.get_thread("offer", "o1", None))
 
+reset()
+OFFERS[0]["status"] = "voided"
+OFFERS.append(offer(id="o2", number=2, team="BOS"))
+raises("a voided bid stays private while a rival's is live", 409,
+       lambda: neg.publish_thread("offer", "o1", True, HEAD))
+OFFERS[1]["status"] = "voided"
+neg.publish_thread("offer", "o1", True, HEAD)
+check("with no bid left it can go public", neg.get_thread("offer", "o1", None)["id"] == "o1")
+OFFERS[1]["status"] = "submitted"
+raises("a new live bid makes it private again", 404, lambda: neg.get_thread("offer", "o1", None))
+check("...and off the public list", neg.published_threads() == [])
+
 # ── extensions ────────────────────────────────────────────────────────────────
 
 print("extensions")

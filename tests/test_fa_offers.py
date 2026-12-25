@@ -1034,6 +1034,8 @@ check("…and the team's answer is the reason, server-composed",
 ab = fa.restore_offer(ab["id"], AGENT)
 check("restore follows void — the agent can undo their own filter",
       ab["status"] == "submitted")
+raises("an agent can't close a player with two live bids (D24)", 409,
+       lambda: fa.finalize_player("curry-stephen", AGENT))
 ab = fa.void_offer(ab["id"], fa.VoidIn(reason="Not competitive"), AGENT)
 
 ap = fa.set_agent_note(ap["id"], fa.AgentNoteIn(note="Best of the three; wants 3 years"), AGENT)

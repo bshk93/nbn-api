@@ -334,25 +334,27 @@ def _scrub_trading_block(removals: dict[str, set[str]], bios: dict) -> None:
 
     removals: {team_abbr: {slug, ...}}
     """
-    from .roster_picks import load_trading_block, save_trading_block, _normalize_team_block
-    data = load_trading_block()
-    changed = False
-    for team, slugs in removals.items():
-        display_names = {_block_key(_display_name(bios[s].get('name', ''))) for s in slugs if s in bios}
-        display_names.discard('')
-        if not display_names:
-            continue
-        block = _normalize_team_block(data.get(team, []))
-        # Off limits too: a player traded away is no longer this team's to protect.
-        for lst in (block, block["off_limits"]):
-            original = lst["players"]
-            updated  = [e for e in original if _block_key(e.get('player')) not in display_names]
-            if len(updated) != len(original):
-                lst["players"] = updated
-                data[team] = block
-                changed = True
-    if changed:
-        save_trading_block(data)
+    from .roster_picks import (load_trading_block, save_trading_block, trading_block_lock,
+                               _normalize_team_block)
+    with trading_block_lock:
+        data = load_trading_block()
+        changed = False
+        for team, slugs in removals.items():
+            display_names = {_block_key(_display_name(bios[s].get('name', ''))) for s in slugs if s in bios}
+            display_names.discard('')
+            if not display_names:
+                continue
+            block = _normalize_team_block(data.get(team, []))
+            # Off limits too: a player traded away is no longer this team's to protect.
+            for lst in (block, block["off_limits"]):
+                original = lst["players"]
+                updated  = [e for e in original if _block_key(e.get('player')) not in display_names]
+                if len(updated) != len(original):
+                    lst["players"] = updated
+                    data[team] = block
+                    changed = True
+        if changed:
+            save_trading_block(data)
 
 
 # ── Pydantic models ───────────────────────────────────────────────────────────

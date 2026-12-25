@@ -564,6 +564,12 @@ def submit_proposal(proposal_id: str, info: dict = Depends(get_token_info)):
     elif (agent := _claim_holder(_load_state(), p["player"], p["id"])):
         inbox.notify_member(agent, f"{p['team']} resubmitted {_player_display_name(p['player'])}'s "
                                    f"extension proposal after your remand.", link=PANEL_LINK)
+    if resubmit:
+        cast = _counted_votes(_vote_node(_load_votes(), p["player"], p["id"]),
+                              _player_entry(state, p["player"]).get("subcommittee") or [])
+        for member in cast:
+            inbox.notify_member(member, f"{p['team']} revised {_player_display_name(p['player'])}'s extension "
+                                        f"after you voted — vote again on the new terms.", link=PANEL_LINK)
     return _proposal_view(info, p)
 
 
@@ -665,6 +671,7 @@ def restore_proposal(proposal_id: str, info: dict = Depends(get_token_info)):
         voided = p.get("void") or {}
         p["status"] = back
         p["void"] = None
+        p.pop("published", None)
         p["updated_at"] = _now()
         p["history"].append({"ts": p["updated_at"], "actor": info["name"], "from": "voided", "to": back})
         proposals[idx] = p
@@ -874,7 +881,9 @@ def review_player(slug: str, info: dict = Depends(get_token_info)):
             "rejections": _rejections_in(state, slug, *_negotiation(slug, live)),
             "rejection_limit_applies": _negotiation(slug, live)[1] == "expiring",
         },
-        "votes": node["votes"] if _is_head(info) or (has_role(info, "poext") and _is_assigned(state, slug, info["name"])) else {},
+        "votes": {name: {**cast, "stale": _is_stale(cast, live) and not node.get("final"),
+                         "removed": name not in assigned and not node.get("final")}
+                  for name, cast in node["votes"].items()} if _is_head(info) or (has_role(info, "poext") and _is_assigned(state, slug, info["name"])) else {},
         "assigned": assigned,
         "final": node["final"],
         "your_conflict": _proposal_conflict(info.get("name") or "", live) if live else None,
@@ -912,9 +921,21 @@ class FinalizeBody(BaseModel):
     eaps_assumption: Optional[str] = None
 
 
-def _ballot_totals(node: dict) -> dict:
+def _is_stale(cast: dict, proposal: Optional[dict]) -> bool:
+    """Cast on terms the team has since revised. A ballot from before the
+    version was recorded was cast on version 1."""
+    return bool(proposal) and cast.get("version", 1) != proposal["version"]
+
+
+def _counted_votes(node: dict, assigned: list[str]) -> dict:
+    """The ballots that count: the current sub-committee's. A member the head
+    takes off it takes their ballot with them."""
+    return {name: cast for name, cast in node["votes"].items() if name in assigned}
+
+
+def _ballot_totals(counted: dict) -> dict:
     totals = {k: 0 for k in BALLOT_OPTIONS}
-    for cast in node["votes"].values():
+    for cast in counted.values():
         for k, n in (cast.get("balls") or {}).items():
             totals[k] = totals.get(k, 0) + n
     return totals
@@ -949,18 +970,22 @@ def cast_vote(slug: str, body: VoteIn, info: dict = Depends(get_token_info)):
     state = _load_state()
     if not _is_assigned(state, slug, info["name"]):
         raise HTTPException(403, "You aren't on this player's sub-committee")
-    proposals = _load_proposals()
-    cycle = _current_cycle(proposals, slug)
-    if not _is_advanced(state, slug, cycle):
-        raise HTTPException(422, "This player is still with their agent — "
-                                 "voting opens when the proposal is advanced")
     with _poext_lock:
+        proposals = _load_proposals()
+        cycle = _current_cycle(proposals, slug)
+        if not _is_advanced(state, slug, cycle):
+            raise HTTPException(422, "This player is still with their agent — "
+                                     "voting opens when the proposal is advanced")
         votes = _load_votes()
         node = _vote_node(votes, slug, cycle, create=True)
         if node.get("final"):
             raise HTTPException(409, "This proposal is finalized — voting is locked")
         live = _live_proposal_for(proposals, slug)
+        if live and live["status"] == "returned":
+            raise HTTPException(409, "This proposal is back with the team for changes — "
+                                     "voting reopens when they resubmit it")
         node["votes"][info["name"]] = {
+            "version": live["version"] if live else 1,
             "balls": {k: body.balls.get(k, 0) for k in BALLOT_OPTIONS},
             "note": body.note.strip(), "updated_at": _now(),
             "conflict": _proposal_conflict(info["name"], live) if live else None,
@@ -1012,9 +1037,17 @@ def finalize_player(slug: str, body: FinalizeBody = FinalizeBody(),
         live = _live_proposal_for(proposals, slug)
         if not live:
             raise HTTPException(422, "No live proposal on this player to finalize")
+        if live["status"] != "submitted":
+            raise HTTPException(409, "This proposal is back with the team for changes — "
+                                     "it can be finalized once they resubmit it")
 
         assigned = _player_entry(state, slug).get("subcommittee") or []
-        totals = _ballot_totals(node)
+        counted = _counted_votes(node, assigned)
+        stale = sorted(m for m, cast in counted.items() if _is_stale(cast, live))
+        if stale:
+            raise HTTPException(409, f"The team revised this proposal after {', '.join(stale)} voted — "
+                                     f"they need to vote again on the new terms, or come off the sub-committee")
+        totals = _ballot_totals(counted)
         cast = sum(totals.values())
         if not cast:
             raise HTTPException(409, "No ballots cast yet")
@@ -1076,8 +1109,8 @@ def finalize_player(slug: str, body: FinalizeBody = FinalizeBody(),
             "locked_at": live["archived_at"], "locked_by": info["name"],
             "outcome": outcome, "path": path, "totals": totals,
             "accept_share": round(totals["accept"] / cast, 4),
-            "voters": sorted(node["votes"]),
-            "abstained": [m for m in assigned if m not in node["votes"]],
+            "voters": sorted(counted),
+            "abstained": [m for m in assigned if m not in counted],
             "rejections_total": rejections, "rejection_limit": limited, "exhausted": exhausted,
             "txn_id": txn["id"] if txn else None,
         }
@@ -1117,6 +1150,8 @@ def unlock_player(slug: str, info: dict = Depends(require_role("poext_head"))):
         for p in proposals:
             if p["player"] == slug and p.get("archived_at") == final["locked_at"]:
                 p["archived_at"] = None
+                # In play again, so its thread is private again too.
+                p.pop("published", None)
                 p["status"] = "submitted" if p["status"] in ("agreed", "rejected") else p["status"]
         _save_proposals(proposals)
         _save_votes(votes)

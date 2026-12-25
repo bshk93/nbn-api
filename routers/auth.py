@@ -614,7 +614,7 @@ def update_my_cosmetics(body: CosmeticsUpdate, info: dict = Depends(get_token_in
 
 @router.post("/api/members/me/avatar")
 async def upload_my_avatar(info: dict = Depends(get_token_info), file: UploadFile = File(...)):
-    from . import wallet
+    from . import uploads, wallet
     from PIL import Image
     wallet.require_enabled("avatar")
 
@@ -627,11 +627,16 @@ async def upload_my_avatar(info: dict = Depends(get_token_info), file: UploadFil
         raise HTTPException(status_code=413, detail=f"Image must be {_AVATAR_MAX_BYTES // 1024} KB or smaller")
 
     try:
-        img = Image.open(io.BytesIO(contents)).convert("RGB")
+        img = uploads.open_image(contents, _AVATAR_MAX_PX).convert("RGB")
         img.thumbnail((_AVATAR_MAX_PX, _AVATAR_MAX_PX), Image.LANCZOS)
+    except uploads.TooManyPixels as e:
+        raise HTTPException(status_code=413, detail=str(e))
     except Exception:
         raise HTTPException(status_code=422, detail="Could not process image")
 
+    # Before the charge: nobody pays for an avatar that can't be saved.
+    if name not in load_members():
+        raise HTTPException(status_code=404, detail="Member not found")
     new_balance = wallet.debit(name, _AVATAR_COST, "avatar", "Avatar upload")
 
     AVATARS_DIR.mkdir(parents=True, exist_ok=True)

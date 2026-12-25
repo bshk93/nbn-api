@@ -1,5 +1,6 @@
 import os
 import re
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional, Union
@@ -10,7 +11,7 @@ from pydantic import BaseModel
 from .constants import (
     DATA_DIR, VALID_TEAMS, PICKS_HEADERS, PICKS_FILE, TRADING_BLOCK_FILE,
     TEAM_STATE_FILE, TRADE_EXCEPTIONS_FILE, _picks_lock, _state_lock,
-    _deadcap_lock, _trade_exc_lock,
+    _deadcap_lock, _trade_exc_lock, _txn_lock,
 )
 from .storage import read_csv, write_csv, _load_json, _save_json, log_write, _current_league_year, _season_start
 from .auth import get_token_info, has_role, require_role
@@ -55,19 +56,42 @@ def get_roster_slugs():
 
 @router.put("/api/roster/{team}")
 def put_roster(team: str, body: dict, info: dict = Depends(require_role("rosters"))):
+    """Replace a team's roster file by hand. `rows` is the whole roster, so a
+    missing or empty one is refused rather than wiping the team."""
+    from .players import load_player_bios, _scrub_trading_block
     path = team_path(team, "roster")
-    existing_headers, existing_rows = read_csv(path)
-    headers = body.get("headers") or existing_headers
-    rows = body.get("rows", [])
-    write_csv(path, headers, rows)
+    rows = body.get("rows")
+    if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) for r in rows):
+        raise HTTPException(422, "`rows` must be the whole roster — an empty one would clear the team")
+    slugs = lambda rs: [s for s in ((r.get("SLUG") or "").strip() for r in rs) if s]
+    new = slugs(rows)
+    if len(new) != len(rows):
+        raise HTTPException(422, "Every row needs a SLUG")
+    twice = sorted({s for s in new if new.count(s) > 1})
+    if twice:
+        raise HTTPException(422, f"Listed twice: {', '.join(twice)}")
+    # The same lock every transaction holds, from the read to the write, so an
+    # edit can't undo a trade or signing that lands in between.
+    with _txn_lock:
+        existing_headers, existing_rows = read_csv(path)
+        headers = body.get("headers") or existing_headers
+        added = set(new) - set(slugs(existing_rows))
+        if added:
+            unknown = sorted(added - set(load_player_bios()))
+            if unknown:
+                raise HTTPException(422, f"No such player: {', '.join(unknown)}")
+            for other, theirs in get_roster_slugs().items():
+                both = sorted(added & set(theirs)) if other != team.upper() else []
+                if both:
+                    raise HTTPException(409, f"Already on {other}: {', '.join(both)}. "
+                                             f"Take them off that roster first, or enter the move as a transaction.")
+        write_csv(path, headers, rows)
     log_write(info, f"PUT roster/{team.upper()} — {len(rows)} rows")
     odds_refresh.schedule()
     # A player edited off this roster comes off this team's trading block too,
     # as he already does after a trade or release. Without it he stays listed
     # by a team that no longer has him.
-    from .players import load_player_bios, _scrub_trading_block
-    slugs = lambda rs: {(r.get("SLUG") or "").strip() for r in rs} - {""}
-    removed = slugs(existing_rows) - slugs(rows)
+    removed = set(slugs(existing_rows)) - set(new)
     if removed:
         _scrub_trading_block({team.upper(): removed}, load_player_bios())
     return {"ok": True}
@@ -401,6 +425,11 @@ def _normalize_team_block(raw) -> dict:
     }
 
 
+# Held from the load to the save, so two teams saving at once keep both saves.
+# Take it after _txn_lock, never before.
+trading_block_lock = threading.Lock()
+
+
 def load_trading_block() -> dict:
     if not TRADING_BLOCK_FILE.exists():
         return {t: {"players": [], "picks": []} for t in sorted(VALID_TEAMS)}
@@ -507,59 +536,60 @@ def put_trading_block(
     if not has_role(info, team.lower()) and not has_role(info, "admin"):
         raise HTTPException(status_code=403, detail=f"'{team.lower()}' role required")
     from .players import _block_key
-    data = load_trading_block()
-    old_block = _normalize_team_block(data.get(team, []))
-    new_block = body.model_dump(exclude={"notify_discord", "off_limits"})
-    # A pick's `team` is its orig, written "Own", the team's own abbr or
-    # "from NYK" over the years. One pick, one key, whichever form it came in.
-    def pk(p) -> tuple:
-        get = (lambda k: getattr(p, k)) if hasattr(p, "year") else (lambda k: p.get(k))
-        return (int(get("year")), str(get("round")), _pick_orig(team, get("team")))
-    # One entry per player, however the name is cased (see _block_key).
-    old_by_key = {_block_key(e.get("player")): e for e in old_block["players"]}
-    seen, players = set(), []
-    for e in new_block["players"]:
-        if _block_key(e["player"]) not in seen:
-            seen.add(_block_key(e["player"]))
-            players.append(_carry_block_fields(e, old_by_key.get(_block_key(e["player"]))))
-    new_block["players"] = players
-    old_picks = {pk(p): p for p in old_block["picks"]}
-    for p in new_block["picks"]:
-        p["team"] = _pick_orig(team, p.get("team"))
-        old = old_picks.get(pk(p)) or {}
-        p["added_at"] = old.get("added_at") or league_today_str()
-        _carry_stance_at(p, old if old else None)
+    with trading_block_lock:
+        data = load_trading_block()
+        old_block = _normalize_team_block(data.get(team, []))
+        new_block = body.model_dump(exclude={"notify_discord", "off_limits"})
+        # A pick's `team` is its orig, written "Own", the team's own abbr or
+        # "from NYK" over the years. One pick, one key, whichever form it came in.
+        def pk(p) -> tuple:
+            get = (lambda k: getattr(p, k)) if hasattr(p, "year") else (lambda k: p.get(k))
+            return (int(get("year")), str(get("round")), _pick_orig(team, get("team")))
+        # One entry per player, however the name is cased (see _block_key).
+        old_by_key = {_block_key(e.get("player")): e for e in old_block["players"]}
+        seen, players = set(), []
+        for e in new_block["players"]:
+            if _block_key(e["player"]) not in seen:
+                seen.add(_block_key(e["player"]))
+                players.append(_carry_block_fields(e, old_by_key.get(_block_key(e["player"]))))
+        new_block["players"] = players
+        old_picks = {pk(p): p for p in old_block["picks"]}
+        for p in new_block["picks"]:
+            p["team"] = _pick_orig(team, p.get("team"))
+            old = old_picks.get(pk(p)) or {}
+            p["added_at"] = old.get("added_at") or league_today_str()
+            _carry_stance_at(p, old if old else None)
 
-    if body.off_limits is None:
-        off = old_block["off_limits"]
-    else:
-        old_off = {_block_key(e.get("player")): e for e in old_block["off_limits"]["players"]}
-        off_players, off_seen = [], set()
-        for e in body.off_limits.players:
-            k = _block_key(e.player)
-            if k in off_seen:
-                continue
-            off_seen.add(k)
-            entry = e.model_dump()
-            entry["added_at"] = (old_off.get(k) or {}).get("added_at") or league_today_str()
-            off_players.append(entry)
-        old_off_picks = {pk(p): p for p in old_block["off_limits"]["picks"]}
-        off_picks = []
-        for p in body.off_limits.picks:
-            entry = p.model_dump()
-            entry["team"] = _pick_orig(team, entry.get("team"))
-            entry["added_at"] = (old_off_picks.get(pk(p)) or {}).get("added_at") or league_today_str()
-            off_picks.append(entry)
-        off = {"players": off_players, "picks": off_picks}
-    # Listed and off limits at once is a contradiction, not a preference.
-    both = seen & {_block_key(e.get("player")) for e in off["players"]}
-    both_picks = {pk(p) for p in body.picks} & {pk(p) for p in off["picks"]}
-    if both or both_picks:
-        raise HTTPException(status_code=422, detail="An asset can't be on the block and off limits at once")
-    new_block["off_limits"] = off
-    new_block["motive"] = old_block["motive"]
-    data[team] = new_block
-    save_trading_block(data)
+        if body.off_limits is None:
+            off = old_block["off_limits"]
+        else:
+            old_off = {_block_key(e.get("player")): e for e in old_block["off_limits"]["players"]}
+            off_players, off_seen = [], set()
+            for e in body.off_limits.players:
+                k = _block_key(e.player)
+                if k in off_seen:
+                    continue
+                off_seen.add(k)
+                entry = e.model_dump()
+                entry["added_at"] = (old_off.get(k) or {}).get("added_at") or league_today_str()
+                off_players.append(entry)
+            old_off_picks = {pk(p): p for p in old_block["off_limits"]["picks"]}
+            off_picks = []
+            for p in body.off_limits.picks:
+                entry = p.model_dump()
+                entry["team"] = _pick_orig(team, entry.get("team"))
+                entry["added_at"] = (old_off_picks.get(pk(p)) or {}).get("added_at") or league_today_str()
+                off_picks.append(entry)
+            off = {"players": off_players, "picks": off_picks}
+        # Listed and off limits at once is a contradiction, not a preference.
+        both = seen & {_block_key(e.get("player")) for e in off["players"]}
+        both_picks = {pk(p) for p in body.picks} & {pk(p) for p in off["picks"]}
+        if both or both_picks:
+            raise HTTPException(status_code=422, detail="An asset can't be on the block and off limits at once")
+        new_block["off_limits"] = off
+        new_block["motive"] = old_block["motive"]
+        data[team] = new_block
+        save_trading_block(data)
     n_players = len(new_block["players"])
     n_picks   = len(body.picks)
     log_write(info, f"PUT trading-block/{team} — {n_players} players, {n_picks} picks")
@@ -670,23 +700,24 @@ def put_trading_block_player(
     """
     team = _require_block_write(info, team)
     name = _block_player_name(slug, team)
-    data = load_trading_block()
-    block = _normalize_team_block(data.get(team, []))
-    from .players import _block_key
-    entry = next((e for e in block["players"] if _block_key(e.get("player")) == _block_key(name)), None)
-    if entry:
-        old = dict(entry)
-        entry["player"] = name
-        entry["notes"] = body.notes
-        entry["stance"] = body.stance
-        _carry_block_fields(entry, old)
-    else:
-        block["players"].append(_carry_block_fields({"player": name, "notes": body.notes, "stance": body.stance}, None))
-    # Listing a player lifts any off-limits tag on him.
-    block["off_limits"]["players"] = [e for e in block["off_limits"]["players"]
-                                      if _block_key(e.get("player")) != _block_key(name)]
-    data[team] = block
-    save_trading_block(data)
+    with trading_block_lock:
+        data = load_trading_block()
+        block = _normalize_team_block(data.get(team, []))
+        from .players import _block_key
+        entry = next((e for e in block["players"] if _block_key(e.get("player")) == _block_key(name)), None)
+        if entry:
+            old = dict(entry)
+            entry["player"] = name
+            entry["notes"] = body.notes
+            entry["stance"] = body.stance
+            _carry_block_fields(entry, old)
+        else:
+            block["players"].append(_carry_block_fields({"player": name, "notes": body.notes, "stance": body.stance}, None))
+        # Listing a player lifts any off-limits tag on him.
+        block["off_limits"]["players"] = [e for e in block["off_limits"]["players"]
+                                          if _block_key(e.get("player")) != _block_key(name)]
+        data[team] = block
+        save_trading_block(data)
     log_write(info, f"PUT trading-block/{team}/player — {name}")
     return {"ok": True, "player": name, "on_block": True}
 
@@ -700,14 +731,15 @@ def delete_trading_block_player(team: str, slug: str, info: dict = Depends(get_t
     if slug not in bios:
         raise HTTPException(status_code=404, detail=f"Unknown player '{slug}'")
     name = _display_name(bios[slug].get("name", ""))
-    data = load_trading_block()
-    block = _normalize_team_block(data.get(team, []))
-    from .players import _block_key
-    block["players"] = [e for e in block["players"] if _block_key(e.get("player")) != _block_key(name)]
-    block["off_limits"]["players"] = [e for e in block["off_limits"]["players"]
-                                      if _block_key(e.get("player")) != _block_key(name)]
-    data[team] = block
-    save_trading_block(data)
+    with trading_block_lock:
+        data = load_trading_block()
+        block = _normalize_team_block(data.get(team, []))
+        from .players import _block_key
+        block["players"] = [e for e in block["players"] if _block_key(e.get("player")) != _block_key(name)]
+        block["off_limits"]["players"] = [e for e in block["off_limits"]["players"]
+                                          if _block_key(e.get("player")) != _block_key(name)]
+        data[team] = block
+        save_trading_block(data)
     log_write(info, f"DELETE trading-block/{team}/player — {name}")
     return {"ok": True, "player": name, "on_block": False}
 
@@ -731,18 +763,19 @@ def put_trading_block_motive(team: str, body: TeamMotiveIn, info: dict = Depends
     # Deduped, in canonical order, so the stored lists read the same every time.
     positions = [p for p in MOTIVE_POSITIONS if p in body.wants_positions]
     assets = [a for a in MOTIVE_ASSETS if a in body.wants_assets]
-    data = load_trading_block()
-    block = _normalize_team_block(data.get(team, []))
-    if body.direction or body.salary or positions or assets or note:
-        block["motive"] = {
-            "direction": body.direction, "salary": body.salary,
-            "wants_positions": positions, "wants_assets": assets, "note": note,
-            "updated_at": league_today_str(),
-        }
-    else:
-        block["motive"] = None
-    data[team] = block
-    save_trading_block(data)
+    with trading_block_lock:
+        data = load_trading_block()
+        block = _normalize_team_block(data.get(team, []))
+        if body.direction or body.salary or positions or assets or note:
+            block["motive"] = {
+                "direction": body.direction, "salary": body.salary,
+                "wants_positions": positions, "wants_assets": assets, "note": note,
+                "updated_at": league_today_str(),
+            }
+        else:
+            block["motive"] = None
+        data[team] = block
+        save_trading_block(data)
     log_write(info, f"PUT trading-block/{team}/motive — {body.direction or '-'} / {body.salary or '-'}")
     return {"ok": True, "motive": block["motive"]}
 
@@ -810,13 +843,14 @@ def _inbox_remove_from_block(info: dict, action: dict) -> str:
     A player already gone (traded, released, taken off since) is done, not an
     error — the button's job is already finished."""
     team = _require_block_write(info, action.get("team", ""))
-    data = load_trading_block()
-    block, entry = _find_block_entry(data, team, action.get("player", ""))
-    if entry is None:
-        return f"{action.get('player')} is already off the block"
-    block["players"] = [e for e in block["players"] if e is not entry]
-    data[team] = block
-    save_trading_block(data)
+    with trading_block_lock:
+        data = load_trading_block()
+        block, entry = _find_block_entry(data, team, action.get("player", ""))
+        if entry is None:
+            return f"{action.get('player')} is already off the block"
+        block["players"] = [e for e in block["players"] if e is not entry]
+        data[team] = block
+        save_trading_block(data)
     log_write(info, f"trading-block/{team} — removed {entry['player']} (stale-block nudge)")
     return f"Removed {entry['player']} from the block"
 
@@ -825,15 +859,16 @@ def _inbox_snooze_block_player(info: dict, action: dict) -> str:
     """Inbox action `tradeblock_snooze`: "still available" — leaves him listed
     and out of the nudge for SNOOZE_DAYS, then he's back in it."""
     team = _require_block_write(info, action.get("team", ""))
-    data = load_trading_block()
-    block, entry = _find_block_entry(data, team, action.get("player", ""))
-    if entry is None:
-        raise HTTPException(status_code=409, detail=f"{action.get('player')} is no longer on {team}'s trading block")
-    until = league_today() + timedelta(days=SNOOZE_DAYS)
-    entry["snoozed_until"] = until.isoformat()
-    entry.setdefault("added_at", league_today_str())
-    data[team] = block
-    save_trading_block(data)
+    with trading_block_lock:
+        data = load_trading_block()
+        block, entry = _find_block_entry(data, team, action.get("player", ""))
+        if entry is None:
+            raise HTTPException(status_code=409, detail=f"{action.get('player')} is no longer on {team}'s trading block")
+        until = league_today() + timedelta(days=SNOOZE_DAYS)
+        entry["snoozed_until"] = until.isoformat()
+        entry.setdefault("added_at", league_today_str())
+        data[team] = block
+        save_trading_block(data)
     log_write(info, f"trading-block/{team} — {entry['player']} still available, snoozed to {until}")
     return f"{entry['player']} still available — next check {until.strftime('%b')} {until.day}"
 

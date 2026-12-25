@@ -21,6 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import routers.transactions as T  # noqa: E402
+import routers.txn.picks as P  # noqa: E402
 
 FAILS = []
 
@@ -50,6 +51,9 @@ T.load_picks = lambda: []
 T.save_picks = lambda picks: None
 T._load_conveyance_store_for_shadow_check = lambda: None
 T._trade_leg_ownership_problems = lambda *a, **k: []
+# The pick-term checks live in txn/picks.py and look these up there.
+P.load_picks = T.load_picks
+P._load_conveyance_store_for_shadow_check = T._load_conveyance_store_for_shadow_check
 T._scrub_trading_block = lambda *a, **k: None
 T.load_trade_exceptions = lambda: {}
 T.save_trade_exceptions = lambda d: None

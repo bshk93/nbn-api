@@ -593,6 +593,35 @@ poext.advance_player("barlow-dominick", {"note": ""}, AGENT)
 check("advancing to an assigned sub-committee tells its members",
       sorted(m for m, _ in INBOX) == ["memberA", "memberB", "memberC"])
 
+print("\na proposal revised after the vote needs a new vote")
+reset()
+p = make_proposal(SAS)
+poext.submit_proposal(p["id"], SAS)
+poext.claim_player("barlow-dominick", AGENT)
+poext.assign_subcommittee("barlow-dominick", {"subcommittee": ["memberA", "memberB"]}, HEAD)
+poext.advance_player("barlow-dominick", {"note": ""}, AGENT)
+poext.cast_vote("barlow-dominick", poext.VoteIn(balls={"accept": 1000}), MEM_A)
+poext.remand_proposal(p["id"], {"note": "raise Year 1"}, HEAD)
+raises("can't finalize a proposal that is back with the team", 409,
+       lambda: poext.finalize_player("barlow-dominick", poext.FinalizeBody(), HEAD))
+raises("can't vote on one either", 409,
+       lambda: poext.cast_vote("barlow-dominick", poext.VoteIn(balls={"accept": 1000}), MEM_B))
+INBOX.clear()
+poext.submit_proposal(p["id"], SAS)
+check("whoever voted is told to vote again", "memberA" in [m for m, _ in INBOX]
+      and "memberB" not in [m for m, _ in INBOX])
+rv = poext.review_player("barlow-dominick", HEAD)
+check("review marks the old ballot stale", rv["votes"]["memberA"]["stale"] is True)
+raises("a vote on the old terms can't finalize the new ones", 409,
+       lambda: poext.finalize_player("barlow-dominick", poext.FinalizeBody(), HEAD))
+poext.cast_vote("barlow-dominick", poext.VoteIn(balls={"reject": 1000}), MEM_B)
+raises("...even beside a fresh one", 409,
+       lambda: poext.finalize_player("barlow-dominick", poext.FinalizeBody(), HEAD))
+poext.assign_subcommittee("barlow-dominick", {"subcommittee": ["memberB"]}, HEAD)
+f = poext.finalize_player("barlow-dominick", poext.FinalizeBody(), HEAD)
+check("a member taken off takes their ballot along", f["outcome"] == "rejected"
+      and f["voters"] == ["memberB"] and f["totals"] == {"accept": 0, "reject": 1000})
+
 print("\n" + ("=" * 40))
 if FAILS:
     print(f"FAILED: {FAILS}")

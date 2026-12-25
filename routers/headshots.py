@@ -78,8 +78,8 @@ def _square_jpeg(data: bytes) -> bytes:
     the top, so a tall image is cropped from just below its top edge rather
     than its middle (which would cut the chin off and keep the chest)."""
     from PIL import Image
-    img = Image.open(io.BytesIO(data))
-    img = img.convert("RGB")
+    from . import uploads
+    img = uploads.open_image(data, SIZE).convert("RGB")
     w, h = img.size
     if h > w:
         top = min(h - w, round(h * 0.06))

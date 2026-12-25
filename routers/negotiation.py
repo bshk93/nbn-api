@@ -27,6 +27,7 @@ has no blast radius beyond the line itself, which is the bar that list keeps.
 from __future__ import annotations
 
 import secrets
+import threading
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -335,10 +336,25 @@ def _is_open(rec: dict) -> bool:
     return rec.get("archived_at") is None and rec["status"] in ("submitted", "returned")
 
 
+def _still_contested(rec: dict, ctx: dict) -> bool:
+    """A voided bid whose player hasn't been decided while another bid on them
+    is still in play. Its terms would tell that team what it is up against."""
+    return rec.get("archived_at") is None and any(
+        r["player"] == rec["player"] and r["id"] != rec["id"] and _is_open(r)
+        for r in ctx["records"])
+
+
+def _is_public(rec: dict, ctx: dict) -> bool:
+    return bool(rec.get("published")) and not _is_open(rec) and not _still_contested(rec, ctx)
+
+
 # ── read marks ────────────────────────────────────────────────────────────────
 
 def _key(kind: str, rec_id: str) -> str:
     return f"{kind}:{rec_id}"
+
+
+_reads_lock = threading.Lock()
 
 
 def _load_reads() -> dict:
@@ -346,9 +362,10 @@ def _load_reads() -> dict:
 
 
 def _mark_read(name: str, kind: str, rec_id: str, at: str):
-    reads = _load_reads()
-    reads.setdefault(name, {})[_key(kind, rec_id)] = at
-    _save_json(THREAD_READS_FILE, reads)
+    with _reads_lock:
+        reads = _load_reads()
+        reads.setdefault(name, {})[_key(kind, rec_id)] = at
+        _save_json(THREAD_READS_FILE, reads)
 
 
 def _unread(items: list[dict], name: str, last_read: Optional[str]) -> int:
@@ -439,7 +456,7 @@ def _thread_payload(ad: _Kind, rec: dict, ctx: dict, info: Optional[dict],
         "title": ad.title(rec), "open": _is_open(rec),
         "can_post": role is not None and _is_open(rec),
         "can_moderate": head,
-        "can_publish": head and not _is_open(rec),
+        "can_publish": head and not _is_open(rec) and not _still_contested(rec, ctx),
         "published": rec.get("published"),
         "my_role": role, "last_read": last_read,
         "unread": _unread(items, name, last_read) if name else 0,
@@ -455,7 +472,7 @@ def get_thread(kind: str, rec_id: str, info: Optional[dict] = Depends(_optional_
     ad = _adapter(kind)
     ctx, _, rec = _find(ad, rec_id)
     role = ad.role(info, rec, ctx) if info else None
-    if role is None and not rec.get("published"):
+    if role is None and not _is_public(rec, ctx):
         raise HTTPException(404, "Thread not found")
     return _thread_payload(ad, rec, ctx, info, role)
 
@@ -532,6 +549,9 @@ def publish_thread(kind: str, rec_id: str, published: bool = True,
         ctx, idx, rec = _find(ad, rec_id)
         if published and _is_open(rec):
             raise HTTPException(409, "Publish a thread once the negotiation is over")
+        if published and _still_contested(rec, ctx):
+            raise HTTPException(409, "Other offers on this player are still live — "
+                                     "publish once the decision is made")
         if published and rec["status"] == "draft":
             raise HTTPException(409, "A draft has no thread")
         rec["published"] = {"at": fa._now(), "by": info["name"]} if published else None
@@ -597,6 +617,6 @@ def published_threads():
     for ad in _ADAPTERS.values():
         ctx = ad.ctx()
         out += [_summary(ad, rec, ctx, None, None, {})
-                for rec in ctx["records"] if rec.get("published")]
+                for rec in ctx["records"] if _is_public(rec, ctx)]
     out.sort(key=lambda t: t["published"]["at"], reverse=True)
     return out

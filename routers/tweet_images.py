@@ -103,9 +103,12 @@ def _shrink(img: Image.Image) -> Image.Image:
 def save_photo(contents: bytes) -> str:
     """A member's upload: shrunk, flattened, stored as JPEG. Only the first
     frame of a GIF is kept."""
+    from . import uploads
     try:
-        img = Image.open(io.BytesIO(contents))
+        img = uploads.open_image(contents, MAX_SIDE)
         img.load()
+    except uploads.TooManyPixels as e:
+        raise ImageError(f"That picture is too big: {e}")
     except Exception:
         raise ImageError("Could not read that picture")
     return _save(_shrink(img), "jpg")

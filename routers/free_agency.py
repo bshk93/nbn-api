@@ -1810,6 +1810,7 @@ def restore_offer(offer_id: str, info: dict = Depends(get_token_info)):
         voided = offer.get("void") or {}
         offer["status"] = back
         offer["void"] = None
+        offer.pop("published", None)
         offer["updated_at"] = _now()
         offer["history"].append({"ts": offer["updated_at"], "actor": info["name"],
                                  "from": "voided", "to": back})
@@ -2255,8 +2256,8 @@ def _round_offers(offers: list[dict], slug: str, final: dict) -> list[dict]:
 def _declare_writes(offer: dict, is_rfa: bool, incumbent: Optional[str]) -> str:
     """What declaring this offer writes: a rival's offer on an RFA is an
     offer sheet (§ 3.15 — the incumbent still gets to match), anything else a
-    plain sign. `_validate_sign` has no guard against a rival signing
-    another team's RFA outright, so this is where that is decided."""
+    plain sign. `apply_sign` refuses a rival signing another team's RFA
+    outright (`_check_rfa_outside_signing`)."""
     if is_rfa and incumbent and offer["team"].upper() != incumbent.upper():
         return "offer_sheet"
     return "sign"
@@ -2467,7 +2468,7 @@ def finalize_player(slug: str, info: dict = Depends(get_token_info)):
     team to bid on the same player again in a later round (§ 13.1).
 
     **The claiming agent may finalize a player they haven't advanced** (§ 4.7,
-    D24) — the uncontested case, where curation left one bid standing and
+    D24) — only the uncontested case, where curation left one bid standing and
     balloting 1,000 balls at a single option is ceremony. It costs nothing
     structurally because finalize never named a winner: it locks, records,
     archives and closes, so an uncontested finalize records one surviving offer
@@ -2485,6 +2486,14 @@ def finalize_player(slug: str, info: dict = Depends(get_token_info)):
                 raise HTTPException(
                     403, "This player has been advanced — only the FAC head can lock the ballot"
                     if advanced else "'fac_head' role required")
+            # D24 lets an agent close a player only when curation left at most
+            # one bid. Two bids are a choice, and that goes to a ballot.
+            bids = [o for o in _offers_for(_load_offers(), slug)
+                    if o["status"] in ("submitted", "returned")]
+            if len(bids) > 1:
+                raise HTTPException(
+                    409, f"{len(bids)} offers are still live ({', '.join(sorted(o['team'] for o in bids))}) — "
+                         f"advance the player to a sub-committee, or drop offers until one is left")
         round_id = _round_id_for(state, slug)
         if not round_id:
             raise HTTPException(422, "This player hasn't been opened in a round yet")
@@ -2717,6 +2726,8 @@ def unlock_player(slug: str, info: dict = Depends(require_role("fac_head"))):
         for o in offers:
             if o["player"] == slug and o.get("archived_at") == final["locked_at"]:
                 o["archived_at"] = None
+                # In play again, so its thread is private again too.
+                o.pop("published", None)
         _save_offers(offers)
         _save_ballots(ballots)
         _save_state(state)

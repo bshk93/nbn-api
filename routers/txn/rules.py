@@ -63,14 +63,18 @@ def _dead_cap_from_schedule(schedule: list, salary: str, txn_date: str) -> Optio
     return None
 
 
-def _retained_history(bio: dict, cur_season: str):
+def _retained_history(bio: dict, cur_season: str, new_seasons=()):
     """Entries to keep when a new contract is applied to a player: every season
-    already played (<= cur_season) plus any future season still guaranteed from a
-    prior deal. Earnings history is never silently dropped — only unplayed,
-    non-guaranteed future years are released. Returns
-    (salaries, guaranteed, guarantee_dates, guarantee_schedule)."""
-    prior_gtd = bio.get("guaranteed", {})
-    keep = lambda s: s <= cur_season or s in prior_gtd
+    up to `cur_season` that the new deal (`new_seasons`) doesn't pay. Returns
+    (salaries, guaranteed, guarantee_dates, guarantee_schedule).
+
+    Nothing of the old deal survives onto a season the new one covers. An
+    absent `guaranteed` entry means fully guaranteed, so a leftover one changes
+    the new contract: Cormac Ryan's two-way "$0" for 26-27 stuck to his
+    converted $2,185,116 deal (2026-12-25), and a release would have cost
+    nothing. A future year the old team still owes lives in its deadcap CSV,
+    not on the bio, where it would count against whoever signs him next."""
+    keep = lambda s: s <= cur_season and s not in new_seasons
     return (
         {k: v for k, v in bio.get("salaries", {}).items() if keep(k)},
         {k: v for k, v in bio.get("guaranteed", {}).items() if keep(k)},
@@ -1028,6 +1032,12 @@ def _tpe_bankable(
     return outgoing - incoming
 
 
+def _tmle_used(ts: dict) -> bool:
+    """Whether a season's team state shows Taxpayer MLE money spent. Using any
+    of it rules out the NTMLE and the BAE for the rest of the year (§ 3.4)."""
+    return ts.get("mle_type") == "tmle" and (ts.get("mle_used") or 0) > 0
+
+
 def _check_bae_eligibility(
     team: str,
     team_salary_ex_holds_before: int,
@@ -1038,8 +1048,9 @@ def _check_bae_eligibility(
     """Shared BAE eligibility gate (§ 3.5), used by both the free-agent
     signing path and the trade-absorption path: below the First Apron, not
     already used this season, not used in the immediately prior season
-    (`_bae_available`), and not already used alongside cap space or the Room
-    Exception this same season. Returns None when eligible."""
+    (`_bae_available`), and not already used alongside cap space, the Room
+    Exception or the Taxpayer MLE (§ 3.4) this same season. Returns None when
+    eligible."""
     check_name = f"salary_matching_{team.lower()}"
     apron1 = cl.get("apron1")
     ts = get_season_state(team_state or {}, team, season)
@@ -1061,6 +1072,12 @@ def _check_bae_eligibility(
             check=check_name, passed=False, level="error",
             message=(f"{team} has already used cap space or the Room Exception this season — "
                       "the BAE cannot also be used the same season (§ 3.5)."),
+        )
+    if _tmle_used(ts):
+        return CheckResult(
+            check=check_name, passed=False, level="error",
+            message=(f"{team} has already used the Taxpayer MLE this season — the BAE cannot also "
+                      "be used the same season (§ 3.4)."),
         )
     if not _bae_available(team_state or {}, team, season):
         return CheckResult(
@@ -1133,14 +1150,55 @@ def _resolve_mle_bucket(
 
 def _room_lock_problem(team: str, resolved: str, ts: dict) -> Optional[str]:
     """§ 3.2: a team on the Room Exception stays on it for the year, so it
-    can't draw the NTMLE or TMLE on top. Shared by signings and trade
-    absorption. Only an explicit "ntmle"/"tmle" can get here: a generic "mle"
-    already resolves to the locked bucket."""
+    can't draw the NTMLE or TMLE on top. § 3.4: a team that has used the TMLE
+    can't use the NTMLE either. Shared by signings and trade absorption. Only
+    an explicit "ntmle"/"tmle" can get here: a generic "mle" already resolves
+    to the locked bucket."""
+    if resolved == "ntmle" and _tmle_used(ts):
+        return (f"{team} may not use the Non-Taxpayer MLE: it has already used the Taxpayer MLE "
+                f"this season (§ 3.4).")
     if resolved not in ("ntmle", "tmle") or ts.get("mle_type") not in ("room", "room_exception"):
         return None
     label = "Non-Taxpayer MLE" if resolved == "ntmle" else "Taxpayer MLE"
     return (f"{team} may not use the {label}: it is on the Room Exception this season, and "
             f"that assignment is locked for the year (§ 3.2).")
+
+
+# The longest contract each exception can fund, in years (§§ 3.3-3.6).
+_EXCEPTION_MAX_YEARS = {"ntmle": 4, "tmle": 2, "bae": 2, "room_exception": 3}
+
+
+def _contract_year_count(contract) -> int:
+    """How many seasons a contract runs. Option years count; a trailing
+    UFA/RFA line is the hold it rolls into, not a year of the deal."""
+    holds = contract.cap_holds or {}
+    return sum(1 for s in (contract.salaries or {}) if holds.get(s) not in _FA_HOLD_TYPES)
+
+
+def _check_exception_length(
+    team: str, method: Optional[str], contract, ts: dict,
+    team_salary_full: Optional[int] = None,
+    team_salary_ex_holds: Optional[int] = None,
+    cl: Optional[dict] = None,
+) -> Optional[CheckResult]:
+    """§§ 3.3-3.6: each exception has its own maximum contract length. A
+    generic "mle" is judged as the bucket the funding check resolves it to."""
+    if method == "bae":
+        resolved, label = "bae", "Bi-Annual Exception"
+    else:
+        bucket = _resolve_mle_bucket(method, ts, team_salary_full, team_salary_ex_holds, cl)
+        if bucket is None:
+            return None
+        resolved, _, label = bucket
+    years, limit = _contract_year_count(contract), _EXCEPTION_MAX_YEARS[resolved]
+    if years <= limit:
+        return None
+    section = {"ntmle": "3.3", "tmle": "3.4", "bae": "3.5", "room_exception": "3.6"}[resolved]
+    return CheckResult(
+        check=f"exception_length_{team.lower()}", passed=False, level="error",
+        message=(f"This contract runs {years} years, but the {label} can only fund up to "
+                 f"{limit} (§ {section})."),
+    )
 
 
 def _check_bae_absorption(

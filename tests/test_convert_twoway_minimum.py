@@ -30,21 +30,28 @@ def check(name, cond):
 
 
 SEASON = "26-27"
+SEASONS = ["26-27", "27-28", "28-29", "29-30", "30-31"]
 CAP_LEVELS = {SEASON: {
+    "ntmle_amount": 15044000, "tmle_amount": 6000000, "room_amount": 9366000, "bae_amount": 5400000,
     "cap": 164961000, "apron1": 209015000, "apron2": 221686000,
     "hard_cap": 230000000, "min_salary_scale": {"0": 1357763, "10+": 3000000},
 }}
 
 
-def validate(salary, draft_year=2024, roster_count=14):
+def validate(salary, draft_year=2024, roster_count=14, method="minimum", years=1, two_way=None,
+             team_salary=180_000_000, state=None):
     tx._build_team_map = lambda: {"p": "PHX"}
-    tx._count_standard_roster = lambda team: roster_count
+    tx._count_standard_roster = lambda team, **kw: roster_count
+    tx._compute_team_salary = lambda *a: team_salary
+    tx._compute_team_salary_ex_holds = lambda *a: team_salary
+    tx._signee_existing_hold = lambda *a: (0, False)
     bios = {"p": {"name": "TEST, PLAYER", "type": "two-way", "salaries": {},
-                 "draft_year": draft_year}}
+                 "draft_year": draft_year,
+                 **({"contracts": [{"salaries": {s: "$0" for s in SEASONS[:two_way]}}]} if two_way else {})}}
     ctx = {"bios": bios, "cur_season": SEASON, "cap_levels": CAP_LEVELS,
-           "team_state": {}, "txn_date": "2026-08-08", "trade_exceptions": {}}
-    contract = ContractIn(type="player", salaries={SEASON: salary})
-    details = ConvertTwoWayDetails(player="p", contract=contract, signing_method="minimum")
+           "team_state": {"PHX": {SEASON: state}} if state else {}, "txn_date": "2026-08-08", "trade_exceptions": {}}
+    contract = ContractIn(type="player", salaries={s: salary for s in SEASONS[:years]})
+    details = ConvertTwoWayDetails(player="p", contract=contract, signing_method=method)
     return tx._validate_convert_twoway(details, ctx)
 
 
@@ -64,6 +71,22 @@ check("below the league floor is an error",
 r = validate("$1,357,763", draft_year=2010)  # a real 10+-year veteran
 check("a veteran priced at the rookie floor, below their own tier, warns",
       not find(r, "minimum_salary").passed and find(r, "minimum_salary").level == "warning")
+
+print("conversions need real funding, a legal length and a matching minimum (§ 2.2)")
+FUND = "signing_method_phx"
+check("a blank method is an error", not find(validate("$5,000,000", method=None), "signing_method_declared_phx").passed)
+check("over the NTMLE is an error", not find(validate("$16,000,000", method="ntmle"), FUND).passed)
+check("within the NTMLE passes", find(validate("$5,000,000", method="ntmle", years=4), FUND) is None)
+check("cap space over the cap is an error", not find(validate("$5,000,000", method="cap_space"), FUND).passed)
+check("a BAE over its amount is an error", not find(validate("$6,000,000", method="bae"), FUND).passed)
+check("5 years on the NTMLE is an error", not find(validate("$5,000,000", method="ntmle", years=5), "exception_length_phx").passed)
+check("3 years on the BAE is an error", not find(validate("$5,000,000", method="bae", years=3), "exception_length_phx").passed)
+TM = {"mle_type": "tmle", "mle_used": 1000000}
+check("NTMLE after the TMLE is an error", not find(validate("$5,000,000", method="ntmle", state=TM), FUND).passed)
+check("BAE after the TMLE is an error", not find(validate("$5,000,000", method="bae", state=TM), "salary_matching_phx").passed)
+check("a 2-year minimum off a 1-year two-way is an error",
+      not find(validate("$1,357,763", years=2, two_way=1), "conversion_length").passed)
+check("a matching length passes", find(validate("$1,357,763", years=2, two_way=2), "conversion_length") is None)
 
 print()
 if FAILS:
