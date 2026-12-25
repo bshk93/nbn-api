@@ -2,8 +2,9 @@
 the trade deadline and the draft days, for one league year.
 
 Opening night and the last regular-season game are not stored anywhere of their
-own. They are the first and last dates in that season's schedule file
-(`schedule-{season}.json`, `routers/schedule.py`). The schedule is what the
+own. They come from that season's schedule file (`schedule-{season}.json`,
+`routers/schedule.py`): the first date, and the day the last team plays its 82nd
+game, so playoff games added to the file later don't move it. The schedule is what the
 league actually plays and is already edited through its own endpoints, so a
 second copy of opening night could only drift from it.
 
@@ -32,9 +33,28 @@ from .storage import _season_for_date
 
 _BOUNDS_CACHE: dict[str, tuple] = {}
 
+REGULAR_SEASON_GAMES = 82
+
 
 def _schedule_path(season: str):
     return constants.DATA_DIR / constants.SCHEDULE_FILE_FMT.format(season=season)
+
+
+def last_regular_date(games: list[dict]) -> Optional[str]:
+    """The day the last team plays its 82nd game. Schedule rows don't say which
+    games are playoffs, so this is what tells them apart. The NBA Cup final is
+    an 83rd game for two teams, which can't move the date the other 28 set. A
+    schedule where some team has fewer than 82 games gives its last date."""
+    by_team: dict[str, list[str]] = {}
+    for g in games:
+        if g.get("date"):
+            for t in (g.get("away_team"), g.get("home_team")):
+                by_team.setdefault(t, []).append(g["date"])
+    if not by_team:
+        return None
+    if any(len(d) < REGULAR_SEASON_GAMES for d in by_team.values()):
+        return max(d for ds in by_team.values() for d in ds)
+    return max(sorted(d)[REGULAR_SEASON_GAMES - 1] for d in by_team.values())
 
 
 def regular_season_bounds(season: str) -> Optional[tuple[str, str]]:
@@ -54,8 +74,8 @@ def regular_season_bounds(season: str) -> Optional[tuple[str, str]]:
         games = json.loads(path.read_text()).get("games") or []
     except (json.JSONDecodeError, OSError):
         return None
-    dates = sorted(g["date"] for g in games if g.get("date"))
-    bounds = (dates[0], dates[-1]) if dates else None
+    dates = [g["date"] for g in games if g.get("date")]
+    bounds = (min(dates), last_regular_date(games)) if dates else None
     _BOUNDS_CACHE[season] = (key, bounds)
     return bounds
 

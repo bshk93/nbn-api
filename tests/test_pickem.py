@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import sys
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -285,6 +285,25 @@ check("the season pays once", pk.settle("26-27") == [])
 check("the season winner is announced once", len(POSTS) == 2 and "season champion" in POSTS[1]["title"]
       and "NB¥1,000 each" in POSTS[1]["description"])
 check("nothing more is posted", pk.settle("26-27") == [] and len(POSTS) == 2)
+
+print("playoffs")
+# BOS-NYK and LAL-GSW each play 82 games ending 2026-11-01, then a playoff game.
+START = datetime(2026, 11, 1)
+GAMES[:] = [{"date": (START - timedelta(days=i)).date().isoformat(), "away_team": a, "home_team": h, "time_et": ""}
+            for i in range(82) for a, h in (("BOS", "NYK"), ("LAL", "GSW"))]
+GAMES.append({"date": "2026-11-05", "away_team": "BOS", "home_team": "NYK", "time_et": ""})
+check("the regular season ends at the 82nd game", pk.last_regular_date(GAMES) == "2026-11-01")
+NOW[0] = datetime(2026, 11, 6, 9, 0, tzinfo=pk.LEAGUE_TZ)
+pk._save("26-27", {**pk._load("26-27"), "2026-11-05": {"carol": {"lineup": GOOD}}})
+ROWS.extend({"DATE": "2026-11-05", "TEAM": t, "PLAYER": "ONE, PG" if t == "BOS" else "X", "P": 90}
+            for t in ("BOS", "NYK"))
+st = pk.standings("26-27")
+check("a playoff day has its own result", st["days"][0]["date"] == "2026-11-05" and st["days"][0]["winners"] == ["carol"])
+carol = next(t for t in st["season_totals"] if t["member"] == "carol")
+check("but doesn't count toward the season", carol["days"] == 1 and st["season_totals"][0]["member"] != "carol")
+paid = pk.settle("26-27")
+check("a playoff day pays only its day prize, never a second season prize",
+      [(p["member"], p["delta"]) for p in paid] == [("carol", 100)])
 LEDGER.clear()
 pk.wallet.enabled = lambda kind: False
 check("nothing pays while Pick'em NB¥ is paused", pk.settle("26-27") == [] and LEDGER == [])

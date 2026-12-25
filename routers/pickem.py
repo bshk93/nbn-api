@@ -31,8 +31,10 @@ salary cap; the skill is guessing who has the big night.
     season, scored as above, for reference while picking.
   * **Prizes.** `PRIZES`, in NB¥, to first place: 100 for each day, 1,000 for
     the season, none for the week. Every tied winner gets the full prize. A
-    day pays once all its box scores are in; the season pays once its last
-    scheduled day is over and final. `settle()` pays them, from the box score
+    day pays once all its box scores are in. The season is the regular season
+    only: playoff days still pay their day prize but don't count toward the
+    season total, which pays once the last regular-season day is over and
+    final. `settle()` pays them, from the box score
     commit and from every standings read, and is idempotent by ledger `ref`
     (`pickem:day:<date>:<member>`, `pickem:season:<season>:<member>`).
   * **Discord.** Each payout is announced in the bets channel (the same
@@ -64,6 +66,7 @@ from .league_time import LEAGUE_TZ, league_now
 from .names import player_name
 from .players import _primary_pos, effective_secondary, load_attributes, load_ovr, load_player_bios
 from .schedule import _load as load_schedule, _time_key
+from .season_calendar import last_regular_date
 from .storage import _load_json, _save_json, log_write
 from . import wallet
 import season_clock
@@ -516,6 +519,7 @@ def standings(season: str, today: Optional[str] = None) -> dict:
     bios = load_player_bios()
     rows = box_rows(season)
     days, weeks, totals = [], {}, {}
+    last = last_regular_date(load_schedule(season).get("games", []))
     for date in sorted(data):
         _, games = slate_games(date)
         if not data[date] or not lock_state(date, rows):
@@ -530,13 +534,15 @@ def standings(season: str, today: Optional[str] = None) -> dict:
                      "scores": [{"member": m, "total": s} for m, s in ranked]})
         wk = weeks.setdefault(week_of(date), {})
         for m, s in scores.items():
+            wk[m] = round(wk.get(m, 0) + s, 2)
+            if last and date > last:      # playoffs: no season total
+                continue
             t = totals.setdefault(m, {"member": m, "total": 0.0, "days": 0, "day_wins": 0, "best": 0.0})
             t["total"] = round(t["total"] + s, 2)
             t["days"] += 1
             t["best"] = max(t["best"], s)
             if m in days[-1]["winners"]:
                 t["day_wins"] += 1
-            wk[m] = round(wk.get(m, 0) + s, 2)
     return {
         "season": season,
         "prizes": PRIZES,
@@ -558,11 +564,11 @@ def reopen_day(date: str, info: dict = Depends(require_any_role("streamer", "bod
 
 
 def season_over(season: str, st: dict) -> bool:
-    """The last scheduled day has passed and every played day is final."""
-    dates = [g.get("date") for g in load_schedule(season).get("games", []) if g.get("date")]
-    if not dates or game_day(stream_status(), league_now().date().isoformat()) <= max(dates):
+    """The last regular-season day has passed and every day up to it is final."""
+    last = last_regular_date(load_schedule(season).get("games", []))
+    if not last or game_day(stream_status(), league_now().date().isoformat()) <= last:
         return False
-    return all(d["final"] for d in st["days"])
+    return all(d["final"] for d in st["days"] if d["date"] <= last)
 
 
 def settle(season: str) -> list[dict]:
