@@ -25,7 +25,7 @@ MODULES = [
     "test_historical_convert", "test_minimum_proration_apply", "test_ratings_updated", "test_ratings_special",
     "test_ratings_changes_cache", "test_roster_entry", "test_dna_position_check",
     "test_irl", "test_streaming_days", "test_stream_planner", "test_youtube_vods",
-    "test_donations", "test_news_rankings", "test_tips", "test_nbyen", "test_markets",
+    "test_donations", "test_news_rankings", "test_tips", "test_nbyen", "test_wallet_commit", "test_client_log", "test_markets",
     "test_news_credited", "test_lore", "test_og", "test_names", "test_tonight",
     "test_stream_live", "test_stream_notify", "test_audit_log", "test_cap_history",
     "test_poopoo_summary", "test_stats_writer", "test_seed_order", "test_season_clock",

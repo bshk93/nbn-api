@@ -414,10 +414,6 @@ def _load_holdings() -> dict:
     return raw
 
 
-def _save_holdings(h: dict):
-    _save_json(INVEST_HOLDINGS_FILE, h)
-
-
 def _load_trades() -> list[dict]:
     return _load_json(INVEST_TRADES_FILE, [])
 
@@ -960,10 +956,14 @@ def get_my_trades(info: dict = Depends(get_token_info)):
     return trades
 
 
-def _record(trades_entry: dict) -> None:
-    trades = _load_trades()
-    trades.append(trades_entry)
-    _save_trades(trades)
+def _commit(lines: list[dict], holdings: dict, trade: dict) -> float:
+    """Move the NB¥ and save the position and its trade-log row as one step.
+    Returns the member's new balance."""
+    def files(new: dict) -> dict:
+        trade["balance_after"] = new.get(trade["member"], wallet.balance(trade["member"]))
+        return {INVEST_HOLDINGS_FILE: holdings, INVEST_TRADES_FILE: _load_trades() + [trade]}
+    wallet.commit(lines, files)
+    return trade["balance_after"]
 
 
 def _open_position(body, info: dict, side: str) -> dict:
@@ -1000,10 +1000,6 @@ def _open_position(body, info: dict, side: str) -> dict:
         _check_caps(mh, team, amount)
 
         what = "Share purchase" if side == "long" else "Short position"
-        # The ref ties a sale back to the buys of the same position (with the member on the line).
-        new_balance = wallet.debit(member, round(amount + fee, 2), "invest",
-                                   f"{what}: {team} (incl. ¥{fee:,.2f} fee)", ref=f"invest:{team}:{side}")
-
         entry = holdings.setdefault(member, {}).setdefault(team, {})
         pos   = entry.get(side, {"shares": 0.0, avg_k: 0.0})
         total = pos["shares"] + shares
@@ -1011,11 +1007,15 @@ def _open_position(body, info: dict, side: str) -> dict:
             "shares": round(total, 6),
             avg_k:    round((pos["shares"] * pos[avg_k] + shares * price) / total, 6),
         }
-        _save_holdings(holdings)
-        _record({"ts": datetime.now(timezone.utc).isoformat(), "member": member, "team": team,
-                 "action": action, "shares": round(shares, 6), "price": round(price, 4),
-                 "nbyen": amount, "fee": fee, "balance_after": new_balance,
-                 "game_count": len(prices_hist.get(team, []))})
+        # The ref ties a sale back to the buys of the same position (with the member on the line).
+        new_balance = _commit(
+            [{"member": member, "delta": -round(amount + fee, 2), "kind": "invest",
+              "reason": f"{what}: {team} (incl. ¥{fee:,.2f} fee)", "ref": f"invest:{team}:{side}"}],
+            holdings,
+            {"ts": datetime.now(timezone.utc).isoformat(), "member": member, "team": team,
+             "action": action, "shares": round(shares, 6), "price": round(price, 4),
+             "nbyen": amount, "fee": fee, "balance_after": None,
+             "game_count": len(prices_hist.get(team, []))})
 
     _discord_trade(action, member, team, shares, price, amount,
                    new_balance, _load_holdings(), current)
@@ -1057,10 +1057,6 @@ def _close_position(body, info: dict, side: str) -> dict:
         net = round(nbyen - fee, 2)
 
         what = "Share sale" if side == "long" else "Cover short"
-        new_balance = (wallet.credit(member, net, "invest", f"{what}: {team} (after ¥{fee:,.2f} fee)",
-                                     ref=f"invest:{team}:{side}")
-                       if net > 0 else wallet.balance(member))
-
         new_sh = round(held - body.shares, 6)
         if new_sh < 1e-9:
             mh[team].pop(side, None)
@@ -1070,11 +1066,15 @@ def _close_position(body, info: dict, side: str) -> dict:
             del mh[team]
         if member in holdings and not holdings[member]:
             del holdings[member]
-        _save_holdings(holdings)
-        _record({"ts": datetime.now(timezone.utc).isoformat(), "member": member, "team": team,
-                 "action": action, "shares": round(body.shares, 6), "price": round(price, 4),
-                 "nbyen": nbyen, "fee": fee, "balance_after": new_balance,
-                 "game_count": len(prices_hist.get(team, []))})
+        new_balance = _commit(
+            [{"member": member, "delta": net, "kind": "invest",
+              "reason": f"{what}: {team} (after ¥{fee:,.2f} fee)", "ref": f"invest:{team}:{side}"}]
+            if net > 0 else [],
+            holdings,
+            {"ts": datetime.now(timezone.utc).isoformat(), "member": member, "team": team,
+             "action": action, "shares": round(body.shares, 6), "price": round(price, 4),
+             "nbyen": nbyen, "fee": fee, "balance_after": None,
+             "game_count": len(prices_hist.get(team, []))})
 
     _discord_trade(action, member, team, body.shares, price, nbyen,
                    new_balance, _load_holdings(), current)

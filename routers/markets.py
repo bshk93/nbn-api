@@ -44,7 +44,7 @@ sells the winner below 100 to whoever notices first.
 A trading fee on every buy and sell is burned rather than paid to anyone. It
 makes flipping stale news cost something.
 
-Balances move only through `wallet.post`, under the `market_*` kinds.
+Balances move only through `wallet.commit`, under the `market_*` kinds.
 """
 from __future__ import annotations
 
@@ -609,13 +609,12 @@ def buy(mid: str, body: BuyIn, info: dict = Depends(get_token_info)):
                                 detail=f"The most you can have in this market is NB¥{m['max_stake']:,.0f}, "
                                        f"net of what you've sold. You have NB¥{room:,.2f} of room, fee included.")
         what = _what(m["outcomes"][i]["label"], c)
-        wallet.post([{"member": who, "delta": -qt["total"], "kind": "market_buy",
-                      "reason": f"Bought {qt['shares']:.2f} {what} in \"{m['title']}\" "
-                                f"(NB¥{qt['cost']:,.2f} + NB¥{qt['fee']:,.2f} fee)",
-                      "ref": f"market:{mid}"}])
         acct["spent"] = round(acct["spent"] + qt["total"], 2)
         _record(m, who, i, c, "buy", qt["shares"], qt["total"], qt["fee"])
-        _save(ms)
+        wallet.commit([{"member": who, "delta": -qt["total"], "kind": "market_buy",
+                        "reason": f"Bought {qt['shares']:.2f} {what} in \"{m['title']}\" "
+                                  f"(NB¥{qt['cost']:,.2f} + NB¥{qt['fee']:,.2f} fee)",
+                        "ref": f"market:{mid}"}], {MARKETS_FILE: ms})
     log_write(info, f"POST markets/{mid}/buy — {qt['shares']} {what} for NB¥{qt['total']}")
     return {"trade": qt, "market": _view(m), "balance": wallet.balance(who)}
 
@@ -639,15 +638,14 @@ def sell(mid: str, body: SellIn, info: dict = Depends(get_token_info)):
         if body.min_proceeds is not None and qt["total"] < body.min_proceeds - 1e-6:
             raise HTTPException(status_code=409, detail="The price moved — check the new quote")
         what = _what(m["outcomes"][i]["label"], c)
-        if qt["total"] > 0:
-            wallet.post([{"member": who, "delta": qt["total"], "kind": "market_sell",
-                          "reason": f"Sold {shares:.2f} {what} in \"{m['title']}\" "
-                                    f"(NB¥{qt['proceeds']:,.2f} − NB¥{qt['fee']:,.2f} fee)",
-                          "ref": f"market:{mid}"}])
+        lines = [{"member": who, "delta": qt["total"], "kind": "market_sell",
+                  "reason": f"Sold {shares:.2f} {what} in \"{m['title']}\" "
+                            f"(NB¥{qt['proceeds']:,.2f} − NB¥{qt['fee']:,.2f} fee)",
+                  "ref": f"market:{mid}"}] if qt["total"] > 0 else []
         acct = _account(m, who)
         acct["received"] = round(acct["received"] + qt["total"], 2)
         _record(m, who, i, c, "sell", shares, qt["total"], qt["fee"])
-        _save(ms)
+        wallet.commit(lines, {MARKETS_FILE: ms})
     log_write(info, f"POST markets/{mid}/sell — {shares} {what} for NB¥{qt['total']}")
     return {"trade": qt, "market": _view(m), "balance": wallet.balance(who)}
 
@@ -700,12 +698,10 @@ def settle(mid: str, body: SettleIn, info: dict = Depends(require_role("bookie")
         lines = [{"member": mem, "delta": amt, "kind": "market_payout",
                   "reason": f"{label} won \"{m['title']}\"", "ref": f"market:{mid}"}
                  for mem, amt in payouts.items() if amt > 0]
-        if lines:
-            wallet.post(lines)
         m.update(status="settled", settled_at=_now(), winner=body.winner,
                  resolution={"payouts": payouts, "refunds": {}, "voided": False,
                              "closing_price": round(_probs(m["q"], m["b"])[i] * PAYOUT, 2)})
-        _save(ms)
+        wallet.commit(lines, {MARKETS_FILE: ms})
     h = _house(m)
     log_write(info, f"POST markets/{mid}/settle — {label}; paid NB¥{h['paid_out']}, house {h['net']:+.2f}")
     _discord_post_bet({
@@ -731,12 +727,10 @@ def void_market(mid: str, info: dict = Depends(require_role("bookie"))):
             net = round(a["spent"] - a["received"], 2)
             if net > 0:
                 refunds[member] = net
-        if refunds:
-            wallet.post([{"member": mem, "delta": amt, "kind": "market_refund",
-                          "reason": f"Refund (voided): \"{m['title']}\"", "ref": f"market:{mid}"}
-                         for mem, amt in refunds.items()])
         m.update(status="voided", settled_at=_now(),
                  resolution={"payouts": {}, "refunds": refunds, "voided": True})
-        _save(ms)
+        wallet.commit([{"member": mem, "delta": amt, "kind": "market_refund",
+                        "reason": f"Refund (voided): \"{m['title']}\"", "ref": f"market:{mid}"}
+                       for mem, amt in refunds.items()], {MARKETS_FILE: ms})
     log_write(info, f"POST markets/{mid}/void — refunded {len(refunds)}")
     return _view(m)

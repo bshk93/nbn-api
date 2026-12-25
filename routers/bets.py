@@ -344,8 +344,6 @@ def place_wager(bet_id: str, body: WagerIn, info: dict = Depends(get_token_info)
                 status_code=422,
                 detail=f"Maximum stake per bet is NB¥{NBY_MAX_WAGER:.0f} — you have NB¥{already_staked:.2f} on this bet, so you can add at most NB¥{remaining:.2f} more",
             )
-        wallet.debit(info["name"], body.amount, "wager",
-                     f"Wager on \"{bet['title']}\"", ref=f"bet:{bet_id}")
         if bet.get("bet_type") == "fixed_odds":
             opt    = next(o for o in bet["options"] if o["id"] == body.option_id)
             prob   = opt["probability"]
@@ -371,7 +369,9 @@ def place_wager(bet_id: str, body: WagerIn, info: dict = Depends(get_token_info)
                     "amount": body.amount,
                     "placed_at": datetime.now(timezone.utc).isoformat(),
                 }
-        _save_bets(bets)
+        wallet.commit([{"member": info["name"], "delta": -body.amount, "kind": "wager",
+                        "reason": f"Wager on \"{bet['title']}\"", "ref": f"bet:{bet_id}"}],
+                      {BETS_FILE: bets})
     log_write(info, f"POST bets/{bet_id}/wager — NB¥{body.amount} on {body.option_id}")
     return _bet_summary(bet)
 
@@ -431,9 +431,6 @@ def close_bet(bet_id: str, body: CloseBetIn, info: dict = Depends(require_role("
                 payouts[member] = payout
                 lines.append({"member": member, "delta": payout, "kind": "payout",
                               "reason": f"Payout: \"{bet['title']}\"", "ref": f"bet:{bet_id}"})
-        if lines:
-            wallet.post(lines)
-
         total_stakes   = round(sum(w["amount"] for w in wagers.values()), 2)
         winners_stakes = round(sum(w["amount"] for w in wagers.values() if w["option_id"] in win_ids_set), 2)
         total_paid_out = round(sum(payouts.values()), 2)
@@ -452,7 +449,7 @@ def close_bet(bet_id: str, body: CloseBetIn, info: dict = Depends(require_role("
                 "payouts":        payouts,
             },
         )
-        _save_bets(bets)
+        wallet.commit(lines, {BETS_FILE: bets})
     log_write(info, f"POST bets/{bet_id}/close — winners={win_ids}, stakes=NB¥{total_stakes}, paid=NB¥{total_paid_out:.2f}, house={-net_shortfall:+.2f}")
     _discord_bet_settled(bet)
     return _bet_summary(bet)
@@ -469,11 +466,10 @@ def delete_bet(bet_id: str, info: dict = Depends(require_role("bookie"))):
             raise HTTPException(status_code=409, detail="Cannot delete a closed bet")
         if bet["wagers"] and not has_role(info, "admin"):
             raise HTTPException(status_code=409, detail="Cannot delete a bet that has wagers — close it instead")
-        if bet["wagers"]:
-            wallet.post([{"member": m, "delta": w["amount"], "kind": "bet_refund",
-                          "reason": f"Refund (deleted): \"{bet['title']}\"", "ref": f"bet:{bet_id}"}
-                         for m, w in bet["wagers"].items()])
-        _save_bets([b for b in bets if b["id"] != bet_id])
+        wallet.commit([{"member": m, "delta": w["amount"], "kind": "bet_refund",
+                        "reason": f"Refund (deleted): \"{bet['title']}\"", "ref": f"bet:{bet_id}"}
+                       for m, w in bet["wagers"].items()],
+                      {BETS_FILE: [b for b in bets if b["id"] != bet_id]})
     log_write(info, f"DELETE bets/{bet_id}")
     return {"ok": True}
 

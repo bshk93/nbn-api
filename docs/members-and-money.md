@@ -72,3 +72,20 @@ pinned by `tests/test_themes.py`:
 Entitlement is server-side, selection is not — the browser keeps the chosen
 theme in `localStorage` so `nav.js` can paint before any fetch resolves. Full
 rationale in nbn-today's `docs/themes.md`.
+
+## Paying and saving as one step (`wallet.commit`)
+
+A payment that belongs to a record (a bet, a market, a position, an arena, a
+bought stream) goes through `wallet.commit(lines, {FILE: data})`, not `post()`
+followed by a save. With the two apart, a crash in between paid a bet's winners
+and left the bet open, so closing it again paid them twice.
+
+`commit` writes both halves to `nbyen-pending.json` beside the ledger, then the
+ledger, the balances and the files, then deletes the journal. `recover()`
+finishes one a crash left behind: `main.py` calls it at startup, and every
+`post()` and `commit()` calls it first. If the ledger has moved on in a way the
+journal doesn't explain, it is set aside as `nbyen-pending-failed.json` and an
+error is logged, because guessing could pay twice.
+
+Load the record inside your own lock and hold that lock across `commit`.
+`tests/test_wallet_commit.py` crashes a bet's close at each step.

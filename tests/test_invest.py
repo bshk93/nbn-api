@@ -68,7 +68,15 @@ def _post(member, delta, reason, ref=None):
     return BAL[member]
 
 
+def _commit(lines, files):
+    new = {ln["member"]: _post(ln["member"], ln["delta"], ln["reason"], ln.get("ref")) for ln in lines}
+    for path, data in (files(new) if callable(files) else files).items():
+        inv._save_json(path, data)
+    return new
+
+
 inv.wallet = SimpleNamespace(
+    commit=_commit,
     clean_amount=wallet.clean_amount,
     enabled=lambda kind: True, require_enabled=lambda kind: None,
     balances=lambda: dict(BAL), balance=lambda m: BAL.get(m, 0.0),

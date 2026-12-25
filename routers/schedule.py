@@ -62,9 +62,20 @@ def _load(season: str) -> dict:
     return _load_json(_schedule_path(season), {"season": season, "source": "", "games": []})
 
 
-def _save(season: str, data: dict):
+def _sort(data: dict):
     data["games"].sort(key=lambda g: (g["date"], _time_key(g.get("time_et", "")), g["home_team"]))
+
+
+def _save(season: str, data: dict):
+    _sort(data)
     _save_json(_schedule_path(season), data)
+
+
+def _save_paid(season: str, data: dict, member: str, delta: float, kind: str, reason: str, game_id: str) -> float:
+    """Save the schedule and move the NB¥ for a stream as one step. Returns the new balance."""
+    _sort(data)
+    line = {"member": member, "delta": delta, "kind": kind, "reason": reason, "ref": f"stream:{season}:{game_id}"}
+    return wallet.commit([line], {_schedule_path(season): data})[member]
 
 
 def _time_key(t: str) -> tuple:
@@ -719,18 +730,11 @@ def accept_stream_request(game_id: str, season: str | None = None,
         if not buyer:
             raise HTTPException(status_code=404, detail="Nobody has requested a stream of this game")
         _requestable(game)
-        new_balance = wallet.debit(buyer, wallet.STREAM_PRICE, "stream_purchase",
-                                   f"Stream: {_label(game)}", ref=f"stream:{found_season}:{game_id}")
         game.pop("stream_request")
         game["stream"] = True
         game["stream_buyer"] = buyer
-        try:
-            _save(found_season, data)
-        except Exception:
-            wallet.credit(buyer, wallet.STREAM_PRICE, "stream_refund",
-                          f"Refund — stream purchase failed: {_label(game)}",
-                          ref=f"stream:{found_season}:{game_id}")
-            raise
+        new_balance = _save_paid(found_season, data, buyer, -wallet.STREAM_PRICE, "stream_purchase",
+                                 f"Stream: {_label(game)}", game_id)
     log_write(info, f"POST schedule/{game_id}/stream-request/accept — {found_season} {_label(game)}, "
                     f"{buyer} charged")
     inbox.notify_member(buyer, f"{info['name']} accepted your stream of {_label(game)}. "
@@ -767,11 +771,10 @@ def refund_stream(game_id: str, season: str | None = None,
         if not buyer:
             raise HTTPException(status_code=404, detail="Nobody bought a stream of this game")
         label = _label(game)
-        wallet.credit(buyer, wallet.STREAM_PRICE, "stream_refund",
-                      f"Refund: {label} (by {info['name']})", ref=f"stream:{found_season}:{game_id}")
         game.pop("stream_buyer", None)
         game.pop("stream", None)
-        _save(found_season, data)
+        _save_paid(found_season, data, buyer, wallet.STREAM_PRICE, "stream_refund",
+                   f"Refund: {label} (by {info['name']})", game_id)
     log_write(info, f"DELETE schedule/{game_id}/purchase — {found_season} {label}, refunded {buyer}")
     return _public(game)
 

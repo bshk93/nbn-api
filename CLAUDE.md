@@ -176,7 +176,7 @@ without reading it.
 | Edit log (`audit.py`) | `docs/ledger-and-audit.md` | audit `members.json`/`tokens`/`sessions`; let an audit failure break a write |
 | Cap history (`cap_history.py`) | same | inline a salary sum; read a `0` threshold as exceeded |
 | Google Sheets export (`google_sheets.py`) | same | make it public; write the credential files except through `_write_private` |
-| Browser sessions, NB¥ sinks (`auth.py`, `themes.py`) | `docs/members-and-money.md` | put the token in the cookie; widen the cookie allowlist; charge outside the lock |
+| Browser sessions, NB¥ sinks (`auth.py`, `themes.py`) | `docs/members-and-money.md` | put the token in the cookie; widen the cookie allowlist; charge outside the lock; pay with `post()` and then save the record (use `wallet.commit`) |
 | Homepage team card, shared reads, ETags, gamelog index (`home.py`, `storage.py`, `etag.py`) | `docs/site-features.md` | mutate an object from `_load_json_shared`; read a file in a `shared_json_response` builder other than its keyed ones |
 | Tonight graphic and 11am card (`tonight.py`, `tonight_card.py`) | same | decide anything on the page or in the card instead of `tonight.py` |
 | Link previews (`og.py`) | same | unfurl anything unpublished |

@@ -24,7 +24,7 @@ its GMs can edit. Now they are NB¥, so the money is kept here:
     member (his `futuresMaxStake`). Neither counts toward a game's cap, as on
     his page.
 
-Money moves through `wallet.post` like every other NB¥: `nfl_wager` when a bet
+Money moves through `wallet.commit` like every other NB¥: `nfl_wager` when a bet
 is placed, `nfl_payout` (stake plus winnings) when it wins, `nfl_refund` (the
 stake) on a push or a cancel. A lost bet moves nothing more.
 """
@@ -45,7 +45,7 @@ from .auth import load_members
 from .bets import NBY_MAX_WAGER
 from .constants import DATA_DIR
 from .nfl_accounts import _require_service
-from .storage import _load_json, _save_json, log_write
+from .storage import _load_json, log_write
 
 router = APIRouter()
 
@@ -201,11 +201,10 @@ def place(body: BetIn, x_nbnfl_service: Optional[str] = Header(None)):
         for leg in bet.get("legs", []):
             if leg["line"] is None:
                 del leg["line"]
-        wallet.debit(body.member, body.stake, "nfl_wager",
-                     f"NFL bet: {_describe(bet)}" + (f" (wk {body.week})" if body.week else f" ({body.season})"),
-                     ref=f"nflbet:{bet['id']}")
         bets.append(bet)
-        _save_json(NFL_BETS_FILE, bets)
+        wallet.commit([{"member": body.member, "delta": -body.stake, "kind": "nfl_wager",
+                        "reason": f"NFL bet: {_describe(bet)}" + (f" (wk {body.week})" if body.week else f" ({body.season})"),
+                        "ref": f"nflbet:{bet['id']}"}], {NFL_BETS_FILE: bets})
     log_write({"name": f"nbnfl:{body.member}"}, f"POST nfl-bets — NB¥{body.stake} on {_describe(bet)} {body.type} {body.odds}")
     return {**bet, "balance": wallet.balance(body.member)}
 
@@ -223,18 +222,19 @@ def settle(bet_id: str, body: SettleIn, x_nbnfl_service: Optional[str] = Header(
         if bet["status"] != "open":
             return bet  # already settled: settling twice is a no-op, never a second payout
         what = _describe(bet)
+        lines = []
         if body.result == "won":
             if bet["type"] == "parlay":
                 bet["to_win"] = parlay_to_win(bet, body.legs)
-            wallet.credit(bet["member"], bet["stake"] + bet["to_win"], "nfl_payout",
-                          f"NFL bet won: {what}", ref=f"nflbet-paid:{bet_id}")
+            lines = [{"member": bet["member"], "delta": bet["stake"] + bet["to_win"], "kind": "nfl_payout",
+                      "reason": f"NFL bet won: {what}", "ref": f"nflbet-paid:{bet_id}"}]
         elif body.result in ("push", "cancel"):
             how = ("pushed" if body.result == "push" else "cancelled" if body.by in ("", bet["member"])
                    else f"refunded by {body.by}")  # a commissioner's refund names them
-            wallet.credit(bet["member"], bet["stake"], "nfl_refund", f"NFL bet {how}: {what}",
-                          ref=f"nflbet-paid:{bet_id}")
+            lines = [{"member": bet["member"], "delta": bet["stake"], "kind": "nfl_refund",
+                      "reason": f"NFL bet {how}: {what}", "ref": f"nflbet-paid:{bet_id}"}]
         bet["status"] = body.result
         bet["settled_at"] = datetime.now(timezone.utc).isoformat()
-        _save_json(NFL_BETS_FILE, bets)
+        wallet.commit(lines, {NFL_BETS_FILE: bets})
     log_write({"name": f"nbnfl:{body.by or 'settle'}"}, f"POST nfl-bets/{bet_id}/settle — {body.result}")
     return bet

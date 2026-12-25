@@ -49,7 +49,7 @@ from . import inbox, tweets, wallet
 from .auth import get_token_info, has_role, require_role
 from .constants import DATA_DIR
 from .league_time import league_today_str
-from .storage import _load_json, _save_json, log_write
+from .storage import _load_json, log_write
 from .constants import VALID_TEAMS
 
 router = APIRouter()
@@ -208,16 +208,12 @@ def bid(team: str, body: BidIn, info: dict = Depends(get_token_info)):
                                 detail=f"The bid to beat is NB¥{need:,}")
         prev = standing(history)
         ref = f"arena:{t}:{len(history)}"
-        new_balance = wallet.debit(member, body.bid, "arena_bid",
-                                   f"Naming rights: {t} arena, \"{name}\"", ref=ref)
         history.append({"name": name, "by": member, "bid": body.bid,
                         "at": datetime.now(timezone.utc).isoformat()})
-        try:
-            _save_json(ARENAS_FILE, data)
-        except Exception:
-            wallet.credit(member, body.bid, "arena_refund",
-                          f"Refund — naming rights bid failed to save: {t}", ref=ref)
-            raise
+        new_balance = wallet.commit(
+            [{"member": member, "delta": -body.bid, "kind": "arena_bid",
+              "reason": f"Naming rights: {t} arena, \"{name}\"", "ref": ref}],
+            {ARENAS_FILE: data})[member]
     log_write(info, f"POST arenas/{t} — \"{name}\" for NB¥{body.bid:,}")
     _rebuild()
     announce(t, name, member, body.bid, prev, ref)
@@ -240,11 +236,11 @@ def pull(team: str, body: PullIn, info: dict = Depends(require_role("admin"))):
         if not cur:
             raise HTTPException(status_code=404, detail=f"{t}'s arena has no bought name")
         i = max(i for i, e in enumerate(history) if e is cur)
-        wallet.credit(cur["by"], cur["bid"], "arena_refund",
-                      f"Refund — {t} arena name \"{cur['name']}\" pulled", ref=f"arena:{t}:{i}")
         cur["pulled"] = {"by": info.get("name"), "at": datetime.now(timezone.utc).isoformat(),
                          "reason": body.reason.strip()}
-        _save_json(ARENAS_FILE, data)
+        wallet.commit([{"member": cur["by"], "delta": cur["bid"], "kind": "arena_refund",
+                        "reason": f"Refund — {t} arena name \"{cur['name']}\" pulled",
+                        "ref": f"arena:{t}:{i}"}], {ARENAS_FILE: data})
     _rebuild()
     try:
         tweets.delete_by_ref(f"arena:{t}:{i}")

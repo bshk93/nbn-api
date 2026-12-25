@@ -465,3 +465,17 @@ player stays in `dna_done` (`overwritten`, `had`). Rostered players only; a
 check for a newer update than the one confirmed stays open; unticking closes
 an undone one. The rest is `nbn-today/docs/pages.md` § Roster Settings.
 Pinned by `tests/test_dna_position_check.py`.
+
+## Browser error log (`routers/client_log.py`)
+
+`theme-boot.js` posts uncaught errors and rejected promises from members'
+browsers to the public `POST /api/clientlog`. Any admin reads them at
+`GET /api/clientlog` and drops a fixed one with `DELETE /api/clientlog/{id}`.
+
+- Stored in `~/.local/state/nbn/client-errors.json`, not the data dir. At most
+  300 entries with every field cut to length, so under 1 MB. An entry goes 14
+  days after it was last seen.
+- The same message, file, line and page is one entry with a count.
+- 20 reports an hour per visitor and 300 overall, counted in memory.
+- No name or IP is stored. Query strings, emails and anything shaped like a
+  token are cut on the server, whatever the page sent.

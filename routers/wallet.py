@@ -23,6 +23,9 @@ here after its price is decided — `docs/nbyen-economy.md` has the order.
 member. A starting grant is a real `start` line, written by the reset script or
 when a member is added.
 
+**A payment and the record of what it was for go through `commit()`**, not
+`post()` then a save, so a crash can't leave one without the other.
+
 The old `bets-ledger.json` is left untouched as the record of the pre-reset
 economy; nothing writes to it any more.
 """
@@ -34,10 +37,11 @@ import math
 import os
 import threading
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import HTTPException
 
-from .constants import DATA_DIR
+from .constants import DATA_DIR, logger
 from .storage import _load_json, _save_json
 
 LEDGER_FILE   = DATA_DIR / "nbyen-ledger.jsonl"
@@ -189,6 +193,16 @@ def post(lines: list[dict], *, allow_negative: bool = False) -> dict[str, float]
 
     Returns the new balance of each member touched.
     """
+    _check(lines)
+    with lock:
+        recover()
+        rows, bal = _rows(lines, allow_negative)
+        _append(_text(rows))
+        _save_json(BALANCES_FILE, bal)
+    return {r["member"]: r["balance"] for r in rows}
+
+
+def _check(lines: list[dict]) -> None:
     for ln in lines:
         require_enabled(ln["kind"])
         if not isinstance(ln["delta"], (int, float)) or ln["delta"] == 0:
@@ -197,29 +211,104 @@ def post(lines: list[dict], *, allow_negative: bool = False) -> dict[str, float]
         # rounds to zero would hand over whatever it paid for.
         if not math.isfinite(ln["delta"]) or (ln["delta"] < 0 and round(ln["delta"], 2) == 0):
             raise HTTPException(status_code=422, detail="Amount must be at least NB¥0.01")
+
+
+def _rows(lines: list[dict], allow_negative: bool = False) -> tuple[list[dict], dict[str, float]]:
+    """The ledger rows for `lines` and every balance after them. Writes nothing."""
     ts = datetime.now(timezone.utc).isoformat()
+    bal = balances()
+    out = []
+    for ln in lines:
+        m = ln["member"]
+        new = round(bal.get(m, 0.0) + ln["delta"], 2)
+        if new < 0 and ln["delta"] < 0 and not allow_negative:
+            raise HTTPException(
+                status_code=402,
+                detail=f"Not enough NB¥ — {m} has {bal.get(m, 0.0):,.0f}, "
+                       f"this needs {-ln['delta']:,.0f}")
+        bal[m] = new
+        row = {"ts": ts, "member": m, "delta": round(ln["delta"], 2), "balance": new,
+               "kind": ln["kind"], "reason": ln["reason"]}
+        if ln.get("ref"):
+            row["ref"] = ln["ref"]
+        if ln.get("via"):
+            row["via"] = ln["via"]
+        out.append(row)
+    return out, bal
+
+
+def commit(lines: list[dict], files) -> dict[str, float]:
+    """`post(lines)` plus the files that record what the NB¥ was for, as one step.
+
+    Paying and then saving left a gap: a crash between the two paid a bet's
+    winners and left the bet open, so closing it again paid them twice. This
+    writes both halves to a journal first. `recover()` finishes whatever a crash
+    left, at startup and before the next movement.
+
+    `files` is `{path: data}`, or a function from the new balances to that, for
+    a record that stores the balance after. `lines` may be empty (nobody won).
+    The caller holds its own lock across its load and this call.
+    """
+    _check(lines)
     with lock:
-        bal = balances()
-        out = []
-        for ln in lines:
-            m = ln["member"]
-            new = round(bal.get(m, 0.0) + ln["delta"], 2)
-            if new < 0 and ln["delta"] < 0 and not allow_negative:
-                raise HTTPException(
-                    status_code=402,
-                    detail=f"Not enough NB¥ — {m} has {bal.get(m, 0.0):,.0f}, "
-                           f"this needs {-ln['delta']:,.0f}")
-            bal[m] = new
-            row = {"ts": ts, "member": m, "delta": round(ln["delta"], 2), "balance": new,
-                   "kind": ln["kind"], "reason": ln["reason"]}
-            if ln.get("ref"):
-                row["ref"] = ln["ref"]
-            if ln.get("via"):
-                row["via"] = ln["via"]
-            out.append(row)
-        _append(out)
+        if _journal().exists():
+            # The caller loaded its file before the journal was replayed, so
+            # what it is about to save may be missing that change.
+            recover()
+            raise HTTPException(status_code=503, detail="A payment was still being saved. Try again.")
+        rows, bal = _rows(lines)
+        new = {r["member"]: r["balance"] for r in rows}
+        data = files(new) if callable(files) else files
+        size = LEDGER_FILE.stat().st_size if LEDGER_FILE.exists() else 0
+        tmp = _journal().with_suffix(".tmp")
+        with open(tmp, "w") as f:
+            json.dump({"ledger_size": size, "text": _text(rows),
+                       "files": {str(p): d for p, d in data.items()}}, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, _journal())
+        _append(_text(rows))
         _save_json(BALANCES_FILE, bal)
-    return {r["member"]: r["balance"] for r in out}
+        for path, d in data.items():
+            _save_json(path, d)
+        _journal().unlink()
+    return new
+
+
+def _journal():
+    return LEDGER_FILE.with_name("nbyen-pending.json")
+
+
+def recover() -> bool:
+    """Finish a `commit` that a crash cut short. True if there was one. The
+    ledger is only ever appended to: whatever part of the journal's text is
+    already past `ledger_size` is kept, and the rest is added."""
+    with lock:
+        journal = _journal()
+        if not journal.exists():
+            return False
+        j = json.loads(journal.read_text())
+        text = j["text"].encode()
+        done = b""
+        if LEDGER_FILE.exists():
+            with open(LEDGER_FILE, "rb") as f:
+                f.seek(j["ledger_size"])
+                done = f.read()
+        if not text.startswith(done):
+            # Something else wrote the ledger since. Guessing could pay twice,
+            # so set it aside for a person and let NB¥ keep moving.
+            aside = journal.with_name("nbyen-pending-failed.json")
+            os.replace(journal, aside)
+            logger.error("wallet: could not finish a payment, see %s", aside)
+            return False
+        if len(done) < len(text):
+            _append(text[len(done):].decode())
+        rebuild_balances()
+        for path, d in j["files"].items():
+            _save_json(Path(path), d)
+        journal.unlink()
+        logger.warning("wallet: finished a payment that a crash cut short")
+    return True
 
 
 def credit(member: str, amount: float, kind: str, reason: str, ref: str | None = None,
@@ -242,8 +331,11 @@ def try_credit(member: str, amount: float, kind: str, reason: str,
     return amount, credit(member, amount, kind, reason, ref)
 
 
-def _append(rows: list[dict]) -> None:
-    text = "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows)
+def _text(rows: list[dict]) -> str:
+    return "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows)
+
+
+def _append(text: str) -> None:
     with open(LEDGER_FILE, "a") as f:
         f.write(text)
         f.flush()
