@@ -61,7 +61,7 @@ LIVE_DATA_MODULES = [
     "test_news_rankings_routes", "test_health", "test_stats_harness",
     "test_stats_cutover", "test_extensions", "test_qualifying_offers",
     "test_stats_pipeline", "test_data_paths", "test_advanced", "test_finances",
-    "test_player_value", "test_boxscore_grouping"]
+    "test_player_value", "test_boxscore_grouping", "test_server_units"]
 
 # The picks_conveyance package keeps its tests beside it. They were never in
 # this list, which is how test_curated sat broken for two months (2026-09-30).

@@ -1,0 +1,12 @@
+[Unit]
+Description=Snapshot NBN league data to git and push off-box
+Documentation=file:///home/skim/projects/nbn-today/docs/dev-deploy-setup-spec.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=skim
+# HOME is needed for ~/.ssh (push) and ~/.gitconfig (commit identity).
+Environment=HOME=/home/skim
+ExecStart=/usr/local/bin/nbs-snapshot

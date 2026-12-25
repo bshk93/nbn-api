@@ -1,0 +1,13 @@
+[Unit]
+Description=Hourly check for free-agent holds left at opening night
+
+[Timer]
+# Hourly, so holds clear within an hour of midnight league time on opening
+# night. Every other run finds nothing and exits. Idempotent: a renounced
+# hold is no longer on a roster.
+OnCalendar=hourly
+Persistent=true
+RandomizedDelaySec=2min
+
+[Install]
+WantedBy=timers.target

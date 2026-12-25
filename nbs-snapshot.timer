@@ -1,0 +1,11 @@
+[Unit]
+Description=Snapshot NBN league data every 10 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+# Catch up after downtime rather than waiting for the next slot.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

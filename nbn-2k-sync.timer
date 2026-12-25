@@ -1,0 +1,14 @@
+[Unit]
+Description=Sync 2K ratings hourly
+
+[Timer]
+# Hourly, so a new nba2kapi update lands within the hour. The response is
+# cached an hour on their side, so more often gains nothing; 24 calls a day
+# is far under their 500 limit. A run that finds nothing new writes nothing.
+# Persistent catches a run missed while the box was down.
+OnCalendar=hourly
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

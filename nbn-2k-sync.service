@@ -1,0 +1,18 @@
+[Unit]
+Description=Sync 2K ratings, positions and badges from nba2kapi.com
+Documentation=file:///home/skim/projects/nbn-today/build/scrape_2k_attributes.py
+After=network-online.target nbn-api.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=skim
+WorkingDirectory=/home/skim/projects/nbn-today
+# DISCORD_BOT_TOKEN, DISCORD_ALERT_CHANNEL and DISCORD_ADMIN_ID come from here,
+# shared with nbs-integrity. Without DISCORD_ALERT_CHANNEL the sync still runs
+# and still fails the unit when the feed is broken -- the journal is the
+# fallback alert. The nba2kapi key is read from ~skim/.config/nbn/nba2kapi.key.
+EnvironmentFile=-/home/skim/projects/nbn-api/.env
+ExecStart=/usr/bin/python3 /home/skim/projects/nbn-today/build/scrape_2k_attributes.py --apply
+StandardOutput=journal
+StandardError=journal

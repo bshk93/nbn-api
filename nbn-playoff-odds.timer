@@ -1,0 +1,13 @@
+[Unit]
+Description=Recompute playoff odds every hour
+
+[Timer]
+# Hourly, so a night's box scores show up in the odds soon after they are
+# committed. One run is ~16s of pure Python. Each run replaces the day's row
+# in playoff-odds-history.jsonl, so the history keeps each day's last run.
+OnCalendar=hourly
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

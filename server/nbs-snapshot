@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# nbs-snapshot — commit and push a snapshot of the league data directory.
+#
+# The git dir lives OUTSIDE the work tree on purpose: /var/lib/nothing-but-stats
+# gets rsync'd, find-ed and served, and a stray `git clean` typed in there would
+# be catastrophic. With no .git inside it, a bare `git` command run from that
+# directory does nothing at all.
+#
+# What is and isn't backed up is decided by $WORK_TREE/.gitignore, which tracks
+# by default and ignores only by explicit list. Over-inclusion costs repo size;
+# over-exclusion loses irreplaceable data.
+#
+# Run by nbs-snapshot.timer every 10 minutes. Safe to run by hand.
+#
+#   nbs-snapshot                  normal run
+#   nbs-snapshot --allow-deletes  permit a large deletion (see the guard below)
+
+set -uo pipefail
+
+# Paths are overridable so the guard below can be exercised against a
+# throwaway repo instead of the live data directory.
+GIT_DIR_PATH="${NBS_GIT_DIR:-/var/lib/nbs-backup.git}"
+WORK_TREE="${NBS_WORK_TREE:-/var/lib/nothing-but-stats}"
+MAX_DELETES="${NBS_MAX_DELETES:-5}"
+ALLOW_DELETES=0
+[ "${1:-}" = "--allow-deletes" ] && ALLOW_DELETES=1
+
+git() { command git --git-dir="$GIT_DIR_PATH" --work-tree="$WORK_TREE" "$@"; }
+
+if [ ! -d "$GIT_DIR_PATH" ]; then
+    echo "FATAL: $GIT_DIR_PATH does not exist" >&2
+    exit 1
+fi
+
+git add -A || { echo "FATAL: git add failed" >&2; exit 1; }
+
+if git diff --cached --quiet; then
+    exit 0          # nothing changed — no empty commits
+fi
+
+# Guard: a backup that faithfully mirrors a mass deletion is worse than no
+# backup, because it destroys the copy you would have restored from. Deleting
+# tracked files is legitimate (a migration, a re-key), so this refuses rather
+# than blocks: unstage, shout, and wait for a human to re-run with
+# --allow-deletes. The working tree is never touched either way.
+DELETED=$(git diff --cached --name-only --diff-filter=D | wc -l)
+if [ "$DELETED" -gt "$MAX_DELETES" ] && [ "$ALLOW_DELETES" -eq 0 ]; then
+    echo "REFUSING TO COMMIT: $DELETED tracked files are gone (limit $MAX_DELETES)." >&2
+    git diff --cached --name-only --diff-filter=D | head -20 >&2
+    echo "If this is intended, run: nbs-snapshot --allow-deletes" >&2
+    git reset -q
+    exit 1
+fi
+
+CHANGED=$(git diff --cached --name-only | wc -l)
+SUMMARY=$(git diff --cached --name-only | head -5 | tr '\n' ' ')
+git commit -q -m "Snapshot $(date -u +%Y-%m-%dT%H:%M:%SZ) — ${CHANGED} file(s)" \
+              -m "${SUMMARY}" || { echo "FATAL: commit failed" >&2; exit 1; }
+
+# Push failure exits non-zero on purpose. A backup that stops leaving the box
+# and says nothing is the classic way to discover you have no backup at the
+# worst possible moment; a failed unit is visible in `systemctl status` and the
+# journal. A transient GitHub outage costs one failed run that self-heals, since
+# the commit is already local and the next run pushes both.
+if [ "${NBS_NO_PUSH:-0}" = "1" ]; then
+    echo "snapshot: ${CHANGED} file(s) committed (push skipped)"
+    exit 0
+fi
+
+if ! git push -q origin main; then
+    echo "WARN: committed locally but push failed — backup is not off-box yet" >&2
+    exit 1
+fi
+
+git gc --auto --quiet
+echo "snapshot: ${CHANGED} file(s) committed and pushed"

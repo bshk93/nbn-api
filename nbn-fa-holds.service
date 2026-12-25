@@ -1,0 +1,14 @@
+[Unit]
+Description=Renounce free-agent holds still on a roster at opening night (§ 3.10)
+Documentation=file:///home/skim/projects/nbn-api/sweep_fa_holds.py
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=skim
+WorkingDirectory=/home/skim/projects/nbn-api
+EnvironmentFile=-/home/skim/projects/nbn-api/.env
+ExecStart=/home/skim/projects/nbn-api/venv/bin/python /home/skim/projects/nbn-api/sweep_fa_holds.py
+StandardOutput=journal
+StandardError=journal

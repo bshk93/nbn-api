@@ -1,0 +1,13 @@
+[Unit]
+Description=NBN achievement unlock/upgrade notifier
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=skim
+Group=skim
+ExecStart=/usr/bin/node /home/skim/projects/nbn-today/build/achievement-notify.js
+# Keep a small log trail in the journal
+StandardOutput=journal
+StandardError=journal

@@ -11,10 +11,11 @@ it's team-wide, and it goes away with the listing — a trade or release
 already scrubs the player off (`players._scrub_trading_block`), and a player
 taken off and put back is a new listing with a new `added_at`.
 
-Run daily by `nbn-tradeblock-nudge.timer` (`sweep_tradeblock_nudges.py`); the
-per-team week is kept in `tradeblock-nudges.json`, so a missed or repeated
-run neither skips a team nor nudges it twice. Players only — picks on the
-block carry no date and are never nudged.
+Run by the API's own job thread (`fo_jobs.block_reminders`), not a timer;
+`sweep_tradeblock_nudges.py` runs it by hand. The per-team week is kept in
+`tradeblock-nudges.json`, so a missed or repeated run neither skips a team nor
+nudges it twice. Players only — picks on the block carry no date and are never
+nudged.
 """
 from __future__ import annotations
 

@@ -1,9 +1,9 @@
-"""Daily: the weekly "still on the block?" nudge.
+"""By hand: the weekly "still on the block?" nudge.
 
 Every team with a player on its trading block for a week or more, not marked
 to stay until traded, gets one inbox message a week naming them. All of it is
-`routers.tradeblock_nudge.sweep_tradeblock_nudges`; this is the timer's entry
-point (`nbn-tradeblock-nudge.timer`).
+`routers.tradeblock_nudge.sweep_tradeblock_nudges`, which the API runs itself
+(`fo_jobs.block_reminders`). This is for a dry run or a run by hand.
 
     venv/bin/python sweep_tradeblock_nudges.py            # run it
     venv/bin/python sweep_tradeblock_nudges.py --dry-run  # list who'd be nudged, write nothing

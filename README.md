@@ -41,3 +41,6 @@ cd ~/projects/nbn-api && ./deploy.sh
 `deploy.sh` fast-forwards, refuses a dirty tree, restarts the service and
 prints the rollback command. When a change spans both repos, the API ships
 first.
+
+The timers, systemd settings and backup script the server runs are copied in
+`*.service`, `*.timer` and `server/`; `server/README.md` says where each goes.
