@@ -399,7 +399,9 @@ def get_game_highs(
         return hit
     payload = game_highs_payload(index, gametype=type, season=season, team=team,
                                  slugs=slugs, stat=stat, limit=limit)
-    if len(_responses) > 128:
+    # Bounded by rows as well as entries: NBNTV Classics asks for 500 at a time.
+    cached_rows = sum(len(p["board"]["rows"]) for p in _responses.values() if p.get("board"))
+    if len(_responses) > 128 or cached_rows > 6000:
         _responses.clear()
     _responses[key] = payload
     return payload
