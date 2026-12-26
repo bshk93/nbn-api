@@ -113,7 +113,7 @@ Pinned by `tests/test_tonight.py`.
 
 ## Link previews (`routers/og.py`)
 
-Six pages on the site are one shell serving many items, with the item fetched
+Seven pages on the site are one shell serving many items, with the item fetched
 from the API after load:
 
 | Page | Endpoint | What the card says |
@@ -124,6 +124,7 @@ from the API after load:
 | `/members/{name}` | `GET /api/og/member` | current team, seasons, record, championships, avatar |
 | `/recap/?team=&season=` | `GET /api/og/recap` | season, team, record, seed, result, the team's top player by Game Score, the team card |
 | `/boxscores/?date=&game=AWAY-HOME` | `GET /api/og/boxscore` | final score, date, each side's top scorer, the winner's team card. Without `game` it is the page's own card |
+| `/nbntv-classics/?game=` / `?series=` / `?run=` | `GET /api/og/classics` | a playoff performance, a finished series, or a player's postseason: the stat line, score, round and how it ended, the team card, and the team's colour on Discord's bar. The two lists get the page's own card |
 
 No link unfurler runs JavaScript, so all of them fetched the shell and got the
 placeholder Open Graph tags `nbn-today/build/og_tags.py` bakes into it — every
@@ -132,7 +133,7 @@ as the same "Players — NBN" one. `routers/og.py` renders the head each item
 should have had.
 
 **They only get used because nginx routes to them.** `/etc/nginx/sites-enabled/nbn.today`
-carries a `$nbn_unfurler` map over `$http_user_agent` and rewrites those six
+carries a `$nbn_unfurler` map over `$http_user_agent` and rewrites those seven
 paths to internal locations that proxy here; every other visitor gets the real
 page. The map is **social unfurlers only, deliberately not search engines** —
 these endpoints answer with a head-only stub, and nothing that indexes pages
@@ -143,7 +144,7 @@ Player names on every card go through `routers/names.py`, a mirror of the
 site's `names.js` ("CJ McCollum", not the "Cj Mccollum" `_display_name` gives),
 pinned by `tests/test_names.py`.
 
-Three rules hold across all six, and `tests/test_og.py` pins them:
+Three rules hold across all seven, and `tests/test_og.py` pins them:
 
 - **Nothing unpublished, ever.** A draft article, a draft proposal, an unknown
   id — all fall back to that page's own static card. A crawler that gets a 404

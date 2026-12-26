@@ -1,10 +1,12 @@
 """Open Graph heads for the pages that build themselves in the browser.
 
-Six pages on the site are one shell serving many items — an article, a player,
-a proposal, a member, a game, a team's season — with the item fetched from the API after load:
+Seven pages on the site are one shell serving many items — an article, a player,
+a proposal, a member, a game, a team's season, a playoff classic — with the item
+fetched from the API after load:
 
     /news/view/?id=…      /players/?p=…      /proposals/view/?id=…   /members/{name}
     /boxscores/?date=…&game=AWAY-HOME     /recap/?team=…&season=…
+    /nbntv-classics/?game=…  ?series=…  ?run=…
 
 No link unfurler runs JavaScript, so all of them fetch the shell and see the
 placeholder tags nbn-today/build/og_tags.py bakes into it. Every article
@@ -13,13 +15,13 @@ same "Players — NBN" one. This module renders the head each of those items
 should have had.
 
 **It only gets used because nginx routes to it.** /etc/nginx/sites-enabled/nbn.today
-carries a `$nbn_unfurler` map over `$http_user_agent` and rewrites the six
+carries a `$nbn_unfurler` map over `$http_user_agent` and rewrites the seven
 paths to internal locations that proxy here; every other visitor gets the real
 page, untouched. The map is **social unfurlers only, deliberately not search
 engines** — these endpoints answer with a head-only stub, and nothing that
 indexes pages should ever be handed one.
 
-Three rules hold across all six, and `tests/test_og.py` pins them:
+Three rules hold across all seven, and `tests/test_og.py` pins them:
 
   * **Nothing unpublished, ever.** A draft article, a draft proposal, an unknown
     id — all fall back to the page's own static card. A crawler that gets a 404
@@ -87,7 +89,8 @@ def _abs_url(url: Optional[str]) -> Optional[str]:
 
 
 def _document(*, title: str, desc: str, url: str, image: str, image_alt: str,
-              og_type: str = "website", extra: Optional[list[str]] = None) -> str:
+              og_type: str = "website", extra: Optional[list[str]] = None,
+              color: str = "#111827") -> str:
     tags = [
         f'<meta name="description" content="{_esc(desc)}">',
         f'<meta property="og:type" content="{og_type}">',
@@ -106,7 +109,7 @@ def _document(*, title: str, desc: str, url: str, image: str, image_alt: str,
     tags += [
         f'<meta property="og:image:alt" content="{_esc(image_alt)}">',
         '<meta name="twitter:card" content="summary_large_image">',
-        '<meta name="theme-color" content="#111827">',
+        f'<meta name="theme-color" content="{_esc(color)}">',   # Discord's bar beside the embed
     ]
     tags += extra or []
     head = "\n  ".join(tags)
@@ -483,6 +486,122 @@ def recap_head(team: str, season: str) -> str:
     )
 
 
+# ── NBNTV Classics ────────────────────────────────────────────────────────────
+
+_ROUND = {1: "First Round", 2: "Conf Semis", 3: "Conf Finals", 4: "Finals"}
+_RUN_END = {1: "Lost in the first round", 2: "Lost in the conf semis",
+            3: "Lost in the conf finals", 4: "Lost in the Finals"}
+_CLASSICS = "/nbntv-classics/"
+
+
+def _playoff_rows(season: str, team: str = "", slug: str = "") -> list[dict]:
+    """Playoff game lines for a slice, best Game Score first (game_highs' index)."""
+    from .game_highs import get_index   # lazy: pulls in the stats build, like _games_on
+    index, _key = get_index()
+    ok = index.filter(gametype="po", season=season, team=team, slugs={slug} if slug else None)
+    return index.top_games("GMSC", ok, 1000)
+
+
+def _playoff_series(season: str) -> list[dict]:
+    """A season's finished series, as the Classics page reads them."""
+    _, rows = read_csv(DERIVED_DIR / "nbntv-classics" / "playoff-series-margins.csv")
+    return [r for r in rows if r.get("SEASON") == season]
+
+
+def _color(team: str) -> str:
+    from .tonight import _team_colors
+    return (_team_colors().get(team) or {}).get("primary") or "#111827"
+
+
+def _nick(team: str) -> str:
+    name = TEAM_NAMES.get(team, team)
+    return "Trail Blazers" if team == "POR" else name.rsplit(" ", 1)[-1]
+
+
+def _stat_line(line: dict) -> str:
+    """'80 pts, 8 reb, 11 ast, 9 threes' — zeroes left out."""
+    words = (("P", "pts"), ("R", "reb"), ("A", "ast"), ("S", "stl"), ("B", "blk"), ("3PM", "threes"))
+    return ", ".join(f"{line[k]} {w}" for k, w in words if line[k])
+
+
+def _classics_document(title: str, desc: str, query: str, team: str) -> str:
+    return _document(title=f"{title} — NBNTV Classics", desc=desc, url=f"{SITE}{_CLASSICS}?{query}",
+                     image=f"{SITE}/og/team-{team.lower()}.png",
+                     image_alt=f"{TEAM_NAMES.get(team, team)} — Nothing But Net", color=_color(team))
+
+
+def _classic_game(key: str) -> Optional[str]:
+    d, _, slug = key.partition("_")
+    if not _DATE_RE.match(d) or not slug:
+        return None
+    r = next((x for x in _playoff_rows(_season_for_date(d), slug=slug) if x["date"] == d), None)
+    if not r:
+        return None
+    line = r["line"]
+    day = date.fromisoformat(d).strftime("%b %-d, %Y")
+    game = f", Game {r['game']}" if r["game"] else ""
+    desc = (f"{r['team']} {r['team_pts']}, {r['opp']} {r['opp_pts']} · {r['season']} "
+            f"{_ROUND.get(r['round'], 'Playoffs')}{game} · {day}. {_stat_line(line)} on "
+            f"{line['FGM']}-{line['FGA']} shooting. Game Score {line['GMSC']:.1f}.")
+    return _classics_document(f"{player_name(r['player'])}, {line['P']} points", desc,
+                              f"game={d}_{slug}&team={r['team']}", r["team"])
+
+
+def _classic_series(key: str) -> Optional[str]:
+    season, *pair = key.split("_")
+    pair = sorted(t.upper() for t in pair)
+    s = next((x for x in _playoff_series(season) if [x["T1"], x["T2"]] == pair), None)
+    if not s:
+        return None
+    won = s["WINNER"]
+    lost = s["T2"] if won == s["T1"] else s["T1"]
+    wins = sorted((int(s["T1_W"]), int(s["T2_W"])), reverse=True)
+    best = next((r for r in _playoff_rows(season, team=won) if r["opp"] == lost), None)
+    other = next((r for r in _playoff_rows(season, team=lost) if r["opp"] == won), None)
+    top = max((r for r in (best, other) if r), key=lambda r: r["value"], default=None)
+    desc = f"{season} {_ROUND.get(int(s['ROUND']), 'Playoffs')} · average margin {float(s['AVG_MARGIN']):.1f}."
+    if top:
+        desc += f" Best game: {player_name(top['player'])}, {_stat_line(top['line'])} in Game {top['game']}."
+    return _classics_document(f"{_nick(won)} beat {_nick(lost)} {wins[0]}-{wins[1]}", desc,
+                              f"series={season}_{s['T1']}_{s['T2']}", won)
+
+
+def _classic_run(key: str) -> Optional[str]:
+    season, _, slug = key.partition("_")
+    rows = _playoff_rows(season, slug=slug) if _SEASON_RE.match(season) and slug else []
+    if not rows:
+        return None
+    team, n = rows[0]["team"], len(rows)
+    avg = {k: sum(r["line"][k] for r in rows) / n for k in ("P", "R", "A")}
+    high = max(r["line"]["P"] for r in rows)
+    series = [s for s in _playoff_series(season) if team in (s["T1"], s["T2"])]
+    last = max(series, key=lambda s: int(s["ROUND"]), default=None)
+    end = ""
+    if last and last["WINNER"] != team:
+        end = f" {_RUN_END[int(last['ROUND'])]}."
+    elif last and int(last["ROUND"]) == 4:
+        end = " Won the championship."
+    desc = (f"{avg['P']:.1f} pts, {avg['R']:.1f} reb, {avg['A']:.1f} ast in {n} "
+            f"{'game' if n == 1 else 'games'} for the {_nick(team)}. High of {high}.{end}")
+    return _classics_document(f"{player_name(rows[0]['player'])}, {season} playoffs", desc,
+                              f"run={season}_{slug}", team)
+
+
+def classics_head(game: str = "", series: str = "", run: str = "") -> str:
+    """One performance, one series or one player's postseason; else the page's card."""
+    doc = None
+    try:
+        if game:
+            doc = _classic_game(game)
+        elif series:
+            doc = _classic_series(series)
+        elif run:
+            doc = _classic_run(run)
+    except Exception as exc:  # a crawler should get a card, never a 500
+        logger.warning("og: classics %s — %s", game or series or run, exc)
+    return doc or _static_head(_CLASSICS)
+
+
 # ── Routes ────────────────────────────────────────────────────────────────────
 
 _HEADERS = {"Cache-Control": "public, max-age=300"}
@@ -516,3 +635,8 @@ def og_boxscore(date: str = Query(""), game: str = Query("")):
 @router.get("/api/og/recap", response_class=HTMLResponse)
 def og_recap(team: str = Query(""), season: str = Query("")):
     return HTMLResponse(recap_head(team, season), headers=_HEADERS)
+
+
+@router.get("/api/og/classics", response_class=HTMLResponse)
+def og_classics(game: str = Query(""), series: str = Query(""), run: str = Query("")):
+    return HTMLResponse(classics_head(game, series, run), headers=_HEADERS)

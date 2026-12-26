@@ -53,6 +53,7 @@ SHELLS = {
     "proposals/view": ("Proposal — NBN", "A rule proposal before the NBN league."),
     "members/profile": ("Member — NBN", "An NBN member’s tenures and league history."),
     "boxscores": ("Box Scores — NBN", "Every NBN box score."),
+    "nbntv-classics": ("NBN | NBNTV Classics", "The greatest playoff performances."),
     "recap": ("Season Recap — NBN", "One NBN team’s season on a page."),
 }
 for path, (title, desc) in SHELLS.items():
@@ -273,6 +274,46 @@ check("canonical url, team upper-cased", meta(doc, "og:url") == "https://nbn.tod
 for name, args in [("unknown season", ("ORL", "19-20")), ("unknown team", ("XXX", "25-26")),
                    ("bad season", ("ORL", "2025")), ("nothing", ("", ""))]:
     check(f"{name} → the shell's card", meta(og.recap_head(*args), "og:title") == "Season Recap — NBN")
+
+# ── NBNTV Classics ────────────────────────────────────────────────────────────
+
+def po_row(player, slug, team, opp, day, rnd, game, us, them, pts):
+    line = {"P": pts, "R": 8, "A": 11, "S": 0, "B": 1, "3PM": 9, "FGM": 28, "FGA": 40, "GMSC": 70.04}
+    return {"player": player, "slug": slug, "team": team, "opp": opp, "date": day, "season": "20-21",
+            "round": rnd, "game": game, "team_pts": us, "opp_pts": them, "line": line, "value": float(pts)}
+
+
+ROWS = [po_row("Curry, Stephen", "curry-stephen", "GSW", "DEN", "2021-06-20", 2, 5, 140, 131, 80),
+        po_row("Curry, Stephen", "curry-stephen", "GSW", "DEN", "2021-06-18", 2, 4, 101, 110, 20),
+        po_row("Jokic, Nikola", "jokic-nikola", "DEN", "GSW", "2021-06-18", 2, 4, 110, 101, 41)]
+og._playoff_rows = lambda season, team="", slug="": [
+    r for r in ROWS if r["season"] == season and team in ("", r["team"]) and slug in ("", r["slug"])]
+og._playoff_series = lambda season: [{
+    "SEASON": "20-21", "ROUND": "2", "T1": "DEN", "T2": "GSW", "GAMES": "7", "AVG_MARGIN": "6.4",
+    "T1_W": "4", "T2_W": "3", "WINNER": "DEN"}] if season == "20-21" else []
+og._color = lambda team: {"GSW": "#1d428a"}.get(team, "#111827")
+
+print("\nclassics")
+doc = og.classics_head(game="2021-06-20_curry-stephen")
+desc = html.unescape(meta(doc, "og:description"))
+check("title is the player and points", meta(doc, "og:title") == "Stephen Curry, 80 points — NBNTV Classics")
+check("score, round and game", desc.startswith("GSW 140, DEN 131 · 20-21 Conf Semis, Game 5 · Jun 20, 2021."))
+check("stat line leaves out zeroes", "80 pts, 8 reb, 11 ast, 1 blk, 9 threes on 28-40 shooting" in desc)
+check("team card and colour", meta(doc, "og:image") == "https://nbn.today/og/team-gsw.png"
+      and '<meta name="theme-color" content="#1d428a">' in doc)
+check("canonical url carries the team", meta(doc, "og:url")
+      == "https://nbn.today/nbntv-classics/?game=2021-06-20_curry-stephen&amp;team=GSW")
+doc = og.classics_head(series="20-21_GSW_DEN")
+check("series, teams in either order", meta(doc, "og:title") == "Nuggets beat Warriors 4-3 — NBNTV Classics")
+check("series names its best game", "Best game: Stephen Curry, 80 pts" in meta(doc, "og:description"))
+doc = og.classics_head(run="20-21_curry-stephen")
+check("run averages and how it ended", meta(doc, "og:description").startswith(
+    "50.0 pts, 8.0 reb, 11.0 ast in 2 games for the Warriors. High of 80. Lost in the conf semis."))
+for name, kw in [("no item", {}), ("unknown game", {"game": "2021-06-21_curry-stephen"}),
+                 ("bad game key", {"game": "nope"}), ("impossible date", {"game": "2021-99-99_curry-stephen"}),
+                 ("unknown series", {"series": "20-21_BOS_LAL"}), ("bad series key", {"series": "x"}),
+                 ("unknown run", {"run": "20-21_nobody"}), ("bad run key", {"run": "x"})]:
+    check(f"{name} → the shell's card", meta(og.classics_head(**kw), "og:title") == "NBN | NBNTV Classics")
 
 # ── The URL helper ────────────────────────────────────────────────────────────
 
