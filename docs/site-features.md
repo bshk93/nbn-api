@@ -286,8 +286,12 @@ reads no box score, roster CSV or bio, and the stats build never reads it.
   `refresh_minutes` — NFL 50, NBA 170). A season already over when fetched is `closed`
   and never refetched (`--force` overrides). Not backed up: `irl/` is in the
   data dir's `.gitignore`, since one run rebuilds it.
-- **Source**: ESPN's unofficial JSON. stats.nba.com and cdn.nba.com 403 this
-  server. ESPN's WAF 403s a User-Agent containing a URL; keep `USER_AGENT` a
+- **Outage alert**: a sport that fails three runs in a row posts once to
+  `DISCORD_ALERT_CHANNEL`, and once when it is back (`fetch_irl.py`; streaks in
+  `~/.local/state/nbn/irl-fetch.json`). The unit needs `EnvironmentFile` for it.
+- **Source**: ESPN's unofficial JSON, from `site.web.api.espn.com` only:
+  `site.api.espn.com` has 403'd this server since about 2026-12-02. stats.nba.com
+  and cdn.nba.com 403 it too. ESPN's WAF 403s a User-Agent containing a URL; keep `USER_AGENT` a
   plain token.
 - `SPORTS` sets seasons kept and `max_games` per sport (NFL two full
   seasons; NBA newest 50 games across two).

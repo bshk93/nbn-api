@@ -6,11 +6,12 @@ Nothing here reads or writes a box score, a roster CSV or a bio, and nothing in
 the stats build reads this. The rosters are hand-kept in `irl-rosters.json`
 rather than derived — the NBNFL has no roster model on the site at all.
 
-Source: ESPN's public JSON (site.api.espn.com, site.web.api.espn.com). It is
-unofficial: no key, no SLA. stats.nba.com and cdn.nba.com both 403 this
+Source: ESPN's public JSON (site.web.api.espn.com). It is unofficial: no key,
+no SLA. site.api.espn.com serves the same paths but has 403'd this server since
+about 2026-12-02, so nothing here uses it. stats.nba.com and cdn.nba.com both 403 this
 server's IP (checked 2026-10-03), so ESPN is the free source that works from
-here. If it changes shape or blocks us, this page goes stale and nothing else
-notices.
+here. If it changes shape or blocks us, this page goes stale; fetch_irl.py posts
+to #nbn-today after three failed runs in a row.
 
 Rosters come from one of two places, per sport (`SPORTS[...]["rosters"]`):
 
@@ -78,7 +79,7 @@ SPORTS = {
 UNMAPPED_RETRY_HOURS = 24
 _ids_lock = threading.Lock()
 
-SITE_API = "https://site.api.espn.com/apis/site/v2/sports"
+SITE_API = "https://site.web.api.espn.com/apis/site/v2/sports"
 COMMON_API = "https://site.web.api.espn.com/apis/common/v3/sports"
 # A plain product token. ESPN's WAF 403s a UA carrying a URL ("(+https://…)").
 USER_AGENT = "nbn.today-irl/1.0"

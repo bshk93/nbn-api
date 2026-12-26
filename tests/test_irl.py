@@ -370,6 +370,63 @@ check("newest N across seasons", irl._trim(seasons, 4) == [{"year": 2, "games": 
 check("None keeps all", irl._trim(seasons, None) == seasons)
 check("exact fit drops the older season", irl._trim(seasons, 3) == [{"year": 2, "games": [1, 2, 3]}])
 
+print("outage alert")
+import fetch_irl as fi  # noqa: E402
+real_send, real_conf = fi.transport.send_now, fi.transport.configured
+sent = []
+
+
+def fake_send(channel, payload, *, max_burst, burst_window):   # the real signature
+    sent.append((channel, payload["content"]))
+    return True
+
+
+fi.transport.send_now, fi.transport.configured = fake_send, bool
+fi.DISCORD_ALERT_CHANNEL = ""
+check("no channel set: nothing sent", fi.post("x") is False and sent == [])
+fi.DISCORD_ALERT_CHANNEL = "1"
+check("post reaches the channel", fi.post("x") is True and sent == [("1", "**IRL feed**\nx")])
+fi.transport.send_now, fi.transport.configured = real_send, real_conf
+posts = []
+delivered = True
+fi.post = lambda text: posts.append(text) or delivered
+fi.STATE = TMP / "state" / "irl-fetch.json"
+fi.irl.logger.exception = lambda *a, **k: None
+sys.argv = ["fetch_irl.py"]
+ran = []
+
+
+def run(nfl):
+    def fetch_all(sports=None, force=False):
+        ran.append(sports[0])
+        if sports == ["nfl"] and isinstance(nfl, Exception):
+            raise nfl
+        return {sports[0]: nfl if sports == ["nfl"] else {"ok": 1, "failed": []}}
+    irl.fetch_all = fetch_all
+    return fi.main()
+
+
+down = RuntimeError("403 Forbidden")
+check("a down sport exits 1", run(down) == 1)
+check("and the other sport still ran", ran == ["nfl", "nba"])
+run(down)
+check("two failed runs say nothing", posts == [])
+delivered = False
+run(down)
+check("the third posts, naming the reason", len(posts) == 1 and "NFL" in posts[0] and "403" in posts[0])
+delivered = True
+run(down)
+check("an undelivered post is retried", len(posts) == 2)
+run({"ok": 0, "failed": ["1", "2"]})
+check("a delivered one is not repeated", len(posts) == 2)
+check("recovery exits 0", run({"ok": 2, "failed": []}) == 0)
+check("and posts once", len(posts) == 3 and "again" in posts[2])
+run({"ok": 2, "failed": []})
+check("then nothing", len(posts) == 3)
+for _ in range(4):
+    run({"ok": 5, "failed": ["1"]})
+check("one bad player is not an outage", len(posts) == 3)
+
 if FAILS:
     print(f"\n{len(FAILS)} FAILED")
     sys.exit(1)
