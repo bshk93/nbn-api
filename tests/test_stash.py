@@ -13,6 +13,7 @@ Pure functions only, bios patched in memory — nothing here writes live data.
 """
 from __future__ import annotations
 
+import inspect
 import sys
 from pathlib import Path
 
@@ -93,9 +94,8 @@ except HTTPException:
 
 check("a renounce snapshots the stash, so a rescind restores it",
       "stash" in T._RENOUNCE_SNAPSHOT_FIELDS)
-src = Path(T.__file__).read_text()
 for fn in ("_apply_sign_pick", "_apply_renounce", "_apply_void_player"):
-    body = src.split(f"def {fn}(", 1)[1].split("\ndef ", 1)[0]
+    body = inspect.getsource(getattr(T, fn))
     check(f"{fn} drops the stash", 'bio.pop("stash", None)' in body)
 check("stash is a registered validator", T._VALIDATORS.get("stash") is T._validate_stash)
 
@@ -162,7 +162,7 @@ check("the contract is gone, earlier seasons kept",
 check("a § 7.4 stash is recorded",
       b.get("stash") == {"basis": "7.4", "season": "26-27", "date": "2026-10-05",
                          "note": "Real Madrid", "txn_id": "def"})
-body = src.split("def _apply_void_player(", 1)[1].split("\ndef ", 1)[0]
+body = inspect.getsource(T._apply_void_player)
 check("the rights path returns before the roster row is removed",
       body.index("if details.keep_rights:") < body.index("write_csv(path"))
 

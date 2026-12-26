@@ -89,7 +89,7 @@ Across the board, an option not decided in its window is declined
 automatically as a UFA hold. `_option_window_check` (check id `option_window`)
 refuses an option decided outside its window. It's an error, so owners can't
 override it; the office can force a correction. `nbn-team-options.timer` runs
-`sweep_team_options.py` hourly (`sweep_team_options` in `transactions.py`):
+`sweep_team_options.py` hourly (`sweep_team_options` in `txn/options.py`):
 inbox reminders to each team at 48 and 24 hours before any window closes (once
 per close date, recorded in `team-option-notices.json`), and the automatic
 declines once one has, announced like an owner's own decline. `--dry-run`
@@ -99,7 +99,7 @@ lists every undecided option by close date and writes nothing. Pinned by
 **Free-agent holds lapse at opening night** (§ 3.10, set 2026-10-20). A
 UFA/RFA hold for the current season still on a roster from opening night on
 (midnight league time) is renounced by `nbn-fa-holds.timer`, hourly, through
-`sweep_fa_holds.py` (`sweep_fa_holds` in `transactions.py`). Each is a normal
+`sweep_fa_holds.py` (`sweep_fa_holds` in `txn/free_agents.py`). Each is a normal
 `renounce` with its snapshot, created by `system`, `_source:
 "auto_opening_night"`, announced like an owner's own, so `rescind_renounce`
 can undo one. An RFA with an open offer sheet is skipped. `--dry-run` lists

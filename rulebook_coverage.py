@@ -10,7 +10,7 @@ from instead, and `nbn-today/build/check_rulebook_badges.py` is what fails when
 the page disagrees with it.
 
 The 🔒 half is computed, not declared: `extract()` parses
-`routers/transactions.py` with `ast` and finds every `CheckResult(...)` the
+`routers/transactions.py` and `routers/txn/` with `ast` and finds every `CheckResult(...)` the
 `_VALIDATORS` table can reach, so a section is enforced only if real code
 emits a check for it. The declared half below is the part that cannot be
 computed:
@@ -49,14 +49,14 @@ from pathlib import Path
 
 _ROUTERS = Path(__file__).resolve().parent / "routers"
 
-# Every module that emits a CheckResult. `transactions.py` is the bulk of it and
-# the only one with a `_VALIDATORS` table to walk; `waivers.py` carries the one
+# Every module that emits a CheckResult. `transactions.py` has the `_VALIDATORS`
+# table to walk, and the validators it names are in `txn/`; `waivers.py` carries the one
 # § 1.5 claim restriction, and scanning it is what stops that check from being
 # invisible here purely because it lives next door.
 #
-# transactions.py and the routers/txn/ package it was split into (2026-11-16)
-# are scanned as ONE call graph: a validator in transactions.py reaches the
-# checks it calls in txn/rules.py or txn/picks.py. Scanned file by file, those
+# transactions.py and the routers/txn/ package it was split into are scanned as
+# ONE call graph: `_VALIDATORS` in transactions.py reaches a validator in
+# txn/trades.py, which reaches the checks it calls in txn/rules.py or txn/picks.py. Scanned file by file, those
 # checks would still be found, but no transaction type would reach them.
 TRANSACTIONS_PY = _ROUTERS / "transactions.py"
 TRANSACTION_GROUP = [TRANSACTIONS_PY, *sorted((_ROUTERS / "txn").glob("*.py"))]

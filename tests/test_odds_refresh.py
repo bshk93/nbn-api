@@ -111,7 +111,7 @@ def main():
 
     print("every roster write path asks")
     root = Path(__file__).resolve().parents[1] / "routers"
-    src = (root / "transactions.py").read_text()
+    src = (root / "txn" / "ledger.py").read_text()
     body = src.split("def _append_transaction(", 1)[1].split("\ndef ", 1)[0]
     check("_append_transaction", "odds_refresh.schedule()" in body)
     src = (root / "roster_picks.py").read_text()

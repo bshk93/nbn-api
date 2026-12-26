@@ -1,7 +1,7 @@
 """Translate a trade's flat protection/swap fields into real conveyance
 structures, registered at write time (not guessed later from the CSV).
 
-Called from transactions.py's `_apply_trade` the moment a trade sets
+Called from txn/trades.py's `_apply_trade` the moment a trade sets
 `asset.protection` or `asset.swap_with` on a pick — this is the only place
 `from_team`/`to_team` are known with certainty; the flat CSV afterward only
 remembers the current owner, not who it came from.
@@ -155,7 +155,7 @@ def register_pick_swap(year: int, rnd: int, from_team: str, from_orig: str,
     order the trade's legs run in.
 
     The caller has already checked that each team holds its pick outright
-    (`_pick_swap_problems` in routers/transactions.py). Raises
+    (`_pick_swap_problems` in routers/txn/picks.py). Raises
     `registry.SwapConflict` if either pick is already in a swap group, the
     same guard `register_swap` has. Returns the new group id."""
     a = (year, rnd, from_orig)

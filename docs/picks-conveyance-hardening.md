@@ -174,7 +174,7 @@ lookup, mirrors `get_protected_spec`'s role) and used it in
 `register_swap` to raise `SwapConflict` — chose reject-with-clear-error
 over merge/extend, since there's no safe generic "subdivide" equivalent for
 a swap the way there is for a protected band. No changes needed in
-`transactions.py`: `_register_trade_swap` already fails open around this
+`txn/picks.py`: `_register_trade_swap` already fails open around this
 call (same as the other two registration paths), so the flat trade still
 completes and the failure surfaces via logs. Verified against all 15 real
 swap groups; regression coverage in `test_from_trade.py`.

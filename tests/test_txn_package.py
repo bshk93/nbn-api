@@ -1,12 +1,10 @@
-"""routers/txn/ never uses a name a test patches on routers.transactions alone.
+"""A stub assigned to routers.transactions reaches all of routers/txn/.
 
 Tests stub data by assigning to the transactions module
-(`tx.load_player_bios = ...`). Code in routers/txn/ looks names up in its own
-module, so it would keep calling the real loader under such a stub, and a test
-that believed it was isolated would read, or write, the live data dir. The
-package's rule (routers/txn/__init__.py) is that nothing which reaches a
-patched name lives there, unless the test patches it in that module as well;
-this keeps the rule true as tests add patches.
+(`tx.load_player_bios = ...`). The code that calls it lives in routers/txn/,
+where each file holds its own reference to the name. The transactions module
+forwards the assignment to each of them (`_ForwardingModule`). If that broke,
+a test that believed it was isolated would read, or write, the live data dir.
 
 The patched names are read off the test files themselves, by the aliases
 they import routers.transactions under.
@@ -20,6 +18,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+
+from routers import transactions as tx  # noqa: E402
 
 FAILS = []
 
@@ -53,16 +53,35 @@ def patched_names(s: str, module: str = "transactions", pkg: str = "routers") ->
     return names
 
 
-sources = {p: p.read_text() for p in FILES}
-patched = {p: patched_names(s) for p, s in sources.items()}
-found = set().union(*patched.values())
+paths = sorted(p for p in (ROOT / "routers" / "txn").glob("*.py") if p.stem != "__init__")
+mods = {m.__name__.rsplit(".", 1)[1]: m for m in tx._TXN_MODULES}
+check("every file in routers/txn/ is forwarded to", set(mods) == {p.stem for p in paths},
+      set(mods) ^ {p.stem for p in paths})
+
+for path in paths:
+    tree = ast.parse(path.read_text())
+    imports = {(n.module or "").split(".")[-1] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+    check(f"{path.name}: does not import transactions.py", "transactions" not in imports)
+    mod = mods[path.stem]
+    defined = {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
+    missing = sorted(n for n in defined if not hasattr(tx, n))
+    check(f"{path.name}: everything it defines is re-exported", not missing, missing)
+    # Forwarding goes by name, so a name must mean the same thing in both.
+    clash = sorted(n for n, v in vars(mod).items()
+                   if not n.startswith("__") and n in vars(tx) and vars(tx)[n] is not v)
+    check(f"{path.name}: a name it shares with transactions is the same object", not clash, clash)
+
+found = set().union(*(patched_names(p.read_text()) for p in FILES))
 check("found the patched names", len(found) > 20, len(found))
-for path in sorted((ROOT / "routers" / "txn").glob("*.py")):
-    used = {n.id for n in ast.walk(ast.parse(path.read_text())) if isinstance(n, ast.Name)}
-    bad = sorted((p.name, n) for p, s in sources.items()
-                 for n in (used & patched[p]) - patched_names(s, path.stem, "routers.txn"))
-    check(f"{path.name}: whatever a test patches on transactions and this uses is patched here too",
-          not bad, bad)
+missed = []
+for name in sorted(n for n in found if hasattr(tx, n)):
+    real, stub = getattr(tx, name), object()
+    holders = [m for m in tx._TXN_MODULES if name in vars(m)]
+    setattr(tx, name, stub)
+    missed += [(m.__name__, name) for m in holders if getattr(m, name) is not stub]
+    setattr(tx, name, real)
+    missed += [(m.__name__, name, "not restored") for m in holders if getattr(m, name) is not real]
+check("a stub assigned to transactions reaches every txn module, and so does undoing it", not missed, missed)
 
 if FAILS:
     print(f"{len(FAILS)} FAILED: {FAILS}")

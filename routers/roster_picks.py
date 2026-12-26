@@ -170,7 +170,7 @@ def _pick_year_horizon(season: str) -> int:
     calendar year plus § 7.2's 7-year advance limit. Parameterized on season
     (rather than always "today") so a validator can check a transaction
     against the league year it's actually dated in, same as everything else
-    in transactions.py does."""
+    in the transaction validators does."""
     return 2000 + _season_start(season) + 7
 
 
@@ -999,7 +999,7 @@ def put_team_state(
 
 # ── Trade Exceptions (TPE) ──────────────────────────────────────────────────
 # Rulebook § 4.1a. Not itself a tradeable asset — belongs to the team that
-# banked it. Both ends are automated in transactions.py: _apply_trade banks a
+# banked it. Both ends are automated in txn/trades.py: _apply_trade banks a
 # new exception when an over-the-cap team sends out more salary than it takes
 # back, and draws down the balance when one is used via `tpe_usage`. The
 # endpoints below remain for manual entry and correction (the 4 original

@@ -3,7 +3,7 @@
 Replaces the static `curated.py` snapshot as the runtime source for `resync`.
 `curated.py`'s dicts remain as the **one-time seed** (the 41-pick reconciliation
 from 2026-07-19) — `seed_registry_from_curated()` writes them into this
-persistent JSON file once. From then on, the write path (transactions.py's
+persistent JSON file once. From then on, the write path (txn/trades.py's
 `_apply_trade`, roster_picks.py's `upsert_pick`) appends new entries here
 whenever a trade creates a protection or swap, so future contingent trades get
 real structural modeling automatically instead of falling back to flat

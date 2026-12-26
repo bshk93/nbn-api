@@ -241,7 +241,7 @@ shape that motivated the rewrite.
 
 ## 4. Trade validation
 
-`_validate_trade` (`routers/transactions.py`) walks the conveyance tree of each
+`_validate_trade` (`routers/txn/trades.py`) walks the conveyance tree of each
 pick in a proposed trade and requires the sending team to own the **specific
 leaf node** it is conveying — addressed by `node_id`, not merely "appears
 somewhere in the tree." Because leaves can be nodes, a team can legitimately

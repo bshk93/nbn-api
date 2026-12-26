@@ -92,7 +92,7 @@ def owner_mismatches(csv_rows: list[dict], store: dict) -> list[str]:
 def stale_labels(csv_rows: list[dict], store: dict) -> list[str]:
     """One message per flat row whose NOTES labels a structure the site no
     longer serves. A trade that removes a protection clears the label it
-    knows about (`_clear_structure_labels` in routers/transactions.py); this
+    knows about (`_clear_structure_labels` in routers/txn/picks.py); this
     catches the rest, such as a label left from the league sheet."""
     served = {}
     for pick in store.get("picks", []):
