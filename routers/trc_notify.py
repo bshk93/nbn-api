@@ -160,10 +160,13 @@ def notify_ready_for_vote(item: dict, needed: int) -> None:
 
 
 def notify_ready_to_finalize(item: dict, needed: int) -> None:
+    who = ("Any TRC member can finalize it, since a head approved it. Only a head can reject it."
+           if item["head_approved"] else "A TRC head can finalize or reject it.")
+
     def build():
         return {"embeds": [{
             "title": _title(item, "ready to finalize"),
-            "description": f"{needed} approvals in. A TRC head can finalize or reject it.",
+            "description": f"{needed} approvals in. {who}",
             "color": COLOR_ACTION,
             "fields": [{"name": "Legality", "value": _legality(item), "inline": False}],
             "url": SITE + trade_path(item),

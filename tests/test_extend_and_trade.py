@@ -212,7 +212,7 @@ def patch_world():
     tr._trade_ownership_problems_now = lambda trade: []
     tr.season_clock.current_season = lambda: "26-27"
     poext._build_team_map = lambda: {"star": "SAS", "role": "SAS"}
-    poext.load_members = lambda: MEMBERS
+    poext.load_members = tr.load_members = lambda: MEMBERS
     poext._member_teams = lambda name: [r.upper() for r in MEMBERS.get(name, {}).get("roles", []) if len(r) == 3]
     poext._player_display_name = lambda slug: slug
     poext._negotiation = lambda slug, proposal=None: ("26-27", "expiring")

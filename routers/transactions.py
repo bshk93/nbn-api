@@ -557,8 +557,8 @@ def apply_trade(details: TradeIn, txn_date: str, info: dict, *,
     caller (TRC's finalize, routers/trade_requests.py) can execute a real
     trade without re-entering the HTTP layer or fabricating a fake
     Depends(require_role(...)) call. `info` attributes the resulting ledger
-    entry to whoever is actually executing it — for TRC that's the trc_head
-    who clicked Finalize, not whoever originally proposed the trade. Trade
+    entry to whoever is actually executing it — for TRC that's the
+    committee member who clicked Finalize, not whoever originally proposed the trade. Trade
     has no post-append special handling (unlike release's waiver-wire notify
     or offer_sheet's inbox ping), so this is the whole path end to end.
 

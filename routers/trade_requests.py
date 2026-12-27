@@ -5,7 +5,8 @@ POST'd here as exactly the body `/api/validate/trade` already accepts), every
 named team consents, three `trc` members ballot on fairness — legality is
 already `_validate_trade`'s job, re-run live on every read rather than stored,
 since a request must keep passing it for as long as it sits open, not just at
-submission — and a `trc_head` finalizes it, which really applies the trade via
+submission — and a `trc_head` finalizes it (or any `trc` member, when a head is
+among the approvals), which really applies the trade via
 `transactions.apply_trade`, the same helper `POST /api/transactions`' own
 trade branch uses. A finalized TRC trade is indistinguishable from one entered
 directly by `rosters`: same ledger shape, same Discord post.
@@ -26,7 +27,7 @@ import season_clock
 from . import extend_and_trade as ent, fo_hooks, inbox, poext, trc_notify
 from .constants import TRADE_REQUESTS_FILE
 from .storage import _load_json, _save_json, log_write
-from .auth import get_token_info, has_role, require_role, is_front_office
+from .auth import get_token_info, has_role, load_members, require_role, is_front_office
 from .transactions import (
     TradeValidateInput, TradeIn,
     _validation_ctx, _require_trade_validatable, _validate_trade,
@@ -172,11 +173,31 @@ def _approve_count(item: dict) -> int:
     return sum(1 for b in item["ballots"].values() if b["decision"] == "approve")
 
 
+def _is_head(info: dict) -> bool:
+    return has_role(info, "trc_head") or has_role(info, "admin")
+
+
+def _head_approved(item: dict) -> bool:
+    """Whether a TRC head's own vote is one of the approvals, which lets any
+    `trc` member finalize (ruled 2026-12-27). Read from today's roles, so an
+    admin who votes as a plain `trc` member doesn't count as a head."""
+    members = load_members()
+    return any(b["decision"] == "approve" and "trc_head" in ((members.get(name) or {}).get("roles") or [])
+               for name, b in item["ballots"].items())
+
+
+def _with_head_approved(item: dict) -> dict:
+    """The request plus `head_approved`, worked out on read and never stored.
+    Always False on a finished one, where there is nothing left to finalize."""
+    return {**item, "head_approved": item["status"] not in _TERMINAL_STATUSES and _head_approved(item)}
+
+
 def _public_view(item: dict) -> dict:
     """The request with its live check. A finished request isn't checked:
     today's rosters say nothing about a deal that's already done or dead, and
     each check costs about 0.13s, so the list would slow with every trade.
     It keeps the block's shape, with `legal` None for "not judged"."""
+    item = _with_head_approved(item)
     if item["status"] in _TERMINAL_STATUSES:
         return {**item, "validation": {"legal": None, "checks": [], "ownership_problems": [],
                                        "release_problems": [], "fact_sheet": None, "extension": None}}
@@ -207,6 +228,7 @@ class FinalizeBody(BaseModel):
     # is the deliberate override — trc_head judged the deal still worth
     # honoring — and requires a reason so there's a durable record of who
     # overrode what and why, same as apply_trade's own `_forced_checks` stamp.
+    # Head only: a trc member finalizing on a head's approval can't force.
     force: bool = False
     override_reason: Optional[str] = None
 
@@ -243,7 +265,7 @@ def list_trade_requests(team: Optional[str] = None, status: Optional[str] = None
     if status:
         items = [i for i in items if i["status"] == status]
     items = sorted(items, key=lambda i: i["created_at"], reverse=True)
-    return [_public_view(i) for i in items] if checks else items
+    return [_public_view(i) for i in items] if checks else [_with_head_approved(i) for i in items]
 
 
 @router.get("/api/trade-requests/{request_id}")
@@ -452,8 +474,9 @@ def ballot_trade_request(request_id: str, body: BallotBody, info: dict = Depends
     view = _public_view(item)
     if just_ready:
         trc_notify.notify_ready_to_finalize(view, APPROVALS_NEEDED)
+        who = "a committee member" if view["head_approved"] else "the committee head"
         _tell_parties(item, f"The TRC approved the {trc_notify.trade_name(item)}. "
-                            "It goes through once the committee head finalizes it.")
+                            f"It goes through once {who} finalizes it.")
     if reopened:
         _tell_parties(item, f"A TRC vote on the {trc_notify.trade_name(item)} changed, so it no longer has "
                             f"{APPROVALS_NEEDED} approvals. It's back with the TRC for a vote.")
@@ -482,7 +505,7 @@ def reject_trade_request(request_id: str, body: RejectBody, info: dict = Depends
 
 @router.post("/api/trade-requests/{request_id}/finalize")
 def finalize_trade_request(request_id: str, body: FinalizeBody = FinalizeBody(),
-                            info: dict = Depends(require_role("trc_head"))):
+                            info: dict = Depends(require_role("trc"))):
     with _locked():
         store = _load_store()
         idx = _find(store, request_id)
@@ -494,6 +517,13 @@ def finalize_trade_request(request_id: str, body: FinalizeBody = FinalizeBody(),
             raise HTTPException(
                 status_code=422,
                 detail=f"Request has {_approve_count(item)} approvals, needs {APPROVALS_NEEDED} first")
+        if not _is_head(info):
+            if not _head_approved(item):
+                raise HTTPException(
+                    status_code=403,
+                    detail="A TRC head has to finalize this one, because no head is among its approvals")
+            if body.force:
+                raise HTTPException(status_code=403, detail="Only a TRC head can override a failed check")
 
         extension = ent.ready_to_write(item)
         live = _live_check(item)
@@ -524,7 +554,7 @@ def finalize_trade_request(request_id: str, body: FinalizeBody = FinalizeBody(),
             raise HTTPException(status_code=422, detail={
                 "message": "Trade is no longer legal to execute",
                 "checks": live["checks"],
-                "can_force": True,
+                "can_force": _is_head(info),
             })
         if body.force and not (body.override_reason or "").strip():
             raise HTTPException(status_code=400, detail="override_reason is required to force a finalize.")

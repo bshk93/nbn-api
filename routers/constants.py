@@ -235,7 +235,8 @@ VALID_ROLES = {
     # Trade Request Committee — see nbn-today/docs/trc-trade-pipeline.md.
     # `trc` reviews and ballots (fairness, not legality — that's already
     # `_validate_trade`) on team-submitted trade requests; `trc_head` finalizes
-    # (applies the trade for real) or rejects. `trc_head` is also let through
+    # (applies the trade for real) or rejects. A `trc` member can finalize too,
+    # once a head's vote is among the approvals. `trc_head` is also let through
     # POST /api/transactions' trade branch (see create_transaction), scoped to
     # type=="trade" only — it is not a `rosters` substitute for anything else.
     "trc", "trc_head",

@@ -14,7 +14,7 @@ What's worth pinning here is the set of decisions, not the CRUD around them:
     overwrites, it doesn't double-count.
   * **A ballot is a judgment call, not an administrative one** — `admin`
     without the `trc` role cannot cast one, even though `admin` does satisfy
-    `require_role("trc_head")` for reject/finalize (same as every other
+    `require_role("trc_head")` for reject (same as every other
     head-power in this codebase).
   * **Finalize re-checks legality and current ownership live** — a leg that's
     moved since the request was created blocks finalize, which is the
@@ -69,6 +69,8 @@ tr.log_write = lambda info, msg: None
 # real, so it's the one stubbed — has_role/require_role are pure over the
 # passed-in info dict and safe to leave real.
 OWNERS = {"phxOwner": "PHX", "bosOwner": "BOS", "gswOwner": "GSW"}
+tr.load_members = lambda: {"trcHead": {"roles": ["trc_head"]}, "trcA": {"roles": ["trc"]},
+                           "admin": {"roles": ["admin", "trc"]}}
 tr.is_front_office = lambda info, team: OWNERS.get(info["name"]) == team.upper()
 
 tr._require_trade_validatable = lambda body, ctx: None
@@ -240,7 +242,7 @@ check("a 4th vote doesn't change ready status", r["status"] == "ready_to_finaliz
 
 # ══ the trc_head role gate itself ═══════════════════════════════════════════════
 
-print("\nrole gate for reject/finalize (Depends(require_role(\"trc_head\")))")
+print("\nrole gate for reject (Depends(require_role(\"trc_head\")))")
 raises("a trc-only member can't satisfy trc_head's gate", 403,
        lambda: tr.require_role("trc_head")(TRC_A))
 check("trc_head satisfies its own gate", tr.require_role("trc_head")(TRC_HEAD) == TRC_HEAD)
@@ -303,6 +305,48 @@ raises("not even forced", 422, lambda: tr.finalize_trade_request(
     changed["id"], tr.FinalizeBody(force=True, override_reason="push it"), TRC_HEAD))
 r = tr.ballot_trade_request(changed["id"], tr.BallotBody(decision="approve", note="Fine"), TRC_B)
 check("a third approval readies it again", r["status"] == "ready_to_finalize", r["status"])
+
+# ── a head's approval lets any trc member finalize ──
+def ready_request(*voters):
+    q = tr.create_trade_request(body_2team(), PHX_GM)
+    tr.consent_trade_request(q["id"], PHX_OWNER)
+    tr.consent_trade_request(q["id"], BOS_OWNER)
+    for who in voters:
+        q = tr.ballot_trade_request(q["id"], tr.BallotBody(decision="approve", note="ok"), who)
+    return q
+
+
+saved_numbers = dict(STORE.get("trade_numbers", {}))
+no_head = ready_request(TRC_A, TRC_B, TRC_C)
+check("no head among the approvals: head_approved is False", no_head["head_approved"] is False)
+raises("so a trc member can't finalize it", 403,
+       lambda: tr.finalize_trade_request(no_head["id"], tr.FinalizeBody(), TRC_A))
+r = tr.ballot_trade_request(no_head["id"], tr.BallotBody(decision="reject", note="No"), TRC_HEAD)
+check("a head's reject vote doesn't open it up", r["status"] == "ready_to_finalize" and not r["head_approved"])
+raises("and a trc member still can't", 403,
+       lambda: tr.finalize_trade_request(no_head["id"], tr.FinalizeBody(), TRC_A))
+as_admin = ready_request(TRC_A, TRC_B, gm("admin", "admin", "trc"))
+check("an admin voting as a trc member isn't a head", as_admin["head_approved"] is False)
+
+with_head, head_alerts = alerts_during(lambda: ready_request(TRC_A, TRC_B, TRC_HEAD))
+check("a head among the approvals: head_approved is True", with_head["head_approved"] is True)
+check("the sidebar's checks=false list carries it too", next(
+    i for i in tr.list_trade_requests(info=TRC_A, checks=False) if i["id"] == with_head["id"])["head_approved"] is True)
+check("it is never stored", all("head_approved" not in i for i in STORE["items"]))
+LEGAL["value"] = False
+raises("a trc member can't finalize an illegal one", 422,
+       lambda: tr.finalize_trade_request(with_head["id"], tr.FinalizeBody(), TRC_C))
+raises("nor force it, which stays with the head", 403, lambda: tr.finalize_trade_request(
+    with_head["id"], tr.FinalizeBody(force=True, override_reason="push it"), TRC_C))
+LEGAL["value"] = True
+check("nothing applied by any of those", len(APPLIED) == 0)
+r = tr.finalize_trade_request(with_head["id"], tr.FinalizeBody(), TRC_C)
+check("any trc member can finalize it, even one who didn't vote",
+      r["status"] == "finalized" and r["finalized"]["by"] == "trcC")
+check("a finished request reads head_approved False", r["head_approved"] is False)
+# Leave the count and the numbering as the checks below expect them.
+APPLIED.clear()
+STORE["trade_numbers"] = saved_numbers
 
 # ── force override: illegal-but-not-stale can be pushed through deliberately ──
 LEGAL["value"] = False
