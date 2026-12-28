@@ -88,17 +88,28 @@ def _asset(a: dict, bios: dict, ovrs: dict, season: str) -> dict:
     return {"name": trc_notify._trade_asset(a, bios)}
 
 
+def _order(a: dict, ovrs: dict) -> tuple:
+    """Players first, best rating on top, then picks by year and round."""
+    if a.get("type") == "player":
+        history = ovrs.get(a["slug"]) or []
+        return (0, -history[-1]["ovr"] if history else 0, 0)
+    return (1, a.get("year") or 0, a.get("round") or 0)
+
+
 def _sides(item: dict) -> list[dict]:
     bios, ovrs, season = load_player_bios(), load_ovr(), season_clock.current_season()
-    received: dict[str, list[dict]] = {}
+    raw: dict[str, list[tuple[dict, str]]] = {}
     for tr in (item.get("trade") or {}).get("transfers", []):
-        received.setdefault(tr["to_team"], []).extend(
-            {**_asset(a, bios, ovrs, season), "from": tr["from_team"]} for a in tr.get("assets", []))
+        raw.setdefault(tr["to_team"], []).extend((a, tr["from_team"]) for a in tr.get("assets", []))
+    received = {team: [{**_asset(a, bios, ovrs, season), "from": frm}
+                       for a, frm in sorted(got, key=lambda x: _order(x[0], ovrs))]
+                for team, got in raw.items()}
     releases = trc_notify._releases(item)
     teams = list(dict.fromkeys([*received, *(item.get("parties") or [])]))
     return [{"team": t, "receives": received.get(t, []),
              "releases": [{"slug": s, "name": trc_notify._player_name(s, bios) or s}
-                          for s in releases.get(t, [])]}
+                          for s in sorted(releases.get(t, []),
+                                          key=lambda s: _order({"type": "player", "slug": s}, ovrs))]}
             for t in teams]
 
 

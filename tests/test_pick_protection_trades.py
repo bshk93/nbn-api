@@ -122,7 +122,7 @@ def test_claims():
     from routers import trc_notify
     check("#transactions post uses it",
           trc_notify._trade_asset({"type": "pick", "orig": "AAA", "year": 2099, "round": 1,
-                                   "claim": "protection removed"}, {}) == "AAA 2099 1st (protection removed)")
+                                   "claim": "protection removed"}, {}) == "AAA '99 1st (protection removed)")
 
 
 def ladder(top=10):

@@ -180,13 +180,14 @@ def _ordinal(n) -> str:
 
 def _trade_asset(a: dict, bios: dict) -> str:
     """One asset the way the league writes it in #transactions: a player's
-    name, or a pick as "ATL 2027 2nd"."""
+    name, or a pick as "ATL '27 2nd"."""
     if a.get("type") == "player":
         return _player_name(a["slug"], bios) or a["slug"]
+    year = f"'{str(a.get('year'))[-2:]}"
     if a.get("type") == "swap":
-        return (f"the right to swap {a.get('year')} {_ordinal(a.get('round'))}s "
+        return (f"the right to swap {year} {_ordinal(a.get('round'))}s "
                 f"({a.get('swap_orig')} for {a.get('orig')})")
-    label = f"{a.get('orig')} {a.get('year')} {_ordinal(a.get('round'))}"
+    label = f"{a.get('orig')} {year} {_ordinal(a.get('round'))}"
     if a.get("claim"):
         return f"{label} ({a['claim']})"
     if a.get("protection"):

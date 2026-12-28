@@ -72,15 +72,21 @@ check("titled by number and teams", msg["embeds"][0]["title"] == "Trade 59 · BO
 check("a player shows his rating and what is left on his deal",
       field(msg, "BOS receives") == "Kyrie Irving (UTA) · *86 OVR · 1 yr · $57.2M*", field(msg, "BOS receives"))
 check("draft rights and picks read right",
-      field(msg, "UTA receives") == "Dennis Schroder (BOS) · *draft rights*\nSAS 2031 1st (top-10 protected) (BOS)", field(msg, "UTA receives"))
+      field(msg, "UTA receives") == "Dennis Schroder (BOS) · *draft rights*\nSAS '31 1st (top-10 protected) (BOS)", field(msg, "UTA receives"))
 check("releases are listed", field(msg, "UTA releases") == "Kam Jones")
 check("a button per team, Even, and the link", labels(msg) == ["BOS", "UTA", "Even", "View trade"], labels(msg))
+
+P = lambda slug: {"type": "player", "slug": slug}
+mixed = [{"type": "pick", "year": 2030, "round": 2}, P("none"), {"type": "pick", "year": 2027, "round": 2}, P("low"), P("top")]
+order = sorted(mixed, key=lambda a: tv._order(a, {"low": [{"ovr": 70}], "top": [{"ovr": 86}]}))
+check("players by rating, best first, then picks by year",
+      [a.get("slug") or a["year"] for a in order] == ["top", "low", "none", 2027, 2030], order)
 
 print("\n#roster-log's copy")
 check("one asset to a line, with its old team and protection, no votes, ratings or contracts",
       rl._embed_text(msg["embeds"][0]) ==
       "**Trade 59 · BOS ⇄ UTA**\n**BOS receives**\nKyrie Irving (UTA)\n**UTA receives**\nDennis Schroder (BOS)\n"
-      "SAS 2031 1st (top-10 protected) (BOS)\n**UTA releases**\nKam Jones", rl._embed_text(msg["embeds"][0]))
+      "SAS '31 1st (top-10 protected) (BOS)\n**UTA releases**\nKam Jones", rl._embed_text(msg["embeds"][0]))
 
 print("\nvoting from Discord")
 r = click("1", "BOS")

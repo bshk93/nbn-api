@@ -477,7 +477,7 @@ for who in (TRC_A, TRC_B, TRC_C):
 nxt = tr.finalize_trade_request(nxt["id"], tr.FinalizeBody(), TRC_HEAD)
 check("a new league year starts at 1", nxt["finalized"]["trade_number"] == 1 and TRADE_POSTS[-1].startswith("Trade 1 · "))
 check("a pick reads the league's way", tr.trc_notify._trade_asset(
-    {"type": "pick", "year": 2027, "round": 2, "orig": "ATL"}, {}) == "ATL 2027 2nd")
+    {"type": "pick", "year": 2027, "round": 2, "orig": "ATL"}, {}) == "ATL '27 2nd")
 
 n = len(ALERTS)
 tr.trc_notify.DISCORD_TRC_MIRROR_CHANNEL = "mirror-chan"
