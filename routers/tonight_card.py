@@ -242,7 +242,7 @@ def _paste_mark(canvas: Image.Image, img: Optional[Image.Image], cx: int, cy: in
     k = box / max(img.size)
     img = img.resize((round(img.width * k), round(img.height * k)), Image.LANCZOS)
     dark = img.convert("RGB").convert("L", (0.138, 0.465, 0.047, 0))
-    alpha = ImageChops.subtract(img.getchannel("A"), dark).point(lambda v: int(v * 0.16))
+    alpha = ImageChops.subtract(img.getchannel("A"), dark).point(lambda v: int(v * 0.32))
     tint = Image.new("RGBA", img.size, WHITE + (0,))
     tint.putalpha(alpha)
     canvas.alpha_composite(tint, (cx - img.width // 2, cy - img.height // 2))
