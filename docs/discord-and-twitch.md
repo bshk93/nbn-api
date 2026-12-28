@@ -5,9 +5,9 @@ Every path between the API and Discord or Twitch that is not a transaction embed
 ## Discord slash commands
 
 `routers/discord.py` — a single signed endpoint, `POST /api/discord/interactions`,
-that Discord calls for every slash command. Stateless reads against the static
-stats CSVs; responses return inline (type 4). No bot gateway / long-running
-process.
+that Discord calls for every slash command, autocomplete keystroke and button.
+Read-only against the stats CSVs and league files, except the NB¥ and `/link`
+commands. No bot gateway / long-running process.
 
 - **Signature:** every request is Ed25519-verified against `DISCORD_PUBLIC_KEY`
   (PyNaCl). Until that env var is set the endpoint 401s everything — which is the
@@ -15,73 +15,104 @@ process.
 - **Config:** `DISCORD_PUBLIC_KEY` is loaded from `/home/skim/projects/nbn-api/.env`
   (gitignored) via the unit's `EnvironmentFile`. After editing `.env`,
   `sudo systemctl restart nbn-api`.
-- **Adding a command:** add its definition to `COMMANDS` in
-  `register_discord_commands.py` and a handler branch in `dispatch()` in
-  `routers/discord.py`, then re-run the register script. Set `DISCORD_GUILD_ID`
-  to register to one server instantly (global registration takes ~1h).
-- **Commands:** all take a `player` name option (fuzzy-resolved against players
-  who have stats rows); each replies with a team-colored embed (name links to the
-  profile, photo as a full-width `image` so it never narrows the tables).
-  - `/stats` — season-by-season averages (reg + playoffs), one row per season;
-    mid-season trades list teams chronologically joined with `/` (e.g. `BKN/ORL`).
-  - `/career` — career totals + per-game averages (reg + playoffs).
-  - `/awards` — honors (rings, MVP/DPOY/etc., All-NBN, All-Star…), counted with
-    the seasons earned, ordered by `_AWARD_ORDER`.
-  - `/team team:<abbr> [season:<YY-YY>]` — a team-season's roster + per-game
-    stats (sorted by scoring) with a record/seed/margin header from
-    `data/{abbr}-seasons.csv`. Season defaults to the most recent on record.
-    `TEAM_NAMES` maps abbr → full name; title links to the team page.
-  - `/roster team:<abbr>` — current depth chart. Starters are the team's saved
-    rotation (`GET /api/rotations`, via `_starting_five`) when it has one, else
-    the computed five — the same pick as the team page and `/preview`.
-  - `/lineups team1 team2` — both teams' starting fives side by side (same
-    `_starting_five`), oriented away/home off their next game this season with
-    a link to its `/preview` page; teams stay in the order given if none.
-  - `/leaders [stat] [season] [team]` — top-10 regular-season totals for a stat
-    (`LEADER_STATS`), aggregated from `player_seasons.csv` with optional
-    season/team filters. `stat` is a Discord choice list (default Points).
-  - `/compare player1 player2 [season]` — two players' per-game averages side by
-    side; career by default, or one season.
-  - `/standings [season]` — East/West standings from `standings-history.csv`,
-    sorted by `SEED_NUM`. Defaults to most recent season.
-  - `/playoff-series year team1 team2` — series result from
-    `playoff-brackets.csv` (round via `ROUND_NAMES`, 4 = Finals). Colored to the
-    winner. `year`/season args accept `YY-YY` or a 4-digit year (`_norm_season`).
-    Also appends game-by-game scores + series P/R/A leaders read from the raw
-    `allstats-playoffs-{YY}.csv` in NBS_DATA_DIR (`_series_games_and_leaders`);
-    gracefully omitted if that file is missing.
-  - `/nbyen-leaders` — net worth leaders: liquid NB¥ + NBN Wall Street equity,
-    via `invest.get_all_holdings()` (matches the site's valuation, incl. short
-    equity). Shows NET / CASH / STK columns, ranked by net worth.
-  - `/h2h team1 team2` — all-time regular-season + playoff record (the `h2h-*.csv`
-    matrices; cell is "W-L" from row team's perspective).
-  - `/champions` — every season's champion + runner-up, derived from
-    `PLAYOFF_RESULT` in `standings-history.csv` (NOT `league-history.csv`, whose
-    schema is multi-row-per-season).
+- **One table:** `COMMANDS` in `routers/discord_commands.py` holds each command's
+  Discord definition, its `/help` line and the function that answers it.
+  `register_discord_commands.py` sends `discord_definitions()` to Discord,
+  `dispatch()` answers, `autocomplete()` suggests and `help_response()` is built
+  from the same rows; `tests/test_discord_commands.py` checks every row has a
+  handler and help, and that the definitions meet Discord's limits.
+- **Adding a command:** add a row to `COMMANDS` (the handler usually lives in
+  `routers/discord_league.py` or `routers/discord.py`), then re-run
+  `venv/bin/python register_discord_commands.py` from the live checkout after the
+  deploy. `DISCORD_GUILD_ID` registers to one server instantly; global takes ~1h.
+  The PUT replaces the whole set, so a command left out of the table disappears.
+- **Options:** `auto` on an option names an autocomplete source (`player`,
+  `team`, `season`, `leader_season`, `member`, `result_date`); the registered
+  option gets `autocomplete: true` and typed text still works. A player
+  suggestion's value is the slug, which `resolve_player` matches exactly. Team
+  arguments accept an abbreviation, a city or a nickname (`resolve_team`), so no
+  handler parses a team itself. `mine` on a team option makes it default to the
+  team of the front office thread it was used in (`fo_channels`), else the
+  invoker's linked member's team role.
+- **Slow commands:** a command gets `INLINE_BUDGET` (2.2s) to answer inline.
+  Past that the endpoint sends a deferred "thinking…" response and edits the
+  answer in through the interaction's own webhook (`_follow_up`; no bot token
+  needed, valid 15 minutes). An answer that turns out private (an error)
+  deletes the public "thinking…" and goes out as a private follow-up. Cold
+  reads of the game index (`/highs`, `/scores`, `/standings`' streaks) are the
+  usual reason.
+- **Attachments:** a handler can return `_files: [(name, bytes, mime)]`; the
+  endpoint sends the reply as multipart with them attached, and the embed
+  points at `attachment://name`. `/team shares` uses it.
+- **Link buttons:** `_with_link_button` adds an "Open on nbn.today" button under
+  any public embed that has a `url`.
 
-  **Economy + identity** (these write NB¥ / members.json):
-  - Members are linked to Discord via an optional `discord_id` field in
-    `members.json`. `member_by_discord_id()` reverse-looks-up the signed invoker
-    id (trustworthy) to a member. The interaction payload's invoker is passed
-    into `dispatch(data, invoker)`.
-  - `/whoami` — (ephemeral) your Discord id + linked member.
-  - `/link member user` — (admin) set a member's `discord_id`. Authorized by
-    `DISCORD_ADMIN_ID` env (bootstraps the first admin) OR an already-linked
-    `admin`-role member (`_is_discord_admin`). One Discord id maps to one member.
-  - `/nbyen` — (ephemeral) your NB¥ from `member-balances.json`.
-  - `/trades [member]` — per-stock realized + unrealized P&L via
-    `invest.compute_member_pnl()` (realized replayed from trade history,
-    unrealized = open positions marked to current market price). Defaults to the
-    invoker's linked member; embed is green/red by net P&L; `•` marks open
-    positions.
-  - `/tip user amount [message]` — moves NB¥ via `tips.perform_tip()` (the shared
-    money-move, also behind `POST /api/tips`). Both parties must be linked. Posts
-    a public confirmation; `message` shows for tips ≥ 25 (`TIP_MESSAGE_THRESHOLD`).
-  - Setup: set `DISCORD_ADMIN_ID` in `.env` (the owner's Discord user id, from
-    `/whoami`) so the first `/link` is authorized; then link everyone else.
+**Commands** (`/help` lists them all, generated from the table):
 
-  - `/help` — ephemeral embed listing every command, grouped. Hand-maintained in
-    `_HELP_GROUPS`; update it when adding/removing a command.
+- `/player stats|career|awards|ratings|contract|log` — fuzzy-resolved player.
+  `stats` is season-by-season averages (mid-season trades join teams with `/`),
+  `career` totals and averages, `awards` honors counted with their seasons
+  (`_AWARD_ORDER`), `ratings` 2K attributes, `contract` each season's salary and
+  tag from the bio (a trailing UFA/RFA line is the hold after the deal, and ends
+  the table), `log` the last N games from `get_player_gamelog`.
+- `/compare player1 player2 [season]` — per-game averages side by side.
+- `/highs [stat] [player] [team] [season] [playoffs]` — top 10 single games from
+  the `game_highs` index, the same ranking as `/stats/highs`.
+- `/team roster|stats|ratings|picks|block|shares` — team defaults to yours.
+  `roster` is the depth chart with this season's salaries and payroll
+  (`_compute_team_salary_ex_holds`); starters are the saved rotation
+  (`_starting_five`), the same pick as the team page and `/preview`. `stats` is a
+  team-season's per-game stats with the record/seed header. `ratings` is the top
+  8's average attributes and league rank. `picks` is `get_team_picks(claims=all)`,
+  each pick's `leaves` description for the team when it has one, else its owner,
+  protection, swap and notes. `block` is the trading block and motive.
+  `shares` is a chart of the franchise share price — `market` (fair value plus
+  mood, what `/finances` prices on), else `price` — from `fair-value-history`,
+  drawn by `tweet_charts.draw`, for this season, 30 days or all-time.
+- `/lineups team1 team2` — both starting fives, oriented away/home off their
+  next game with a link to its `/preview`.
+- `/h2h team1 team2`, `/playoff-series year team1 team2`, `/champions` — as
+  before: the `h2h-*.csv` matrices, `playoff-brackets.csv` plus game scores and
+  leaders from the raw playoff box scores, and `PLAYOFF_RESULT` in
+  `standings-history.csv`.
+- `/tonight` — `tonight.tonight()`, the same answer as the homepage graphic:
+  times, records, the model's line, streams, one storyline per game.
+- `/scores [date]` — `results_post.build_payload`, the same embed the nightly
+  results post sends. Defaults to the latest date with box scores.
+- `/standings [season]` — by seed, with games back; for the current season also
+  each team's streak and playoff odds.
+- `/leaders [stat] [season] [per_game] [playoffs] [team]` — top 10. Season
+  defaults to the latest; `All-time` (value `all`) sums every season. Per game
+  needs half the leader's games in a season (30% in the playoffs), or 150 games
+  all-time (25 in the playoffs).
+- `/odds [team]` — `playoff-odds.json`: both conferences, or one team's ladder
+  from making the playoffs to the title, with the move since the last run.
+- `/race [award]` — `award_race.current`, the `/awards/race` ladder.
+- `/power-rankings` — the latest published edition's frozen `final` table.
+- `/injuries [team]` — `injuries.json`.
+- `/moves [team]` — the last 10 ledger entries, worded by `discord_notify._describe`
+  (trades folded to one line by `_trade_line`).
+- `/nbntv-schedule` — upcoming games flagged to be streamed.
+- `/profile [user]`, and **NBN profile** on a user's right-click Apps menu — a
+  member's team and GM record from `owner_stats.csv`.
+
+**Economy + identity** (these write NB¥ / members.json):
+
+- Members are linked to Discord via an optional `discord_id` field in
+  `members.json`. `member_by_discord_id()` reverse-looks-up the signed invoker
+  id (trustworthy) to a member.
+- `/whoami` — (private) your Discord id + linked member.
+- `/link member user` — (admin) set a member's `discord_id`. Authorized by
+  `DISCORD_ADMIN_ID` env (bootstraps the first admin) OR an already-linked
+  `admin`-role member (`_is_discord_admin`). One Discord id maps to one member.
+- `/nbyen` — (private) your NB¥ from `member-balances.json`.
+- `/nbyen-leaders` — net worth: liquid NB¥ + NBN Wall Street equity, via
+  `invest.get_all_holdings()`.
+- `/trades [member]` — per-stock realized + unrealized Wall Street P&L via
+  `invest.compute_member_pnl()`. Defaults to the invoker.
+- `/tip user amount [message]` — moves NB¥ via `tips.perform_tip()` (also behind
+  `POST /api/tips`). Both parties must be linked; `message` shows for tips ≥ 25.
+- `/mh2h @member1 @member2` — two members' all-time record against each other.
 
 ## #roster-log mirror (`routers/roster_log_relay.py`)
 

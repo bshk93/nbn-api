@@ -20,7 +20,7 @@ MODULES = [
     "test_themes", "test_roster_log_relay", "test_minimum_contract_trade_exception",
     "test_minimum_contract_raises", "test_tradeblock_notify", "test_tradeblock_nudge",
     "test_roster_move_notify", "test_waivers", "test_picks_undo", "test_save_locks", "test_one_year_min_cap_hit_consistency",
-    "test_inbox", "test_inbox_wiring", "test_discord_lineups", "test_schedule",
+    "test_inbox", "test_inbox_wiring", "test_discord_lineups", "test_discord_commands", "test_schedule",
     "test_stream_sim", "test_coaching_settings", "test_coaching_history",
     "test_historical_convert", "test_minimum_proration_apply", "test_ratings_updated", "test_ratings_special",
     "test_ratings_changes_cache", "test_roster_entry", "test_dna_position_check",
