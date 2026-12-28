@@ -40,18 +40,18 @@ def _name(slug: str) -> str:
 # ── Trades ────────────────────────────────────────────────────────────────────
 
 @_safe
-def trade_changed(item: dict, countered_by: str = "") -> None:
+def trade_changed(item: dict, countered_by: str = "", note: str = "") -> None:
     """New terms, from a counter or a linked extension: every team is asked again."""
     fo_notify.drop(f"trade:{item['id']}")
-    _ask_consent(item, changed=True, countered_by=countered_by)
+    _ask_consent(item, changed=True, countered_by=countered_by, note=note)
 
 
 @_safe
-def trade_proposed(item: dict) -> None:
-    _ask_consent(item)
+def trade_proposed(item: dict, note: str = "") -> None:
+    _ask_consent(item, note=note)
 
 
-def _ask_consent(item: dict, changed: bool = False, countered_by: str = "") -> None:
+def _ask_consent(item: dict, changed: bool = False, countered_by: str = "", note: str = "") -> None:
     from . import trc_notify
     version = item.get("version") or 1
     legs = trc_notify._truncate(trc_notify._legs(item), 2500)
@@ -59,7 +59,7 @@ def _ask_consent(item: dict, changed: bool = False, countered_by: str = "") -> N
         fo_notify.emit(team, "trade_consent", m.trade_consent(
             team, item["parties"], legs, item["created_by"], item["id"], trc_notify.trade_path(item),
             extension=trc_notify.extension_line(item), changed=changed,
-            countered_by=countered_by, version=version),
+            countered_by=countered_by, version=version, note=trc_notify._truncate(note, 600)),
             ref=f"trade:{item['id']}")
 
 

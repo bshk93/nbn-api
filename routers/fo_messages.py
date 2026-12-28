@@ -59,7 +59,7 @@ def _in_days(n: int) -> str:
 
 def trade_consent(team: str, parties: list[str], legs: str, proposed_by: str,
                   request_id: str, link: str, extension: str = "", changed: bool = False,
-                  countered_by: str = "", version: int = 1) -> dict:
+                  countered_by: str = "", version: int = 1, note: str = "") -> dict:
     # The buttons name the terms they were posted with, so one left over from
     # before a counter can't act on the new ones.
     target = request_id if version == 1 else f"{request_id}:{version}"
@@ -70,7 +70,8 @@ def trade_consent(team: str, parties: list[str], legs: str, proposed_by: str,
         (f"{countered_by} countered in the trade between {', '.join(parties)}. These are the new terms."
          if countered_by else f"The extension terms changed in the trade between {', '.join(parties)}." if changed
          else f"{proposed_by} proposed a trade between {', '.join(parties)}.")
-        + f"\n\n{legs}\n\n" + (f"{extension}\n\n" if extension else "") +
+        + f"\n\n{legs}\n\n" + (f"**Note from {countered_by or proposed_by}:** {note}\n\n" if note else "")
+        + (f"{extension}\n\n" if extension else "") +
         f"**What the buttons do.** A click counts right away; there is no second step.\n"
         f"• **Consent** gives {team}'s OK. Once every team has consented, {after}.\n"
         f"• **Decline** withdraws the whole trade, for every team in it.\n"

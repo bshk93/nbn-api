@@ -233,6 +233,9 @@ def _public_view(item: dict, info: Optional[dict] = None) -> dict:
 class TradeRequestCreate(TradeValidateInput):
     # An `extend_and_trade` draft the trade depends on (§ 6.2, extend_and_trade.py).
     extension_proposal_id: Optional[str] = None
+    # Words to go with the offer. It becomes the author's message in the trade's
+    # chat, so only the teams read it; it is never part of the stored trade.
+    note: str = ""
 
 
 class CounterBody(TradeRequestCreate):
@@ -386,8 +389,33 @@ def _checked_parties(body: TradeValidateInput, info: dict) -> list[str]:
     return parties
 
 
+def _checked_note(body: TradeRequestCreate) -> str:
+    """The note sent with a proposal or a counter, held to a chat message's limit."""
+    from .negotiation import MAX_TEXT
+    # Tests and Discord hand over a plain trade, which has no such field.
+    note = (getattr(body, "note", "") or "").strip()
+    if len(note) > MAX_TEXT:
+        raise HTTPException(status_code=422, detail=f"Keep the note under {MAX_TEXT} characters")
+    return note
+
+
+def _add_note(item: dict, note: str, info: dict) -> None:
+    """Put the note in the trade's chat, under the terms it came with."""
+    if not note:
+        return
+    from . import negotiation
+    item.setdefault("messages", []).append({
+        "id": secrets.token_hex(4), "at": datetime.now(timezone.utc).isoformat(timespec="microseconds"),
+        "by": info["name"], "role": "team", "text": note, **negotiation.TRADES.signature(info, item)})
+
+
+def _note_line(note: str) -> str:
+    return f' Their note: "{trc_notify._truncate(note, 300)}"' if note else ""
+
+
 @router.post("/api/trade-requests")
 def create_trade_request(body: TradeRequestCreate, info: dict = Depends(get_token_info)):
+    note = _checked_note(body)
     parties = _checked_parties(body, info)
     now = _now()
     # Tests and Discord hand over a plain trade, which has no such field.
@@ -403,7 +431,7 @@ def create_trade_request(body: TradeRequestCreate, info: dict = Depends(get_toke
             "created_by": info["name"],
             "created_at": now,
             "updated_at": now,
-            "trade": body.model_dump(exclude={"extension_proposal_id"}),
+            "trade": body.model_dump(exclude={"extension_proposal_id", "note"}),
             "extension": extension,
             "parties": parties,
             # Every party, including the proposer's own team — one rule, no
@@ -417,6 +445,7 @@ def create_trade_request(body: TradeRequestCreate, info: dict = Depends(get_toke
             "finalized": None,
             "history": [{"at": now, "by": info["name"], "action": "created"}],
         }
+        _add_note(item, note, info)
         store["items"].append(item)
         _save_store(store)
         if proposal_id:
@@ -435,8 +464,8 @@ def create_trade_request(body: TradeRequestCreate, info: dict = Depends(get_toke
         else:
             text = (f"A trade involving {', '.join(parties)} has been proposed "
                     f"— your team's consent is needed.")
-        inbox.notify_team(p, text, link=trc_notify.trade_path(item))
-    fo_hooks.trade_proposed(item)
+        inbox.notify_team(p, text + _note_line(note), link=trc_notify.trade_path(item))
+    fo_hooks.trade_proposed(item, note=note)
 
     return _public_view(item, info)
 
@@ -450,8 +479,9 @@ def counter_trade_request(request_id: str, body: CounterBody, info: dict = Depen
     # they sent.
     store = _load_store()
     _find(store, request_id, info)
+    note = _checked_note(body)
     parties = _checked_parties(body, info)
-    trade = body.model_dump(exclude={"extension_proposal_id", "base_version"})
+    trade = body.model_dump(exclude={"extension_proposal_id", "base_version", "note"})
     now = _now()
     with _locked():
         store = _load_store()
@@ -479,13 +509,14 @@ def counter_trade_request(request_id: str, body: CounterBody, info: dict = Depen
         new_version(item)
         item["trade"] = trade
         item["history"].append({"at": now, "by": info["name"], "action": "countered", "version": version(item)})
+        _add_note(item, note, info)
         item["updated_at"] = now
         _save_store(store)
     log_write(info, f"POST trade-requests/{request_id}/counter — version {version(item)}")
     for p in item["parties"]:
         inbox.notify_team(p, f"{info['name']} countered in the {trc_notify.trade_name(item)}. "
-                             "Your team's consent is needed for the new terms.", link=trc_notify.trade_path(item))
-    fo_hooks.trade_changed(item, countered_by=info["name"])
+                             "Your team's consent is needed for the new terms." + _note_line(note), link=trc_notify.trade_path(item))
+    fo_hooks.trade_changed(item, countered_by=info["name"], note=note)
     return _public_view(item, info)
 
 

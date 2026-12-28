@@ -646,6 +646,37 @@ tr.withdraw_trade_request(tid, tr.WithdrawBody(), PHX_GM)
 raises("a finished trade's thread is closed", 409, lambda: neg.post_message("trade", tid, neg.MessageIn(text="hi"), PHX_GM))
 check("but still readable", neg.get_thread("trade", tid, PHX_GM)["open"] is False)
 
+# ── a note sent with the terms ────────────────────────────────────────────────
+import json  # noqa: E402
+
+def noted(note, **kw):
+    return tr.TradeRequestCreate(**body_2team().model_dump(), note=note, **kw)
+
+raises("a note over the chat's limit is refused", 422,
+       lambda: tr.create_trade_request(noted("x" * (neg.MAX_TEXT + 1)), PHX_GM))
+notes = team_notes_during(lambda: globals().update(nr=tr.create_trade_request(noted("  Need a wing back  "), PHX_GM)))
+nid = nr["id"]
+check("both teams' notices quote the note", len(notes) == 2 and all("Need a wing back" in x for _, x in notes), notes)
+items = neg.get_thread("trade", nid, BOS_OWNER)["items"]
+check("the note is the first message, after the proposal",
+      [i["type"] for i in items] == ["submitted", "message"] and items[1]["text"] == "Need a wing back"
+      and items[1]["by"] == PHX_GM["name"] and items[1]["teams"] == ["PHX"], items)
+# Events are stored to the second, so a counter in the same second as the note
+# would sort above it. Nobody types that fast.
+st = tr._load_store()
+st["items"][tr._find(st, nid)]["messages"][0]["at"] = "2026-01-01T00:00:00.000000+00:00"
+tr._save_store(st)
+swapped = tr.TradeRequestCreate(**body_2team().model_dump()).transfers[:1]
+tr.counter_trade_request(nid, tr.CounterBody(transfers=swapped, base_version=1, note="Just him"), BOS_OWNER)
+items = neg.get_thread("trade", nid, PHX_GM)["items"]
+check("a counter's note follows the counter", items[-1].get("text") == "Just him" and items[-2]["type"] != "message", items)
+tr.consent_trade_request(nid, PHX_GM, version=2)
+tr.consent_trade_request(nid, BOS_OWNER, version=2)
+seen_by_trc = json.dumps(tr.get_trade_request(nid, TRC_HEAD))
+check("the TRC never gets a note", "Need a wing" not in seen_by_trc and "Just him" not in seen_by_trc)
+blank = tr.create_trade_request(noted("   "), PHX_GM)
+check("a blank note adds no message", len(neg.get_thread("trade", blank["id"], PHX_GM)["items"]) == 1)
+
 if FAILS:
     print(f"{len(FAILS)} FAILED: {FAILS}")
     sys.exit(1)
