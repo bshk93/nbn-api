@@ -272,9 +272,9 @@ def _face(canvas: Image.Image, img: Optional[Image.Image], cx: int, cy: int, r: 
 
 def _disc_face(canvas: Image.Image, img: Optional[Image.Image], cx: int, cy: int, r: int,
                fill, initials: str):
-    """A face on a half-clear disc, with no ring and no glow; initials if none."""
+    """A face on a faint (15%) disc, with no ring and no glow; initials if none."""
     size = 2 * r
-    disc = Image.new("RGBA", (size, size), fill + (128,))
+    disc = Image.new("RGBA", (size, size), fill + (38,))
     if img is not None:
         disc.alpha_composite(img.convert("RGBA").resize((size, size), Image.LANCZOS))
     else:
