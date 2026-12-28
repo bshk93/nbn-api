@@ -10,7 +10,11 @@ What must keep being true:
   * storylines say only what the box scores support (series, streaks of 3+,
     odds between 25% and 75%);
   * last night is the newest earlier date with box scores, ranked by Game Score;
-  * the card renders at 1200x675 with no headshots and no logos at all;
+  * the card renders at 1200x675 with no headshots and no logos at all, in
+    every look, holidays and full slates included;
+  * the looks rotate: all five in every five game nights, never one
+    back within three nights;
+  * the tape marks the better side, and nobody when level or before a game;
   * a holiday is greeted on the card and in the message, from the one answer,
     and a missing picture never stops the card;
   * a date is posted at most once, and a day with no games posts nothing.
@@ -125,6 +129,32 @@ check("the newest earlier date with box scores", ln["date"] == "2026-11-07")
 check("ranked by Game Score", [x["slug"] for x in ln["top"]] == ["hot-one", "other-side", "role-two"])
 check("nothing in the lookback is None", T.last_night(index, "2027-03-01", lambda r, s: s) is None)
 
+print("\nthe night's look")
+from datetime import date as _d, timedelta as _td  # noqa: E402
+nights = [(_d(2026, 10, 20) + _td(days=i)).isoformat() for i in range(170) if i % 7 != 3]
+for season in ("24-25", "25-26", "26-27", "27-28"):
+    seq = [T.look_for(season, d, nights) for d in nights]
+    check(f"{season}: every five nights use all five looks",
+          all(set(seq[i:i + 5]) == set(T.LOOKS) for i in range(0, len(seq) - 4, 5)))
+    check(f"{season}: two other nights before a look returns", all(len(set(seq[i:i + 3])) == 3 for i in range(len(seq) - 2)))
+check("the order isn't the same every week", len({tuple(seq[i:i + 5]) for i in range(0, 145, 5)}) > 10)
+check("later dates don't move tonight", T.look_for("26-27", nights[40], nights) == T.look_for("26-27", nights[40], nights[:41]))
+check("a season with no dates still answers", T.look_for("26-27", "2026-11-11", []) in T.LOOKS)
+
+print("\ntale of the tape")
+rows = {r["label"]: r for r in T.tape(res, recs, "AAA", "BBB")}
+check("the better record is lit", rows["Record"] == {"label": "Record", "away": "3–1", "home": "1–3", "best": "away"})
+check("allowing fewer is better", rows["Allowed"]["best"] == "away" and float(rows["Allowed"]["away"]) < float(rows["Allowed"]["home"]))
+check("a win streak beats a losing one", rows["Streak"]["home"] == "Won 1" and rows["Streak"]["best"] == "home")
+check("no games yet, nobody lit", all(r["best"] is None for r in T.tape([], {}, "AAA", "BBB")))
+check("cities", [T.city(t) for t in ("CLE", "POR", "LAL", "LAC", "GSW", "PHI")]
+      == ["Cleveland", "Portland", "LA Lakers", "LA Clippers", "Golden State", "Philadelphia"])
+real = [{"date": "2026-11-01", "home": h_, "away": a_, "home_pts": 110, "away_pts": 100}
+        for h_, a_ in (("BOS", "CLE"), ("BOS", "MIA"), ("CLE", "MIA"), ("DEN", "LAL"))]
+place = T.seeds(real, T.records(real))
+check("places are per conference", place["BOS"] == (1, "East") and place["CLE"] == (2, "East") and place["DEN"] == (1, "West"))
+check("ordinals", [T._ordinal(n) for n in (1, 2, 3, 4, 11, 12, 13)] == ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th"])
+
 print("\nthe card")
 DATA = {
     "date": "2026-11-11", "season": "26-27", "count": 3, "featured": "4",
@@ -147,6 +177,23 @@ check("renders 1200x675 with no headshots or logos", img.size == (1200, 675))
 red = Image.new("RGB", (160, 160), (200, 0, 0))
 logo = Image.new("RGBA", (300, 200), (0, 0, 0, 0))
 logo.paste((10, 10, 10, 255), (60, 40, 240, 160))
+cut = Image.new("RGBA", (300, 300), (200, 30, 30, 255))
+check("a cut-out renders", Image.open(io.BytesIO(C.render(DATA, headshot=lambda s: cut, logo=lambda t: None))).size == (1200, 675))
+FULL = {"city": {"away": "Brooklyn", "home": "Chicago"}, "place": {"away": "5th in the East", "home": ""},
+        "tape": T.tape([], {}, "BKN", "CHI"), "line": {"fav": "BKN", "spread": 2.5, "p_home": 0.41}, "streamer": "That1gal"}
+from routers import holidays as HD  # noqa: E402
+bare_sizes, full_sizes = [], []
+for look in T.LOOKS:
+    d = {**DATA, "look": look}
+    bare_sizes.append(Image.open(io.BytesIO(C.render(d, headshot=lambda s: None, logo=lambda t: None, mark=lambda t: None,
+                                                    art=lambda n: None, colors={}))).size)
+    d = {**d, "holiday": HD.holiday("2026-12-25"),
+         "games": [{**DATA["games"][0], **FULL}] + [dict(DATA["games"][1], id=str(i)) for i in range(14)]}
+    full_sizes.append(Image.open(io.BytesIO(C.render(d, headshot=lambda s: cut, logo=lambda t: cut, mark=lambda t: cut,
+                                                    art=lambda n: cut, colors={}))).size)
+check("every look renders with nothing to draw from", set(bare_sizes) == {(1200, 675)})
+check("every look renders a holiday, a streamer and 15 games", set(full_sizes) == {(1200, 675)})
+check("every look has a drawer", set(T.LOOKS) - {"sticker"} == set(__import__("routers.tonight_looks", fromlist=["DRAW"]).DRAW))
 png2 = C.render(DATA, headshot=lambda s: red, logo=lambda t: logo)
 check("renders with images", Image.open(io.BytesIO(png2)).size == (1200, 675))
 check("a near-black logo is dark", C._is_dark(logo.crop(logo.getchannel("A").getbbox())))

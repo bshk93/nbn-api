@@ -98,6 +98,15 @@ Pinned by `tests/test_gamelog_index.py` (temp dir, no live data).
   mean Game Score over the last 5 games *for this team*, 3 minimum, else top
   OVR in `home._five`) are its docstring. Career milestones are added on the
   page from milestones.js, which is their one home.
+- **Five looks, one a night.** `look` in the answer is the night's design:
+  `court`, `tape`, `ticket`, `clash` or `sticker` (`LOOKS`). `look_for`
+  shuffles all five for every five game nights of the season, and never brings
+  one back within three nights. Nothing is stored:
+  it's worked out from how many dates before tonight have games. The card
+  draws `sticker` in `tonight_card.py` and the rest in `tonight_looks.py`; the
+  page draws the same five. The featured game carries what they need, already
+  worked out: `city`, `place` ("4th in the East", by the build's own
+  `nba_seed_order`) and `tape` (rows with the better side marked).
 - **Holidays** are `routers/holidays.py`, in the answer as `holiday`
   (`{key, greeting, art, bits, emoji}` or null). The greeting takes the left
   column and the count drops under it; the art is nbn-today's
@@ -106,7 +115,10 @@ Pinned by `tests/test_gamelog_index.py` (temp dir, no live data).
   greeted on the homepage only: the post still skips a day with no games.
 - **The card reads the site checkout** (`NBN_SITE_DIR`, as og.py does) for
   `build/team-colors.json`, `logos/`, `logo.png` and the Barlow/Inter woff2s,
-  with DejaVu as the fallback font. Headshots come from `headshots.headshot_path`.
+  with DejaVu as the fallback font. Faces come from
+  `headshots.cutout_path`, drawn as stickers (`headshots.sticker`, a white die-cut edge; `/cutout?sticker=1` for the page), or `headshot_path` when
+  he has no cut-out. Raise `LOOK` when the drawing changes, or cards already on
+  disk keep the old look.
 - **The post** is `post_tonight.py`, run by `nbn-tonight.timer` at 11:00
   America/New_York: one message to `DISCORD_LEAGUETALK_CHANNEL`, the card as the
   embed's image URL (so `discord_transport` stays JSON). Nothing on a day with no
@@ -246,6 +258,7 @@ real values.
 | `POST /api/quadrants` | any member | `{title, config}` — the page's own config object, validated against `STAT_KEYS` |
 | `DELETE /api/quadrants/{n}` | its author, or `admin` | |
 | `GET /api/players/{slug}/headshot` | Public | the bio's `photo_url`, cropped square to 160px JPEG and cached in `$DATA_DIR/headshots/` |
+| `GET /api/players/{slug}/cutout` | Public | ESPN's transparent photo (id from `irl-ids.json`), cropped to a square around the head and cached beside the headshots as WebP. With no id or photo it serves the headshot instead |
 
 - **A saved chart is a recipe, not a picture.** `quadrants.json` stores the
   config and the page redraws from live stats, so a chart moves with the

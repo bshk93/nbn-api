@@ -109,6 +109,56 @@ raises("a failed fetch", 404, lambda: hs.headshot_path("broken"))
 raises("asked again", 404, lambda: hs.headshot_path("broken"))
 check("is fetched once, not on every view", len(FETCHED) == n + 1)
 
+print("\nthe cut-out")
+ESPN = {"nba": {"curry-stephen": "3975", "broken": "404", "opaque": "7", "odd": "../x"}}
+hs._load_json = lambda path, default: ESPN if path == hs.IRL_IDS_FILE else BIOS
+
+
+def fake_cutout(url):
+    FETCHED.append(url)
+    if "404" in url:
+        raise RuntimeError("HTTP 404")
+    out = io.BytesIO()
+    img = Image.new("RGBA", (600, 436), (0, 0, 0, 255 if "/7." in url else 0))
+    img.paste((200, 30, 30, 255), (200, 40, 400, 436))
+    img.save(out, "PNG")
+    return out.getvalue()
+
+
+hs._fetch = fake_cutout
+n = len(FETCHED)
+c = hs.cutout_path("curry-stephen")
+check("comes from ESPN by the IRL id", FETCHED[n:] == [hs.CUTOUT_URL.format("3975")])
+with Image.open(c) as img:
+    check("a square that keeps its transparency", img.width == img.height
+          and img.convert("RGBA").getpixel((2, 2))[3] == 0)
+hs.cutout_path("curry-stephen")
+check("a second request is a cache hit", len(FETCHED) == n + 1)
+BIOS["curry-stephen"]["photo_url"] = "https://example.test/curry-3.jpg"
+hs._fetch = fake_fetch
+hs.headshot_path("curry-stephen")
+hs._fetch = fake_cutout
+check("a new headshot leaves the cut-out alone", c.exists())
+n = len(FETCHED)
+raises("no ESPN id", 404, lambda: hs.cutout_path("no-photo"))
+raises("an id that isn't a number", 404, lambda: hs.cutout_path("odd"))
+check("neither fetched anything", len(FETCHED) == n)
+raises("a photo that isn't a cut-out", 404, lambda: hs.cutout_path("opaque"))
+raises("a failed fetch", 404, lambda: hs.cutout_path("broken"))
+raises("asked again", 404, lambda: hs.cutout_path("broken"))
+check("is fetched once", len(FETCHED) == n + 2)
+check("the route serves the cut-out", hs.get_cutout("curry-stephen").media_type == "image/webp")
+hs._fetch = fake_fetch
+from PIL import Image as _I  # noqa: E402
+st = _I.open(hs.sticker_path("curry-stephen")).convert("RGBA")
+check("the sticker keeps its transparency and gains a white edge",
+      st.getchannel("A").getextrema() == (0, 255) and st.width > hs.STICKER // 3)
+check("and is made once", hs.sticker_path("curry-stephen") == hs.sticker_path("curry-stephen")
+      and hs.get_cutout("curry-stephen", sticker=True).media_type == "image/webp")
+check("no cut-out, no sticker: the headshot", hs.get_cutout("curry-stephen-2", sticker=True).media_type == "image/jpeg")
+check("and the headshot when there is none", hs.get_cutout("curry-stephen-2").media_type == "image/jpeg")
+raises("and a 404 when there is neither", 404, lambda: hs.get_cutout("no-photo"))
+
 print()
 if FAILS:
     print(f"{len(FAILS)} FAILED: " + ", ".join(FAILS))
