@@ -46,7 +46,8 @@ from .storage import _load_json, _save_json, log_write
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-TRADE_VOTES_FILE = DATA_DIR / "trade-votes.json"    # {txn_id: record}
+# Not trade-votes.json: that is an August 2026 tally of the same reactions, another shape.
+TRADE_VOTES_FILE = DATA_DIR / "trade-ballots.json"  # {txn_id: record}
 VOTE_DAYS = 7
 EVEN = "even"
 PREFIX = "trade_won"            # custom_id: trade_won:{choice}:{txn_id}
