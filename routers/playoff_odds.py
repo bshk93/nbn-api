@@ -254,19 +254,49 @@ def simulate(results: list[dict], schedule: list[dict], priors: dict[str, float]
     wins_total = defaultdict(float)
     seed_count = {t: defaultdict(int) for t in teams}
     draft_orders: list[list[str]] = []
-    gauss, rand = rng.gauss, rng.random
+    rand = rng.random
     lot_rand = random.Random(seed * 7919 + 1).random
 
+    # Nearly all of a run is this loop, so teams are list positions in it and the
+    # normal draws are written out: `rng.gauss`'s own formula, two at a time.
+    # `spare` is the second of a pair, kept for the next draw. The draws come in
+    # the same order as calls to `rng.gauss`, so the results are the same too.
+    at = {t: i for i, t in enumerate(teams)}
+    start = [w0.get(t, 0) for t in teams]
+    dist = [(rating[t], spread[t]) for t in teams]
+    games = [(at[h], at[a]) for h, a in remaining]
+    # The games two at a time, from the first game and from the second.
+    paired = [[(*x, *y) for x, y in zip(games[i::2], games[i + 1::2])] for i in (0, 1)]
+    cos, sin, log, sqrt, two_pi = math.cos, math.sin, math.log, math.sqrt, 2.0 * math.pi
+    spare = None
+
     for _ in range(sims):
-        true = {t: rating[t] + gauss(0.0, spread[t]) for t in teams}
-        wins = dict(w0)
-        for h, a in remaining:
-            if true[h] - true[a] + HOME_EDGE + gauss(0.0, GAME_SD) > 0:
-                wins[h] = wins.get(h, 0) + 1
+        now = []
+        for mean, sd in dist:
+            if spare is None:
+                turn, size = rand() * two_pi, sqrt(-2.0 * log(1.0 - rand()))
+                z, spare = cos(turn) * size, sin(turn) * size
             else:
-                wins[a] = wins.get(a, 0) + 1
+                z, spare = spare, None
+            now.append(mean + (0.0 + z * sd))
+        won_by = start[:]
+        first = 0
+        if spare is not None and games:
+            h, a = games[0]
+            won_by[h if now[h] - now[a] + HOME_EDGE + spare * GAME_SD > 0 else a] += 1
+            spare, first = None, 1
+        for h, a, h2, a2 in paired[first]:
+            turn, size = rand() * two_pi, sqrt(-2.0 * log(1.0 - rand()))
+            won_by[h if now[h] - now[a] + HOME_EDGE + cos(turn) * size * GAME_SD > 0 else a] += 1
+            won_by[h2 if now[h2] - now[a2] + HOME_EDGE + sin(turn) * size * GAME_SD > 0 else a2] += 1
+        if (len(games) - first) % 2:
+            h, a = games[-1]
+            turn, size = rand() * two_pi, sqrt(-2.0 * log(1.0 - rand()))
+            won_by[h if now[h] - now[a] + HOME_EDGE + cos(turn) * size * GAME_SD > 0 else a] += 1
+            spare = sin(turn) * size
+        true, wins = dict(zip(teams, now)), dict(zip(teams, won_by))
         for t in teams:
-            wins_total[t] += wins.get(t, 0)
+            wins_total[t] += wins[t]
         keep_draft = len(draft_orders) < draft_samples
         worst = lambda t: (wins.get(t, 0), true[t], t)
         lot_ranked, lot_losers = {}, {}
@@ -282,9 +312,8 @@ def simulate(results: list[dict], schedule: list[dict], priors: dict[str, float]
 
         def series(hi, lo):
             # 2-2-1-1-1. Playing all seven decides the same winner as stopping at four.
-            won = 0
-            for at_hi in (1, 1, 0, 0, 1, 0, 1):
-                p = p_series(hi, lo) if at_hi else 1.0 - p_series(lo, hi)
+            won, p_hi, p_lo = 0, p_series(hi, lo), 1.0 - p_series(lo, hi)
+            for p in (p_hi, p_hi, p_lo, p_lo, p_hi, p_lo, p_hi):
                 won += rand() < p
             return hi if won >= 4 else lo
 
