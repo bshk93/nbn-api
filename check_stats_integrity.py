@@ -259,7 +259,9 @@ def alert(violations: list[str], data_dir: Path) -> bool:
         "unknown name) — do NOT restore from backup, which would discard good "
         "games alongside the bad rows."
     )
-    if picks:
+    # A stale label is not an ownership problem, so each kind gets its own line.
+    # The other picks findings (a missing row, an unreadable file) say it all.
+    if any("the site serves" in v for v in picks):
         # The flat ledger is what every write went to, so it is usually right —
         # but not always (a stale flat row reads the same way). Check the
         # transaction ledger before deciding which side to fix.
@@ -267,6 +269,11 @@ def alert(violations: list[str], data_dir: Path) -> bool:
             "Picks: the site serves a different owner than `draft-picks.csv`. "
             "Check the trade in `transactions.json`, then fix whichever side is "
             "wrong — usually the entry in `draft-conveyance-registry.json`.")
+    if any("is labelled" in v for v in picks):
+        advice += ("\n" if advice else "") + (
+            "Pick labels: ownership isn't in question here, only a leftover note. "
+            "Check that the protection or swap really ended, then clear NOTES on "
+            "that row of `draft-picks.csv`.")
     what = "Integrity check" if picks and box else ("Draft picks check" if picks else "Box score integrity check")
     text = (
         f"{mention}**{what} FAILED** — {len(violations)} "

@@ -210,6 +210,19 @@ msg = SENT[0][1]["content"] if SENT else ""
 check("a picks-only alert is titled as a picks check", "Draft picks check FAILED" in msg, msg[:80])
 check("and gives no box score advice", "nbs-backup" not in msg and "PLAYER_FIXES" not in msg)
 check("and points at the registry", "draft-conveyance-registry.json" in msg)
+check("and says nothing about leftover labels", "leftover note" not in msg)
+
+LABEL = "picks: 2027 R2 MEM is labelled 'protected' but has no protection, swap or ladder; clear the note"
+SENT.clear()
+ci.alert([LABEL], Path("/tmp"))
+msg = SENT[0][1]["content"] if SENT else ""
+check("a stale label is called a leftover note", "leftover note" in msg, msg)
+check("and is not reported as a different owner", "different owner" not in msg, msg)
+
+SENT.clear()
+ci.alert([LABEL, "picks: 2027 R1 DAL — draft-picks.csv says SAC, the site serves DAL; SAC has no claim on it"], Path("/tmp"))
+msg = SENT[0][1]["content"] if SENT else ""
+check("both kinds together get both lines", "leftover note" in msg and "different owner" in msg, msg)
 
 print()
 if FAILS:
