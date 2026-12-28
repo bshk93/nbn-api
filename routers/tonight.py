@@ -32,6 +32,9 @@ The rules, each a pure function below so the tests can pin them:
 * **Last night** (`last_night`): the newest date before this one with box
   scores, its three best lines by Game Score — the build's formula, the one
   `/stats/highs` ranks by.
+* **Holiday** (`holidays.holiday`): the date's greeting and its art, or None.
+  It is there on a day with no games too (Thanksgiving, Christmas Eve), so the
+  homepage can greet the day over the next slate.
 
 Every number comes from the box score index (`game_highs.get_index`), the
 schedule, the rosters, `playoff-odds.json` and the bios. Nothing is stored.
@@ -54,6 +57,7 @@ from .constants import DATA_DIR, VALID_TEAMS
 from .names import player_name
 from .storage import read_csv
 from .constants import SITE_DIR as _SITE_DIR
+from .holidays import holiday
 
 router = APIRouter()
 
@@ -412,6 +416,7 @@ def build(day: str) -> dict:
     return {
         "date": day,
         "season": season,
+        "holiday": holiday(day),
         "count": len(games),
         "featured": feat.get("id") if feat else None,
         "theme": theme,
