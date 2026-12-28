@@ -2,7 +2,7 @@
 
 Before the vote buttons (routers/trade_votes.py), the league voted on a trade
 by reacting to its post in #transactions with a team's logo. A logo means "they
-won the trade" (confirmed 2026-12-28). This reads those reactions and stores
+won the trade", and ⚖️ means "even" (both confirmed 2026-12-28). This reads those reactions and stores
 them as votes, so /trades/ covers every trade.
 
 Two steps, so a person reads the result before anything is saved:
@@ -20,7 +20,8 @@ Rules:
   single match: reported, not imported.
 * Only the logos of teams in that trade count. Others are reported; if one is a
   team's logo under a name this can't read, pass --emoji name=TEAM and rerun.
-* Someone who picked two teams has no clear vote, and is skipped.
+* Someone who picked two teams, or a team and ⚖️, has no clear vote, and is
+  skipped.
 * A linked Discord account votes by name. Anyone else only adds to the count.
 * What each team got comes from the post, since backfilled ledger rows leave
   the picks out. Ratings are from the trade's date. Contracts then aren't on
@@ -43,6 +44,7 @@ import resolve_discord_trades as rt
 from season_clock import season_for_date
 
 API = "https://discord.com/api/v10"
+EVEN = "even"                   # trade_votes.EVEN
 PLAN = Path.home() / "trade-votes-plan.json"
 NUMBER_RE = re.compile(r"(?i)^\W*trade\s*#?\s*(\d+)")
 RELEASE_RE = re.compile(rf"(?im)^[ \t]*(?P<team>{rt._alias_pattern})\b[ \t]*releases?[ \t]*:?[ \t]*(?P<rest>[^\n]*)")
@@ -59,6 +61,9 @@ for _abbr, _names in rt.TEAM_ALIASES.items():
     for _n in _names:
         EMOJI_NAMES[_squash(_n)] = _abbr
         EMOJI_NAMES[_squash(_names[1] + _n)] = _abbr
+        EMOJI_NAMES[_squash(_n) + "tb"] = _abbr      # the server's throwback logos: "wolvestb"
+EMOJI_NAMES |= {"spurms": "SAS", "pistonslogo": "DET"}
+SCALES = "\u2696"               # ⚖, with or without the emoji variation selector
 
 
 def emoji_team(name: str, extra: dict | None = None) -> str | None:
@@ -167,8 +172,8 @@ def build_sides(post: dict, txn: dict, bios: dict, ovrs: dict, display) -> list[
 
 
 def tally(reactors: dict[str, set[str]], linked: dict[str, str]) -> tuple[dict, dict, int]:
-    """{team: {discord ids}} -> (votes by member, unlinked counts, people who
-    picked more than one team)."""
+    """{team or "even": {discord ids}} -> (votes by member, unlinked counts,
+    people who picked more than one)."""
     picks: dict[str, set[str]] = {}
     for team, ids in reactors.items():
         for i in ids:
@@ -200,7 +205,8 @@ def _reactors(client, channel: str, message: str, reaction: dict) -> set[str]:
     from urllib.parse import quote
     from fetch_discord_transactions import _get
     e = reaction["emoji"]
-    url = f"{API}/channels/{channel}/messages/{message}/reactions/{quote(e['name'] + ':' + e['id'])}"
+    emoji = f"{e['name']}:{e['id']}" if e.get("id") else e["name"]
+    url = f"{API}/channels/{channel}/messages/{message}/reactions/{quote(emoji)}"
     ids: set[str] = set()
     # Super reactions are listed apart from ordinary ones (type 1).
     for kind in [0] + ([1] if (reaction.get("count_details") or {}).get("burst") else []):
@@ -245,9 +251,10 @@ def read_discord(extra: dict) -> dict:
                 teams, reactors = {s["team"] for s in post["sides"]}, {}
                 for r in m.get("reactions") or []:
                     e = r["emoji"]
-                    team = emoji_team(e["name"], extra) if e.get("id") else None
-                    if team in teams:
-                        reactors.setdefault(team, set()).update(_reactors(client, ch["id"], m["id"], r))
+                    choice = (emoji_team(e["name"], extra) if e.get("id")
+                              else EVEN if e["name"].startswith(SCALES) else None)
+                    if choice in teams or choice == EVEN:
+                        reactors.setdefault(choice, set()).update(_reactors(client, ch["id"], m["id"], r))
                     else:
                         plan["other_emoji"][e["name"]] += r["count"]
                 votes, unlinked, torn = tally(reactors, linked)
@@ -271,7 +278,7 @@ def report(plan: dict) -> None:
     recs = plan["records"].values()
     print(f"\n{len(recs)} trades with votes: {sum(len(r['votes']) for r in recs)} from linked members, "
           f"{sum(sum(r['unlinked'].values()) for r in recs)} from accounts that aren't linked")
-    print(f"{plan['no_votes']} trades with no team reactions; {plan['torn']} people skipped for picking two teams")
+    print(f"{plan['no_votes']} trades with no votes; {plan['torn']} people skipped for picking two choices")
     if plan["other_emoji"]:
         print("\nReactions that didn't count (is one of these a team's logo? rerun with --emoji name=TEAM):")
         for name, n in sorted(plan["other_emoji"].items(), key=lambda x: -x[1])[:40]:

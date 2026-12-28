@@ -190,7 +190,7 @@ id, with the trade as it stood that day, so later ratings never rewrite the card
   protection) belongs in the asset's name, never in `detail`.
 
 **Older trades.** Before the buttons the league voted by reacting with a team's
-logo. `import_trade_votes.py` reads those reactions once and saves them as votes
+logo, or ⚖️ for even. `import_trade_votes.py` reads those reactions once and saves them as votes
 (`via: "reaction"`): run it, read the report, then run it with `--apply`. Its
 docstring has the rules. A reaction from someone with no linked account only
 adds to the count (`unlinked`). Never stores a Discord id.

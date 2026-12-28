@@ -49,7 +49,12 @@ check("two candidates is no match, not a guess",
 
 print("\nwhich team an emoji is")
 for name, want in [("UTA", "UTA"), ("jazz", "UTA"), ("utah_jazz", "UTA"), ("bos_logo", "BOS"), ("UtahJazz", "UTA"),
-                   ("celtics2", "BOS"), ("KEKW", None), ("jazz_celtics", None), ("heated", None)]:
+                   ("celtics2", "BOS"), ("KEKW", None), ("jazz_celtics", None), ("heated", None),
+                   *[(n + "tb", t) for n, t in [("wolves", "MIN"), ("pistons", "DET"), ("pelicans", "NOP"), ("hawks", "ATL"),
+                     ("raptors", "TOR"), ("grizzlies", "MEM"), ("hornets", "CHA"), ("spurs", "SAS"), ("cavs", "CLE"),
+                     ("rockets", "HOU"), ("magic", "ORL"), ("wizards", "WAS"), ("celtics", "BOS"), ("mavs", "DAL"),
+                     ("sixers", "PHI"), ("warriors", "GSW"), ("kings", "SAC"), ("bucks", "MIL"), ("blazers", "POR"),
+                     ("nets", "BKN"), ("clippers", "LAC"), ("pacers", "IND")]], ("spurms", "SAS")]:
     check(f"{name} -> {want}", iv.emoji_team(name) == want, iv.emoji_team(name))
 check("an override wins", iv.emoji_team("greenguy", {"greenguy": "BOS"}) == "BOS")
 
@@ -57,6 +62,12 @@ print("\nwho voted")
 votes, unlinked, torn = iv.tally({"BOS": {"1", "2", "9"}, "UTA": {"2", "8", "7"}}, {"1": "Ann", "2": "Bob", "7": "Cy"})
 check("linked by name, others counted", votes == {"Ann": "BOS", "Cy": "UTA"} and unlinked == {"BOS": 1, "UTA": 1}, (votes, unlinked))
 check("two teams is no vote", torn == 1 and "Bob" not in votes)
+votes, unlinked, torn = iv.tally({"BOS": {"1"}, iv.EVEN: {"1", "2", "9"}}, {"1": "Ann", "2": "Bob"})
+check("scales are a vote for Even, unless a team was picked too",
+      votes == {"Bob": "even"} and unlinked == {"even": 1} and torn == 1, (votes, unlinked, torn))
+from routers import trade_votes
+check("Even is the same choice the buttons use", iv.EVEN == trade_votes.EVEN)
+check("both forms of the scales count", all(e.startswith(iv.SCALES) for e in ("\u2696", "\u2696\ufe0f")))
 
 print("\nwhat is stored")
 names = {"irving-kyrie": "Kyrie Irving", "yang-hansen": "Hansen Yang", "schroder-dennis": "Dennis Schröder"}
