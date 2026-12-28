@@ -275,9 +275,16 @@ def _embed_text(embed: dict) -> str:
     gives a deal's shape (`2+1 PO · $30.0M`); the per-season figures and which
     years carry an option are what actually gets typed into the sheet, so a log
     that dropped them would send the reader back to the source message.
+
+    Layout only: the headline is bold, blank lines go, and the italic note
+    `build_embed` ends a description with moves below the contract.
     """
     title = (embed.get("title") or "").strip()
     desc = (embed.get("description") or "").strip()
+    note = ""
+    m = re.search(r"(?:^|\n\n)(\*[^*].*\*)$", desc, re.S)
+    if m:
+        desc, note = desc[:m.start()], m.group(1)
     lines = []
 
     head = title
@@ -286,12 +293,12 @@ def _embed_text(embed: dict) -> str:
         if f.get("name") == "Player":
             player = _delink(f.get("value", ""))
             break
-    if player and player.lower() not in f"{title}\n{desc}".lower():
+    if player and player.lower() not in f"{title}\n{desc}\n{note}".lower():
         head = f"{head} · {player}" if head else player
     if head:
-        lines.append(head)
+        lines.append(f"**{head}**")
     if desc:
-        lines.append(desc)
+        lines.append(re.sub(r"\n{2,}", "\n", desc))
 
     # The contract table, unchanged — it is already a code block, which is what
     # keeps its columns lined up. No label: under a signing headline, a column of
@@ -309,6 +316,9 @@ def _embed_text(embed: dict) -> str:
         val = _delink(f.get("value", ""))
         if val:
             lines.append(f"{f.get('name', '')}: {val}".strip(": "))
+
+    if note:
+        lines.append(note)
 
     return "\n".join(lines).strip()
 

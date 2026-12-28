@@ -162,7 +162,10 @@ Each entry is posted as a **bare embed** — description and colour, no title,
 source label, author or timestamp. Plain text ran consecutive entries together
 and `#roster-log` is read as a checklist of separate things to enter, so the card
 is a *boundary*, not a header; anything added to it is content the source message
-didn't have. An image attachment is hung off the card as `image`, since a URL
+didn't have. A transaction embed is laid out as bold headline, deal, seasons,
+then the note (`_embed_text`). A two-way lists its seasons with no `$0` table
+(`_contract_breakdown`), and ballot ids stay in the ledger (`_plain_note`,
+same wording as the site's `nbn-data.js`). An image attachment is hung off the card as `image`, since a URL
 inside an embed description is only a link.
 
 Relayed text carries `allowed_mentions: {"parse": []}` — the team-role pings in

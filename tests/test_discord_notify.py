@@ -311,6 +311,19 @@ check("...with its nominal $1 placeholder hidden", "$1\n" not in table and "$1 "
 
 desc, table = yearly({"type": "two-way", "salaries": {}})
 check("a two-way deal says so", desc.startswith("Two-Way"), desc)
+
+for raw, shown in [       # the same cases as nbn-today/tests/nbn-data.test.js
+    ("FA round ffa-940216 — offer #248 won the ballot", "Won the free-agent ballot"),
+    ("Released before trade c1ddf528158af784 (Trade 59)", "Released before Trade 59"),
+    ("Released to make room for signing 8c842974a86cf931 (FA round ffa-7b2e26 — offer #246 won the ballot)",
+     "Released to make room for a signing"),
+    ("Released to make room for signing 0fce6dd0d96909e6 (MIA sign Bryce McGowens (two-way))",
+     "Released to make room for a signing (MIA sign Bryce McGowens (two-way))"),
+    ("he was not eligible. Undoes signing 875cdee102f37f1b (FA round ffa-9cb83e, offer #247).",
+     "he was not eligible. Undoes the signing."),
+    ("Trade 59", "Trade 59"), ("", ""), (None, ""),
+]:
+    check(f"note reads {shown!r}", dn._plain_note(raw) == shown, dn._plain_note(raw))
 check("...with no year table to show", table == "", table)
 
 
