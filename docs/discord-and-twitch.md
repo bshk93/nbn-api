@@ -189,6 +189,12 @@ id, with the trade as it stood that day, so later ratings never rewrite the card
   italic tail of each line, so anything the committee must enter (a pick's
   protection) belongs in the asset's name, never in `detail`.
 
+**Older trades.** Before the buttons the league voted by reacting with a team's
+logo. `import_trade_votes.py` reads those reactions once and saves them as votes
+(`via: "reaction"`): run it, read the report, then run it with `--apply`. Its
+docstring has the rules. A reaction from someone with no linked account only
+adds to the count (`unlinked`). Never stores a Discord id.
+
 `GET /api/trade-votes` is public; `PUT /api/trade-votes/{txn_id}` (`{choice}`)
 needs a member token. Pinned by `tests/test_trade_votes.py`.
 

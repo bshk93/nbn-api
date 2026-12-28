@@ -11,6 +11,9 @@ Decided 2026-12-28:
 * voting closes after 7 days, so it stays what people thought at the time;
 * Discord shows counts only; the site lists who voted for what.
 
+Trades before the buttons carry the emoji reactions on their posts, brought in
+once by `import_trade_votes.py` (`imported`, with `unlinked` counts).
+
 A Discord click redraws the card in its own reply. A site vote edits the post
 through `discord_transport.edit`, which needs the message id: it is saved when
 the post is delivered, and again from any click, in case a restart lost it.
@@ -121,6 +124,9 @@ def _counts(rec: dict) -> dict[str, int]:
     counts = {c: 0 for c in [*_teams(rec), EVEN]}
     for v in rec["votes"].values():
         counts[v["choice"]] = counts.get(v["choice"], 0) + 1
+    # Imported reactions from people with no linked account (import_trade_votes.py).
+    for choice, n in (rec.get("unlinked") or {}).items():
+        counts[choice] = counts.get(choice, 0) + n
     return counts
 
 
@@ -258,7 +264,8 @@ class VoteBody(BaseModel):
 
 def _public(rec: dict) -> dict:
     return {**{k: rec.get(k) for k in ("txn_id", "number", "league_year", "sides", "opened_at", "closes_at")},
-            "open": is_open(rec), "counts": _counts(rec),
+            "open": is_open(rec), "counts": _counts(rec), "unlinked": rec.get("unlinked") or {},
+            "imported": bool(rec.get("imported")),
             "votes": {name: v["choice"] for name, v in rec["votes"].items()}}
 
 
