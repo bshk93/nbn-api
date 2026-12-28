@@ -149,6 +149,27 @@ check("and it slides, not jumps", 0.9 < lo < 1 and 0 < hi < 0.1)
 check("¥1M over the line costs a few points of the share, not all of it",
       fv.clean_chance(200e6, 0.0, 200e6, cap) - fv.clean_chance(201e6, 0.0, 200e6, cap) < 0.1)
 
+print("\nreplacement pay")
+
+
+def bench_pay(pays):
+    """replacement()'s salary for three teams whose 6th to 8th men earn `pays` (¥M)."""
+    bios, ovr, rosters = {}, {}, {}
+    for i in range(3):
+        slugs = [f"t{i}p{n}" for n in range(8)]
+        rosters[f"T{i}"] = slugs
+        for n, s in enumerate(slugs):
+            pay = 30 if n < 5 else pays[i * 3 + n - 5]
+            bios[s] = {"type": "player", "salaries": {"26-27": f"${int(pay * 1e6):,}"}, "cap_holds": {}}
+            ovr[s] = 90.0 - n
+    return fv.replacement(list(rosters), bios, ovr, "26-27", rosters)[1]
+
+
+before, after = bench_pay([2, 3, 6, 7, 8, 9.5, 10, 12, 20]), bench_pay([2, 3, 6, 7, 9.5, 9.5, 10, 12, 20])
+check("the middle half's mean", before == 8_100_000)
+check("one salary crossing a gap moves it by its share, not by the gap", 0 < after - before <= 300_000)
+check("one star's salary on a bench doesn't move it", bench_pay([2, 3, 6, 7, 8, 9.5, 10, 12, 50]) == before)
+
 print("\nfree agency")
 cap = 170_000_000
 check("a better player asks more", fv.fa_ask(85, cap) > fv.fa_ask(80, cap))

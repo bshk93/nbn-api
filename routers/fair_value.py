@@ -179,7 +179,7 @@ from season_clock import season_shift, season_starting
 
 router = APIRouter()
 
-MODEL = "fv11"
+MODEL = "fv12"
 
 # ── The model's constants. Every figure is NB¥. ──────────────────────────────
 
@@ -649,7 +649,12 @@ def contract_strength(team: str, season: str, years_out: int, bios: dict, ovr_no
 
 def replacement(teams: list[str], bios: dict, ovr_now: dict, season: str,
                 rosters: dict[str, list[str]]) -> tuple[float, int]:
-    """(OVR, salary) of a bench player: the league's 6th to 8th men this season."""
+    """(OVR, salary) of a bench player: the league's 6th to 8th men this season.
+
+    The salary is the mean of the middle half of theirs. Until fv12 it was the
+    median, which sat at a gap in the salaries: the 2026-12-27 UTA/BOS trade
+    moved it from ¥8M to ¥9M, and CLE, TOR and PHX fell 8% on a deal they
+    weren't in, since every later season's empty spots are filled at it."""
     ovrs, pays = [], []
     for t in teams:
         rows = []
@@ -664,7 +669,8 @@ def replacement(teams: list[str], bios: dict, ovr_now: dict, season: str,
     if not ovrs:
         return 75.0, 5_000_000
     pays.sort()
-    return sum(ovrs) / len(ovrs), pays[len(pays) // 2]
+    middle = pays[len(pays) // 4:len(pays) - len(pays) // 4]
+    return sum(ovrs) / len(ovrs), round(sum(middle) / len(middle))
 
 
 def aprons(season: str, base_season: str, levels: dict) -> tuple[Optional[float], Optional[float]]:
