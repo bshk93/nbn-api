@@ -7,8 +7,8 @@ passing check returns nothing, so a two-way validated to an empty list — a
 the rulebook still badged § 2.2 🔒. The `sign_pick` path didn't even run the
 slot check.
 
-Experience is reported, never blocked: the draft-year proxy read 10 of the 71
-two-ways on the books over 3, for players whose real NBA service was within it.
+Experience blocks since 2026-12-05, and is read for every season of the deal
+since 2026-12-28, when Pete Nance (3 years) won a two-year two-way.
 
     venv/bin/python -m tests.test_two_way_terms
 """
@@ -83,8 +83,19 @@ def main():
     check("4 years declared is refused (McGowens, 2026-12-05)", "two_way_experience" in f)
     check("...as a blocking error naming the count", "two_way_experience" in f
           and f["two_way_experience"].level == "error" and "4 years" in f["two_way_experience"].message)
-    check("3 years declared is fine",
-          not failed(terms(contract(CLEAN, CLEAN_HOLDS, years_experience=3))))
+    one = {"26-27": "$0", "27-28": "$1"}
+    check("3 years declared is fine for one year, whatever the trailing hold",
+          not failed(terms(contract(one, {"27-28": "UFA"}, years_experience=3))))
+    f = failed(terms(contract(CLEAN, CLEAN_HOLDS, years_experience=3), {"name": "NANCE, PETE"}))
+    check("3 years declared is refused for two years (Nance, 2026-12-28)",
+          "two_way_experience" in f and f["two_way_experience"].level == "error")
+    check("...naming the season it breaks in and the length allowed",
+          "two_way_experience" in f and "4 entering 27-28" in f["two_way_experience"].message
+          and "at most 1 year." in f["two_way_experience"].message)
+    check("2 years declared is fine for two years",
+          not failed(terms(contract(CLEAN, CLEAN_HOLDS, years_experience=2))))
+    f = failed(terms(contract(CLEAN, CLEAN_HOLDS), {"draft_year": 2023}))
+    check("the counted figure is held to it too", "two_way_experience" in f)
     exp = [r for r in terms(contract(CLEAN, CLEAN_HOLDS), {"draft_year": None})
            if r.check == "two_way_experience"][0]
     check("no draft year asks for a manual check", exp.passed and "isn't on file" in exp.message)
