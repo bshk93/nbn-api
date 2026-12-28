@@ -199,7 +199,7 @@ msg(BOT_LOG, "", bot=True, embeds=[{
                {"name": "Team", "value": "[GSW](https://nbn.today/teams/GSW)"}]}])
 rl.relay_once()
 out = texts()[0]
-check("an embed becomes plain text", out.startswith("GSW — Renounce"), out)
+check("an embed becomes plain text", out.startswith("**GSW — Renounce**"), out)
 check("...naming the player once, not twice", out.count("Monte Morris") == 1, out)
 check("...with the links flattened", "http" not in out, out)
 
@@ -226,8 +226,24 @@ check("the year-by-year figures come across", "$14,500,000" in out and "$15,500,
 check("...with the option year labelled", "Player Option" in out and "UFA hold" in out, out)
 check("...still inside its code fences, so the columns line up",
       out.count("```") == 2 and "\n```\n" in out, repr(out))
-check("...and the headline still leads", out.startswith("PHX — Signing · Kris Dunn"), out)
+check("...and the headline still leads", out.startswith("**PHX — Signing · Kris Dunn**"), out)
 check("...naming the player once", out.count("Kris Dunn") == 1, out)
+
+# The real one that read badly: SAS signing Pete Nance to a two-way, 2026-12-28.
+import routers.discord_notify as dn  # noqa: E402
+dn.load_player_bios = lambda: {"nance-pete": {"name": "NANCE, PETE"}}
+dn.load_team_state = lambda: {}
+reset()
+msg(BOT_LOG, "", bot=True, embeds=[dn.build_embed({
+    "id": "b8ba11751e3c15be", "type": "sign", "date": "2026-12-28", "created_by": "x",
+    "description": "FA round ffa-611a67 — offer #249 won the ballot",
+    "details": {"player": "nance-pete", "team": "SAS", "contract": {
+        "type": "two-way", "salaries": {"26-27": "$0", "27-28": "$0"},
+        "cap_holds": {"28-29": "UFA"}}}}, relay_to_roster_log=True)])
+rl.relay_once()
+check("a two-way signing off the ballot reads cleanly", texts() == [
+    "**SAS — Signing · Pete Nance**\n2 yrs · two-way\n"
+    "26-27, 27-28, then UFA hold in 28-29\n*Won the free-agent ballot*"], texts())
 
 reset()
 msg(BOT_LOG, "", bot=True, embeds=[{

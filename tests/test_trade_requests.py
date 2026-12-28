@@ -92,13 +92,20 @@ TRADE_POSTS = []
 
 def _capture(msg):
     if msg["channel"] == "trades-chan":
-        TRADE_POSTS.append(msg["payload"]["content"])
+        e = msg["payload"]["embeds"][0]
+        TRADE_POSTS.append("\n".join([e["title"], *(f"{f['name']}: {f['value']}" for f in e["fields"]
+                                                    if f["name"] != "Who won?")]))
     else:
         ALERTS.append((msg["channel"], msg["payload"]["embeds"][0]))
 
 
 tr.trc_notify.transport._enqueue = _capture
 tr.trc_notify.DISCORD_TRADES_CHANNEL = "trades-chan"
+VOTES = {}
+tr.trade_votes._load = lambda: VOTES
+tr.trade_votes._save = lambda s: None
+tr.trade_votes.load_ovr = lambda: {}
+tr.trade_votes.load_player_bios = lambda: {"player-a": {"name": "ALPHA, ANDY"}, "player-b": {"name": "BRAVO, BEN"}}
 tr.trc_notify.load_player_bios = lambda: {"player-a": {"name": "ALPHA, ANDY"}, "player-b": {"name": "BRAVO, BEN"}}
 LEAGUE_YEAR = {"value": "26-27"}
 tr.season_clock.current_season = lambda: LEAGUE_YEAR["value"]
@@ -384,8 +391,9 @@ check("numbered at finalization: request #1, finalized second, is trade 53 (26-2
 check("the ledger entry carries the same league number as #transactions",
       APPLIED[-1]["description"] == "Trade 53", APPLIED[-1]["description"])
 check("the league year is recorded with the number", final["finalized"]["league_year"] == "26-27")
-check("#transactions gets the league's format",
-      TRADE_POSTS[-1] == "Trade 53:\nBOS receives: Andy Alpha\n\nPHX receives: Ben Bravo", TRADE_POSTS[-1:])
+check("#transactions gets the trade card",
+      TRADE_POSTS[-1] == "Trade 53 · BOS ⇄ PHX\nBOS receives: Andy Alpha (PHX)\nPHX receives: Ben Bravo (BOS)", TRADE_POSTS[-1:])
+check("...and the vote opens under the ledger id", APPLIED[-1]["id"] in VOTES)
 raises("a second finalize 409s instead of double-applying", 409,
        lambda: tr.finalize_trade_request(rid, tr.FinalizeBody(), TRC_HEAD))
 
@@ -456,8 +464,8 @@ check("the page is told why", tr._public_view(stored)["validation"]["release_pro
 tr._validate_trade = lambda trade, ctx: [] if LEGAL["value"] else [FakeCheck(False)]
 rel = tr.finalize_trade_request(rel["id"], tr.FinalizeBody(), TRC_HEAD)
 check("#transactions gets the release line",
-      TRADE_POSTS[-1] == f"Trade {rel['finalized']['trade_number']}:\nBOS receives: Andy Alpha\n\n"
-                         "PHX receives: Ben Bravo\n\nPHX releases: Ben Bravo", TRADE_POSTS[-1:])
+      TRADE_POSTS[-1] == f"Trade {rel['finalized']['trade_number']} · BOS ⇄ PHX\nBOS receives: Andy Alpha (PHX)\n"
+                         "PHX receives: Ben Bravo (BOS)\nPHX releases: Ben Bravo", TRADE_POSTS[-1:])
 
 print("\ntrade numbers reset each league year")
 LEAGUE_YEAR["value"] = "27-28"
@@ -467,9 +475,9 @@ tr.consent_trade_request(nxt["id"], BOS_OWNER)
 for who in (TRC_A, TRC_B, TRC_C):
     tr.ballot_trade_request(nxt["id"], tr.BallotBody(decision="approve", note="ok"), who)
 nxt = tr.finalize_trade_request(nxt["id"], tr.FinalizeBody(), TRC_HEAD)
-check("a new league year starts at 1", nxt["finalized"]["trade_number"] == 1 and TRADE_POSTS[-1].startswith("Trade 1:\n"))
+check("a new league year starts at 1", nxt["finalized"]["trade_number"] == 1 and TRADE_POSTS[-1].startswith("Trade 1 · "))
 check("a pick reads the league's way", tr.trc_notify._trade_asset(
-    {"type": "pick", "year": 2027, "round": 2, "orig": "ATL"}, {}) == "ATL 2027 2nd")
+    {"type": "pick", "year": 2027, "round": 2, "orig": "ATL"}, {}) == "ATL '27 2nd")
 
 n = len(ALERTS)
 tr.trc_notify.DISCORD_TRC_MIRROR_CHANNEL = "mirror-chan"

@@ -162,12 +162,41 @@ Each entry is posted as a **bare embed** — description and colour, no title,
 source label, author or timestamp. Plain text ran consecutive entries together
 and `#roster-log` is read as a checklist of separate things to enter, so the card
 is a *boundary*, not a header; anything added to it is content the source message
-didn't have. An image attachment is hung off the card as `image`, since a URL
+didn't have. A transaction embed is laid out as bold headline, deal, seasons,
+then the note (`_embed_text`). A two-way lists its seasons with no `$0` table
+(`_contract_breakdown`), and ballot ids stay in the ledger (`_plain_note`,
+same wording as the site's `nbn-data.js`). An image attachment is hung off the card as `image`, since a URL
 inside an embed description is only a link.
 
 Relayed text carries `allowed_mentions: {"parse": []}` — the team-role pings in
 nearly every `#fa-news` signing still *render*, they just don't notify twice.
 `tests/test_roster_log_relay.py` pins all of the above.
+
+## Trade votes (`routers/trade_votes.py`)
+
+A finalized trade posts to `#transactions` as a card: each asset on its own
+line with the team it came from, its rating and what is left on its deal, a "Who won?" count, and a
+button per team plus Even. Votes live in `trade-votes.json`, keyed by ledger
+id, with the trade as it stood that day, so later ratings never rewrite the card.
+
+- **One vote per member**, by linked Discord account or on `nbn.today/trades/`,
+  into the same record. Any member may vote, the trade's own teams included.
+  Voting closes after 7 days (`VOTE_DAYS`).
+- **Discord shows counts, the site shows names** (decided 2026-12-28).
+- A Discord click redraws the card in its reply; a site vote edits the post
+  (`discord_transport.edit`), using the message id saved on delivery.
+- **#roster-log's copy** has no votes, ratings or contracts. The relay drops the
+  italic tail of each line, so anything the committee must enter (a pick's
+  protection) belongs in the asset's name, never in `detail`.
+
+**Older trades.** Before the buttons the league voted by reacting with a team's
+logo. `import_trade_votes.py` reads those reactions once and saves them as votes
+(`via: "reaction"`): run it, read the report, then run it with `--apply`. Its
+docstring has the rules. A reaction from someone with no linked account only
+adds to the count (`unlinked`). Never stores a Discord id.
+
+`GET /api/trade-votes` is public; `PUT /api/trade-votes/{txn_id}` (`{choice}`)
+needs a member token. Pinned by `tests/test_trade_votes.py`.
 
 ## Front office notifications (`routers/fo_*.py`)
 

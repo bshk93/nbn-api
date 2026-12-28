@@ -257,6 +257,9 @@ def is_relayable(msg: dict, humans_only: bool) -> bool:
                for p in _parts(msg))
 
 
+_TRADE_SIDE = re.compile(r"^[A-Z]{3} (receives|releases)\b")
+
+
 def _delink(value: str) -> str:
     """`[Monte Morris](https://…)` → `Monte Morris`."""
     return re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", value or "").strip()
@@ -275,9 +278,16 @@ def _embed_text(embed: dict) -> str:
     gives a deal's shape (`2+1 PO · $30.0M`); the per-season figures and which
     years carry an option are what actually gets typed into the sheet, so a log
     that dropped them would send the reader back to the source message.
+
+    Layout only: the headline is bold, blank lines go, and the italic note
+    `build_embed` ends a description with moves below the contract.
     """
     title = (embed.get("title") or "").strip()
     desc = (embed.get("description") or "").strip()
+    note = ""
+    m = re.search(r"(?:^|\n\n)(\*[^*].*\*)$", desc, re.S)
+    if m:
+        desc, note = desc[:m.start()], m.group(1)
     lines = []
 
     head = title
@@ -286,12 +296,12 @@ def _embed_text(embed: dict) -> str:
         if f.get("name") == "Player":
             player = _delink(f.get("value", ""))
             break
-    if player and player.lower() not in f"{title}\n{desc}".lower():
+    if player and player.lower() not in f"{title}\n{desc}\n{note}".lower():
         head = f"{head} · {player}" if head else player
     if head:
-        lines.append(head)
+        lines.append(f"**{head}**")
     if desc:
-        lines.append(desc)
+        lines.append(re.sub(r"\n{2,}", "\n", desc))
 
     # The contract table, unchanged — it is already a code block, which is what
     # keeps its columns lined up. No label: under a signing headline, a column of
@@ -304,11 +314,21 @@ def _embed_text(embed: dict) -> str:
     # practice the overridden-checks warning on a forced transaction, which is
     # precisely the thing a log should not swallow.
     for f in embed.get("fields") or []:
-        if f.get("name") in ("Player", "Team", "Teams", "Year by year"):
+        # "Who won?" is the league's vote on a trade, nothing to enter.
+        if f.get("name") in ("Player", "Team", "Teams", "Year by year", "Who won?"):
+            continue
+        # A trade card (`trade_votes.card`): one asset to a line, to tick off.
+        # The italic tail is the rating and contract, there for the voters.
+        if _TRADE_SIDE.match(f.get("name") or ""):
+            lines.append(f"**{f['name']}**")
+            lines += [re.sub(r" · \*[^*]*\*$", "", ln) for ln in (f.get("value") or "").split("\n")]
             continue
         val = _delink(f.get("value", ""))
         if val:
             lines.append(f"{f.get('name', '')}: {val}".strip(": "))
+
+    if note:
+        lines.append(note)
 
     return "\n".join(lines).strip()
 

@@ -160,6 +160,8 @@ def _contract_str(contract: dict) -> str:
     else:
         yrs = f"{base}+" + "+".join(extras)
 
+    if (contract or {}).get("type") == "two-way":
+        yrs += " · two-way"      # feed-types.js's wording for the same deal
     total = sum(_dollars(a) for _, a, _ in deal)
     return f"{yrs} · ${total / 1e6:.1f}M" if total else yrs
 
@@ -171,6 +173,12 @@ def _contract_breakdown(contract: dict) -> str:
     deal, trailing = _contract_parts(contract)
     if not deal and not trailing:
         return ""
+    if deal and contract.get("type") == "two-way" and not any(_dollars(a) for _, a, _ in deal):
+        # A two-way has no salary, so a table of it is a column of $0. The
+        # seasons are all there is to say.
+        line = ", ".join(y + (f" ({TAG_WORDS[tag]})" if tag in TAG_WORDS else "")
+                         for y, _, tag in deal)
+        return line + (f", then {trailing[1]} hold in {trailing[0]}" if trailing else "")
     rows = [(y, f"${_dollars(a):,}", TAG_WORDS.get(tag, "")) for y, a, tag in deal]
     if trailing:
         y, kind, amt = trailing
@@ -182,6 +190,27 @@ def _contract_breakdown(contract: dict) -> str:
         f"{y}  {amt:>{w}}" + (f"   {lbl}" if lbl else "") for y, amt, lbl in rows
     )
     return f"```\n{body}\n```"
+
+
+def _plain_note(text: Optional[str]) -> str:
+    """A ledger description without the system's own ids ("FA round ffa-611a67 —
+    offer #249 won the ballot"), which a reader can't look up. The ledger keeps
+    the original. Mirrors `publicNote` in nbn-today's `nbn-data.js`."""
+    s = (text or "").strip()
+    if re.fullmatch(r"FA round ffa-\w+ — offer #\d+ won the ballot", s):
+        return "Won the free-agent ballot"
+    if re.fullmatch(r"FA round ffa-\w+ — the qualifying offer won the ballot", s):
+        return "The qualifying offer won the free-agent ballot"
+    m = re.fullmatch(r"Released before trade [0-9a-f]{12,}(?: \((Trade \d+)\))?", s)
+    if m:
+        return f"Released before {m[1] or 'a trade'}"
+    m = re.fullmatch(r"Released to make room for signing [0-9a-f]{12,}(?: (\(.*\)))?", s)
+    if m:
+        keep = m[1] if m[1] and not m[1].startswith("(FA round ") else ""
+        return f"Released to make room for a signing {keep}".strip()
+    s = re.sub(r" \([0-9a-f]{12,}\)", "", s)
+    s = re.sub(r" \(FA round ffa-\w+, offer #\d+\)", "", s)
+    return re.sub(r"\b(signing|trade|release) [0-9a-f]{12,}\b", r"the \1", s)
 
 
 def _method_str(details: dict) -> str:
@@ -455,8 +484,9 @@ def build_embed(txn: dict, forced_checks: Optional[list[str]] = None,
             fields.append({"name": "Year by year", "value": breakdown, "inline": False})
 
     description = _describe(txn, bios)
-    if txn.get("description"):
-        description += f"\n\n*{txn['description']}*"
+    note = _plain_note(txn.get("description"))
+    if note:
+        description += f"\n\n*{note}*"
 
     # A forced transaction overrode a rulebook check that failed. That is already
     # in the ledger as _forced_checks and visible on /transactions; saying it here
