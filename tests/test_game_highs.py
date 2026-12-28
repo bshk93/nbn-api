@@ -124,6 +124,26 @@ out = gh.get_game_highs(type="all", season="", team="den", active=True, stat="P"
 check("team is case-insensitive and active applies",
       {r["slug"] for r in out["board"]["rows"]} == {"jokic-nikola"})
 
+
+class LockedDict(dict):
+    """Records whether the lock was held each time the cache is walked or filled."""
+    held: list[bool] = []
+
+    def values(self):
+        self.held.append(gh._game_highs_lock.locked())
+        return super().values()
+
+    def __setitem__(self, k, v):
+        self.held.append(gh._game_highs_lock.locked())
+        super().__setitem__(k, v)
+
+
+gh._responses = LockedDict()
+gh.get_game_highs(type="all", season="", team="", active=False, stat="P", limit=7)
+check("the response cache is only walked and filled under the lock",
+      len(LockedDict.held) == 2 and all(LockedDict.held))
+check("the lock is released afterwards", not gh._game_highs_lock.locked())
+
 print()
 if FAILS:
     print(f"{len(FAILS)} FAILED")

@@ -400,8 +400,11 @@ def get_game_highs(
     payload = game_highs_payload(index, gametype=type, season=season, team=team,
                                  slugs=slugs, stat=stat, limit=limit)
     # Bounded by rows as well as entries: NBNTV Classics asks for 500 at a time.
-    cached_rows = sum(len(p["board"]["rows"]) for p in _responses.values() if p.get("board"))
-    if len(_responses) > 128 or cached_rows > 6000:
-        _responses.clear()
-    _responses[key] = payload
+    # Locked: requests run in threads, and adding a key while another request is
+    # counting the rows raises "dictionary changed size during iteration".
+    with _game_highs_lock:
+        cached_rows = sum(len(p["board"]["rows"]) for p in _responses.values() if p.get("board"))
+        if len(_responses) > 128 or cached_rows > 6000:
+            _responses.clear()
+        _responses[key] = payload
     return payload
