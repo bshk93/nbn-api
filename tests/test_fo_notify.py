@@ -333,6 +333,44 @@ fo_hooks.trade_proposed({})
 check("a broken hook doesn't raise", True)
 clear()
 
+print("rotation left behind")
+from routers import coaching_settings as cs, inbox, players
+ROSTER, INBOX, READ = {"SAS": ["b", "new"]}, [], []
+SAVED = {"SAS": {"minutes": {"PG": {"slug": "doe-john", "minutes": 32}, "SG": {"slug": "b", "minutes": 30},
+                             "6": {"slug": "c", "minutes": 0}, "7": {"slug": "d", "minutes": 12}}}}
+cs._roster_slugs, cs.load_coaching_settings = lambda t: ROSTER.get(t, []), lambda: SAVED
+inbox.notify_role = lambda role, text, **k: INBOX.append((role, text, k))
+inbox.mark_read_where = lambda match, **k: READ.append(match({"ref": "rotation:SAS"}))
+
+
+def leave(removals):
+    fo_hooks.left_roster(removals)
+    work, fo._later[:] = list(fo._later), []
+    for fn in work:
+        fn()
+
+
+leave({"SAS": {"doe-john"}, "LAL": {"z"}})
+got = [i for _, i in fo._pending()]
+check("the team is told once, on by default", [(i["team"], i["event"]) for i in got] == [("SAS", "rotation_gap")], got)
+body = got[0]["msg"]["body"]
+check("names him, his slot, and anyone else missing", "John Doe" in body and "starting PG, 32" in body and "**d** (bench" in body, body)
+check("a player set for no minutes isn't missed", "**c**" not in body, body)
+check("the inbox hears it too", len(INBOX) == 1 and INBOX[0][0] == "sas", INBOX)
+leave({"SAS": {"d"}})
+check("a second departure replaces the waiting notice", len(fo._pending()) == 1)
+fo_hooks.rotation_saved("SAS")
+check("saving a rotation drops it and reads the inbox copy", fo._pending() == [] and READ[-1] is True)
+leave({"SAS": {"c"}})
+leave({"SAS": {"someone-else"}})
+check("someone outside the rotation says nothing", fo._pending() == [])
+ROSTER["SAS"] = ["doe-john", "b", "d"]
+leave({"SAS": {"doe-john"}})
+check("an undone transaction says nothing", fo._pending() == [])
+players._scrub_trading_block({"SAS": set()}, {})
+check("an empty removal queues nothing", fo._later == [])
+clear()
+
 print("daily jobs")
 rp = fo_jobs.roster_problems
 check("in season over 15", rp({"roster": 16, "two_way": 2}, in_season=True, days_to_opening=None))

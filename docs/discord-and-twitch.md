@@ -176,6 +176,11 @@ Rules that must hold:
   in it limits threads to them and holds the daily trade block inbox nudge.
 - **`fo-channels.json` holds the thread ids.** Lose it and every team gets a
   second thread.
+- **`rotation_gap` is said when a player leaves, the `lineup` job on game day.**
+  `players._scrub_trading_block` is the one place every roster removal passes,
+  so it calls `fo_hooks.left_roster`; the check runs on the ticker thread after
+  the transaction lets go of `_txn_lock`, so an undone one says nothing. It goes
+  to the inbox too, and saving coaching settings clears both.
 - **Opting in never posts a backlog.** The first look only takes a baseline.
 - **Being in the thread isn't permission to click.** The Discord account must be
   linked to a member who holds that team's role, and the click acts for that

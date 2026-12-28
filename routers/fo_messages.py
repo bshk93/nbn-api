@@ -197,6 +197,18 @@ def lineup_problems(team: str, game: dict, problems: list[str]) -> dict:
                f"/teams/{team}/#coaching", "Open coaching settings")
 
 
+def rotation_gap(team: str, gone: list[tuple[str, str, int]]) -> dict:
+    """`gone` is (name, slot, minutes) for each player in the saved rotation
+    who isn't on the roster. A starter's slot is his position."""
+    lines = [f"**{name}** ({f'starting {slot}' if slot in STARTING_SLOTS else 'bench'}, {minutes} minutes)"
+             for name, slot, minutes in gone]
+    body = f"No longer on your roster, but still in your saved rotation:\n{bullets(lines)}\n"
+    if any(slot in STARTING_SLOTS for _, slot, _ in gone):
+        body += "Until you save a new one, the site shows your best available player in the open starting spot. "
+    return msg("Your rotation needs an update", body + "Set new minutes so the streamer has a full lineup to enter.",
+               f"/teams/{team}/#coaching", "Open coaching settings")
+
+
 def game_live(team: str, away: str, home: str, stream_url: str) -> dict:
     g = {"away_team": away, "home_team": home}
     return msg("NBN is live", f"Your game {matchup(team, g)} is on tonight's stream.", stream_url, "Watch")
@@ -293,6 +305,7 @@ GROUPS = [
 ]
 
 LEVELS = ("off", "post", "ping")
+STARTING_SLOTS = ("PG", "SG", "SF", "PF", "C")
 
 _GAME = {"date": "2027-01-05", "time_et": "8:00p"}
 
@@ -331,6 +344,8 @@ _EVENTS = [
     ("fa_holds", "deadlines", "Free agent holds expiring", lambda t: fa_holds_due(t, 7, ["Sample Player"])),
     ("roster_limit", "deadlines", "Roster limits",
      lambda t: roster_limit(t, ["16 players on the roster. The most allowed is 15."])),
+    ("rotation_gap", "deadlines", "Rotation player left your team",
+     lambda t: rotation_gap(t, [("Sample Player", "PG", 32)])),
     ("trade_deadline", "deadlines", "Trade deadline", lambda t: trade_deadline(3, "2027-02-04")),
 
     ("trade_updates", "replies", "Trade updates",

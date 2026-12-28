@@ -698,11 +698,13 @@ def _compute_starting_five(players: list[dict]) -> list[dict | None]:
     return best or [None] * len(DEPTH_SLOTS)
 
 
-def _rotation_five(players: list[dict], rotation: dict | None) -> list[dict | None] | None:
+def _rotation_five(players: list[dict], rotation: dict | None,
+                   fillers: list[dict] = ()) -> list[dict | None] | None:
     """The team's own starting five from its saved rotation (`{slot: slug}`),
     or None when that names no starter among `players`. Port of rotationFive in
     teams/lineup.js: positions are not checked -- where a player starts is the
-    team's call."""
+    team's call. A slot whose saved starter has left the roster goes to the best
+    of `fillers` at that position, and stays None only when none is eligible."""
     if not rotation:
         return None
     by_slug = {p["slug"]: p for p in players}
@@ -715,7 +717,17 @@ def _rotation_five(players: list[dict], rotation: dict | None) -> list[dict | No
             continue
         used.add(p["slug"])
         five.append(p)
-    return five if any(five) else None
+    if not any(five):
+        return None
+    open_slots = [slot for slot, p in zip(DEPTH_SLOTS, five) if p is None]
+    if not open_slots:
+        return five
+    fill = _compute_starting_five([
+        {"ovr": p.get("ovr"), "player": p,
+         "pos_list": [pos for pos in p.get("pos_list") or [] if pos in open_slots],
+         "primary": p.get("primary") or ((p.get("pos_list") or [None])[0])}
+        for p in fillers if p["slug"] not in used])
+    return [p or (f["player"] if f else None) for p, f in zip(five, fill)]
 
 
 def _team_rotation(team: str) -> dict | None:
@@ -732,10 +744,11 @@ def _starting_five(team: str, players: list[dict]) -> tuple[list[dict | None], b
     team page do (standard and two-way contracts are both eligible there), else
     the computed five over standard contracts only."""
     pool = [p for p in players if p["type"] in ("player", "two-way")]
-    five = _rotation_five(pool, _team_rotation(team))
+    standard = [p for p in players if p["type"] == "player"]
+    five = _rotation_five(pool, _team_rotation(team), standard)
     if five is not None:
         return five, True
-    return _compute_starting_five([p for p in players if p["type"] == "player"]), False
+    return _compute_starting_five(standard), False
 
 
 def _roster_augmented(team: str, bios: dict | None = None, ovr_history: dict | None = None) -> list[dict]:

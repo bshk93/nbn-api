@@ -152,6 +152,55 @@ def entered_in_2k(team: str, what: str, by: Optional[str]) -> None:
 
 
 @_safe
+def left_roster(removals: dict[str, set[str]]) -> None:
+    """Players came off these teams' rosters: {team: {slug, ...}}. Checked on
+    the notifier's thread once the transaction is done, so one that was undone
+    says nothing."""
+    removals = {team: set(slugs) for team, slugs in removals.items() if slugs}
+    if removals:
+        fo_notify.later(lambda: _rotation_gaps(removals))
+
+
+def rotation_gone(settings: Optional[dict], roster: set) -> list[tuple[str, str, int]]:
+    """(slug, slot, minutes) for each player the saved rotation uses who isn't on the roster."""
+    out = []
+    for slot, row in ((settings or {}).get("minutes") or {}).items():
+        slug, minutes = row.get("slug"), int(row.get("minutes") or 0)
+        if slug and slug not in roster and (minutes > 0 or slot in m.STARTING_SLOTS):
+            out.append((slug, slot, minutes))
+    return out
+
+
+def _rotation_gaps(removals: dict[str, set[str]]) -> None:
+    from . import inbox
+    from .coaching_settings import _roster_slugs, load_coaching_settings
+    from .constants import _txn_lock
+    with _txn_lock:
+        rosters = {team: set(_roster_slugs(team)) for team in removals}
+    settings = load_coaching_settings()
+    for team, left in removals.items():
+        gone = rotation_gone(settings.get(team), rosters[team])
+        if not left & {slug for slug, _, _ in gone}:
+            continue
+        rotation_saved(team)   # this one names everybody missing, so it replaces any before it
+        named = [(_name(slug), slot, minutes) for slug, slot, minutes in gone]
+        fo_notify.emit(team, "rotation_gap", m.rotation_gap(team, named), ref=f"rotation:{team}")
+        names = ", ".join(name for name, _, _ in named)
+        inbox.notify_role(team.lower(), f"{names} {'is' if len(named) == 1 else 'are'} still in {team}'s saved "
+                          f"rotation but no longer on the roster. Set new minutes.",
+                          link=f"/teams/{team}/#coaching", kind="games", ref=f"rotation:{team}")
+
+
+@_safe
+def rotation_saved(team: str) -> None:
+    """A new rotation answers the notice, in the thread's queue and in the inbox."""
+    from . import inbox
+    ref = f"rotation:{team}"
+    fo_notify.drop(ref, team)
+    inbox.mark_read_where(lambda it: it.get("ref") == ref)
+
+
+@_safe
 def stream_live(games: list, stream_url: str) -> None:
     for away, home in games:
         for team in (away, home):
