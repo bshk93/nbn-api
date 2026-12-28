@@ -1,6 +1,7 @@
 """Clicks on the buttons under a front office notification.
 
-`custom_id` is `fo:{action}:{TEAM}:{trade id or player}`. Being in the
+`custom_id` is `fo:{action}:{TEAM}:{trade id or player}`, with `:{version}` after
+a trade id once its terms have changed. Being in the
 thread is not permission: the clicker's Discord must be linked to a member who
 holds that team's role. Even then the click acts **for that one team only**, so
 someone in two front offices, or an admin, can't consent for a team whose
@@ -58,25 +59,35 @@ def _trade(request_id: str) -> dict:
     return store["items"][tr._find(store, request_id)]
 
 
-def _trade_ids(team: str, request_id: str) -> set[str]:
-    return {f"fo:{a}:{team}:{request_id}" for a in ("consent", "decline")}
+def _trade_ids(team: str, target: str) -> set[str]:
+    return {f"fo:{a}:{team}:{target}" for a in ("consent", "decline")}
 
 
-def _consent(payload: dict, info: dict, team: str, request_id: str) -> dict:
+OLD_TERMS = ("The terms have changed since this message, so its buttons no longer work. "
+             "Use the newer message or the trade's page.")
+
+
+def _consent(payload: dict, info: dict, team: str, target: str) -> dict:
     from . import trade_requests as tr
-    item, ids = _trade(request_id), _trade_ids(team, request_id)
+    request_id, _, seen = target.partition(":")
+    item, ids = _trade(request_id), _trade_ids(team, target)
+    if int(seen or 1) != tr.version(item):
+        return _update(payload, OLD_TERMS, ids)
     mine = (item.get("consents") or {}).get(team) or {}
     if mine.get("consented"):
         return _update(payload, f"{mine.get('by')} already gave {team}'s consent.", ids)
     if item["status"] != "awaiting_consent":
         return _update(payload, "This trade is no longer waiting for consent.", ids)
-    tr.consent_trade_request(request_id, info)
+    tr.consent_trade_request(request_id, info, version=int(seen or 1))
     return _update(payload, f"{info['name']} gave {team}'s consent.", ids)
 
 
-def _decline(payload: dict, info: dict, team: str, request_id: str) -> dict:
+def _decline(payload: dict, info: dict, team: str, target: str) -> dict:
     from . import trade_requests as tr
-    item, ids = _trade(request_id), _trade_ids(team, request_id)
+    request_id, _, seen = target.partition(":")
+    item, ids = _trade(request_id), _trade_ids(team, target)
+    if int(seen or 1) != tr.version(item):
+        return _update(payload, OLD_TERMS, ids)
     if item["status"] != "awaiting_consent":
         return _update(payload, "This trade is no longer waiting for consent, so it can't be declined here. "
                                 "Use the trade's page.", ids)

@@ -143,11 +143,10 @@ def terms_changed(p: dict, info: dict) -> Optional[dict]:
     again = any(item["extension"].get(k) != new[k] for k in _CONSENTED_TERMS)
 
     def change(it):
-        it["extension"] = new
         if again:
-            it["status"] = "awaiting_consent"
-            it["consents"] = {t: {"consented": False, "by": None, "at": None} for t in it["parties"]}
-            _history(it, info, "extension_changed")
+            tr.new_version(it)
+            _history(it, info, "extension_changed", version=tr.version(it))
+        it["extension"] = new
     item = _set_request(item["id"], change)
     return item if again else None
 

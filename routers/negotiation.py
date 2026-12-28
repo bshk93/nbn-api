@@ -1,5 +1,5 @@
-"""Negotiation threads: one chat per FA offer and per extension proposal —
-see nbn-today/docs/negotiation-threads-spec.md.
+"""Negotiation threads: one chat per FA offer, per extension proposal and per
+proposed trade — see nbn-today/docs/negotiation-threads-spec.md.
 
 A thread is the offer's own story told in order: the events its record already
 holds (submitted, sent back with the agent's note, resubmitted with new terms,
@@ -10,14 +10,17 @@ the offer. Only the messages are new data, and they live on the record too
 
 Three rules hold the design together:
 
-* **A message never changes terms.** A counter is a remand; agreed terms are a
-  resubmit or the head's amend. The chat is the context around the versions.
+* **A message never changes terms.** A counter is a remand (on a trade, its own
+  button); agreed terms are a resubmit or the head's amend. The chat is the context around the versions.
 * **The parties are the people the offer already involves**: the team's front
   office, the agent holding the player, the head (and admin), and once the
   player is advanced, the assigned sub-committee. All of them read and post
   (owner's call, 2026-12-21: voters may ask the team questions). Nobody else
   learns a thread exists, unless the head publishes it after the decision.
-* **No Discord.** Negotiation is private; the inbox is the only notice.
+  A trade's thread is its teams' alone: the TRC, its head and admins never read
+  it, and nobody can hide or publish anything in it (ruled 2026-12-28).
+* **No public Discord.** Negotiation is private: notices go to the inbox and the
+  team's own front office thread, and never quote a message.
 
 Every path is under `/api/fa/` for one reason: the session cookie is honoured
 there (`auth._cookie_accepted`), so a member signed in anywhere on the site can
@@ -38,20 +41,21 @@ from . import fo_hooks
 from . import free_agency as fa
 from . import inbox
 from . import poext
+from . import trade_requests as tr
+from . import trc_notify
 from .auth import get_token_info, has_role, load_members
 from .constants import THREAD_READS_FILE
 from .storage import _load_json, _save_json, log_write
 
 router = APIRouter()
 
-KINDS = ("offer", "extension")
 MAX_TEXT = 2000
 # A closed thread stays on the Negotiations list this long, so a team sees how
 # it ended; after that it is only reachable from its offer.
 CLOSED_LIST_DAYS = 30
 
 
-# ── the two adapters ──────────────────────────────────────────────────────────
+# ── the adapters ──────────────────────────────────────────────────────────────────
 #
 # Everything kind-specific is here: where a record lives, who is a party to it,
 # whether it still takes messages, and what its player-level events are. The
@@ -76,6 +80,27 @@ class _Kind:
     def title(self, rec: dict) -> str: ...
     def terms(self, version: dict) -> dict: ...
     def is_head(self, info: dict) -> bool: ...
+
+    def teams(self, rec: dict) -> list[str]:
+        return [rec["team"]]
+
+    def is_open(self, rec: dict) -> bool:
+        """Messages are taken while the offer is in play: submitted or sent back,
+        not yet decided. A voided offer can be restored, and then it opens again."""
+        return rec.get("archived_at") is None and rec["status"] in ("submitted", "returned")
+
+    def url(self, rec: dict) -> str:
+        return f"{self.link}?thread={self.name}:{rec['id']}"
+
+    def record_events(self, rec: dict) -> list[dict]:
+        return _record_events(self, rec)
+
+    def detail(self, rec: dict, items: list[dict]) -> None:
+        """Add what only the open thread shows, and a list of threads doesn't."""
+
+    def signature(self, info: dict, rec: dict) -> dict:
+        """What a message records about its author beyond name and role."""
+        return {}
 
     def role(self, info: dict, rec: dict, ctx: dict) -> Optional[str]:
         return _role_by(info, rec, is_head=self.is_head(info), agent=self.agent(rec, ctx),
@@ -240,9 +265,139 @@ class _Proposals(_Kind):
         return out
 
 
+def _micro(at: str) -> str:
+    """A trade's timestamps are whole seconds ending in Z, and a message's are
+    not. Written the same way, the two sort together as text."""
+    return at.replace("Z", ".000000+00:00")
+
+
+class _Trades(_Kind):
+    """A proposed trade: the teams in it, and nobody else. No agent, no
+    committee and no head, so there is nobody to hide or publish anything."""
+    name = "trade"
+    head_role = ""
+    committee_role = ""
+
+    # history action -> (event type, text). Ballots are left out: the page
+    # already lists the votes.
+    _EVENTS = {
+        "created": ("submitted", "Proposed the trade"),
+        "countered": ("resubmitted", "Countered"),
+        "extension_changed": ("resubmitted", "Changed the terms of the extension"),
+        "all_consented": ("advanced", "Every team has consented"),
+        "extension_agreed": ("result", "The player agreed to the extension"),
+        "extension_reopened": ("unlocked", "The extension's decision was reopened"),
+        "reopened": ("restored", "The trade is open again"),
+        "ready_to_finalize": ("result", "The TRC approved the trade"),
+        "finalized": ("result", "The trade is done"),
+    }
+
+    @property
+    def lock(self):
+        return tr._trc_lock
+
+    def ctx(self):
+        return {"records": tr._load_store()["items"]}
+
+    def save(self, records):
+        tr._save_store({**tr._load_store(), "items": records})
+
+    def role(self, info, rec, ctx):
+        return "team" if tr._is_party(info, rec) else None
+
+    def agent(self, rec, ctx):
+        return None
+
+    def committee(self, rec, ctx):
+        return []
+
+    def player_events(self, rec, ctx):
+        return []
+
+    def title(self, rec):
+        return trc_notify.trade_name(rec)
+
+    def teams(self, rec):
+        return rec["parties"]
+
+    def is_open(self, rec):
+        return rec["status"] not in tr._TERMINAL_STATUSES
+
+    def url(self, rec):
+        return trc_notify.trade_path(rec) + "#chat"
+
+    def signature(self, info, rec):
+        return {"teams": [p for p in rec["parties"] if has_role(info, p.lower())]}
+
+    def record_events(self, rec):
+        out = []
+        for h in rec["history"]:
+            action = h["action"]
+            item = {"at": _micro(h["at"]), "by": h["by"]}
+            if action == "consented":
+                item |= {"type": "claimed", "text": f"Consented for {h['team']}"}
+            elif action in ("withdrawn", "rejected"):
+                why = (h.get("reason") or "").strip()
+                item |= {"type": "voided", "text": ("Withdrew the trade" if action == "withdrawn" else
+                                                    "The TRC rejected the trade") + (f": {why}" if why else "")}
+            elif action in self._EVENTS:
+                kind, text = self._EVENTS[action]
+                item |= {"type": kind, "text": text}
+            else:
+                continue
+            if action in ("created", "countered", "extension_changed"):
+                item["version"] = h.get("version") or 1
+            out.append(item)
+        return out
+
+    def detail(self, rec, items):
+        """The deal at each version, and what a counter moved."""
+        deals = {v["version"]: v for v in rec.get("versions") or []}
+        deals[tr.version(rec)] = {"trade": rec["trade"], "extension": rec.get("extension")}
+        bios = trc_notify.load_player_bios()
+        for i in items:
+            deal, before = deals.get(i.get("version")), deals.get((i.get("version") or 1) - 1)
+            if not deal:
+                continue
+            i["deal"] = _deal_lines(deal, bios)
+            if before:
+                i["changes"] = _deal_changes(before, deal, bios)
+
+
+def _deal_legs(deal: dict, bios: dict) -> dict[tuple, str]:
+    """(from, to, asset) -> how the asset reads."""
+    return {(t["from_team"], t["to_team"], tr.asset_key(a)): trc_notify._trade_asset(a, bios)
+            for t in deal["trade"]["transfers"] for a in t["assets"]}
+
+
+def _deal_lines(deal: dict, bios: dict) -> list[str]:
+    legs: dict[tuple, list[str]] = {}
+    for (frm, to, _), text in _deal_legs(deal, bios).items():
+        legs.setdefault((frm, to), []).append(text)
+    out = [f"{frm} → {to}: {', '.join(names)}" for (frm, to), names in legs.items()]
+    out += [f"{team} releases: {', '.join(trc_notify._player_name(s, bios) or s for s in slugs)}"
+            for team, slugs in trc_notify._releases(deal).items()]
+    if deal.get("extension"):
+        out.append(trc_notify.extension_line(deal).replace("**", ""))
+    return out
+
+
+def _deal_changes(old: dict, new: dict, bios: dict) -> list[dict]:
+    """What is in one version and not the other: `{sign, text}` lines."""
+    was, now = _deal_legs(old, bios), _deal_legs(new, bios)
+    out = [{"sign": "-", "text": f"{k[0]} → {k[1]}: {text}"} for k, text in was.items() if k not in now]
+    out += [{"sign": "+", "text": f"{k[0]} → {k[1]}: {text}"} for k, text in now.items() if k not in was]
+    # Releases and extension terms are whole lines, so they compare as lines.
+    rest = [[line for line in _deal_lines(d, bios) if " → " not in line] for d in (old, new)]
+    out += [{"sign": "-", "text": line} for line in rest[0] if line not in rest[1]]
+    out += [{"sign": "+", "text": line} for line in rest[1] if line not in rest[0]]
+    return out or [{"sign": "", "text": "Same players and picks. The cap exceptions or signing terms changed."}]
+
+
 OFFERS = _Offers()
 PROPOSALS = _Proposals()
-_ADAPTERS: dict[str, _Kind] = {"offer": OFFERS, "extension": PROPOSALS}
+TRADES = _Trades()
+_ADAPTERS: dict[str, _Kind] = {"offer": OFFERS, "extension": PROPOSALS, "trade": TRADES}
 
 
 def _adapter(kind: str) -> _Kind:
@@ -317,6 +472,8 @@ def _record_events(ad: _Kind, rec: dict) -> list[dict]:
 def _message_item(m: dict, show_hidden: bool) -> dict:
     item = {"type": "message", "id": m["id"], "at": m["at"], "by": m["by"],
             "role": m.get("role"), "text": m["text"]}
+    if m.get("teams"):
+        item["teams"] = m["teams"]
     if m.get("hidden"):
         item["hidden"] = True
         if not show_hidden:
@@ -325,27 +482,21 @@ def _message_item(m: dict, show_hidden: bool) -> dict:
 
 
 def _timeline(ad: _Kind, rec: dict, ctx: dict, show_hidden: bool) -> list[dict]:
-    items = _record_events(ad, rec) + ad.player_events(rec, ctx)
+    items = ad.record_events(rec) + ad.player_events(rec, ctx)
     items += [_message_item(m, show_hidden) for m in rec.get("messages") or []]
     return sorted(items, key=lambda i: i["at"] or "")
 
 
-def _is_open(rec: dict) -> bool:
-    """Messages are taken while the offer is in play: submitted or sent back,
-    not yet decided. A voided offer can be restored, and then it opens again."""
-    return rec.get("archived_at") is None and rec["status"] in ("submitted", "returned")
-
-
-def _still_contested(rec: dict, ctx: dict) -> bool:
+def _still_contested(ad: _Kind, rec: dict, ctx: dict) -> bool:
     """A voided bid whose player hasn't been decided while another bid on them
     is still in play. Its terms would tell that team what it is up against."""
     return rec.get("archived_at") is None and any(
-        r["player"] == rec["player"] and r["id"] != rec["id"] and _is_open(r)
+        r["player"] == rec["player"] and r["id"] != rec["id"] and ad.is_open(r)
         for r in ctx["records"])
 
 
-def _is_public(rec: dict, ctx: dict) -> bool:
-    return bool(rec.get("published")) and not _is_open(rec) and not _still_contested(rec, ctx)
+def _is_public(ad: _Kind, rec: dict, ctx: dict) -> bool:
+    return bool(rec.get("published")) and not ad.is_open(rec) and not _still_contested(ad, rec, ctx)
 
 
 # ── read marks ────────────────────────────────────────────────────────────────
@@ -395,7 +546,7 @@ def _find(ad: _Kind, rec_id: str) -> tuple[dict, int, dict]:
 
 
 def _is_kind_head(ad: _Kind, info: dict) -> bool:
-    return has_role(info, ad.head_role) or has_role(info, "admin")
+    return bool(ad.head_role) and (has_role(info, ad.head_role) or has_role(info, "admin"))
 
 
 def _require_party(ad: _Kind, info: Optional[dict], rec: dict, ctx: dict) -> Optional[str]:
@@ -410,17 +561,17 @@ def _require_party(ad: _Kind, info: Optional[dict], rec: dict, ctx: dict) -> Opt
 # ── notices ───────────────────────────────────────────────────────────────────
 
 def _recipients(ad: _Kind, rec: dict, ctx: dict, author: str) -> set[str]:
-    """Who hears about a new message: the team's front office, the agent, and
+    """Who hears about a new message: the front office of each team in it, the agent, and
     the committee once it has the player. The head hears only while no agent
     holds the player, so a team's message to nobody still reaches someone,
     without the head getting every line of every negotiation."""
     members = load_members()
-    team_role = rec["team"].lower()
-    out = {n for n, m in members.items() if team_role in (m.get("roles") or [])}
+    team_roles = {t.lower() for t in ad.teams(rec)}
+    out = {n for n, m in members.items() if team_roles & set(m.get("roles") or [])}
     agent = ad.agent(rec, ctx)
     if agent:
         out.add(agent)
-    else:
+    elif ad.head_role:
         out |= {n for n, m in members.items() if ad.head_role in (m.get("roles") or [])}
     out |= set(ad.committee(rec, ctx))
     out.discard(author)
@@ -430,12 +581,13 @@ def _recipients(ad: _Kind, rec: dict, ctx: dict, author: str) -> set[str]:
 def _notify(ad: _Kind, rec: dict, ctx: dict, author: str):
     title = ad.title(rec)
     ref = f"thread:{_key(ad.name, rec['id'])}"
-    link = f"{ad.link}?thread={ad.name}:{rec['id']}"
+    link = ad.url(rec)
     for name in _recipients(ad, rec, ctx, author):
         inbox.notify_member(
             name, f"{author} wrote in the {title} thread", link=link, ref=ref,
             stack=lambda n, t=title: f"{n} new messages in the {t} thread")
-    fo_hooks.negotiation(rec["team"], title, author, link, ref)
+    for team in ad.teams(rec):
+        fo_hooks.negotiation(team, title, author, link, ref)
 
 
 # ── endpoints ─────────────────────────────────────────────────────────────────
@@ -449,14 +601,15 @@ def _thread_payload(ad: _Kind, rec: dict, ctx: dict, info: Optional[dict],
     name = (info or {}).get("name")
     head = bool(info) and _is_kind_head(ad, info)
     items = _timeline(ad, rec, ctx, show_hidden=head)
+    ad.detail(rec, items)
     last_read = _load_reads().get(name, {}).get(_key(ad.name, rec["id"])) if name else None
     return {
         "kind": ad.name, "id": rec["id"], "number": rec.get("number"),
-        "player": rec["player"], "team": rec["team"], "status": rec["status"],
-        "title": ad.title(rec), "open": _is_open(rec),
-        "can_post": role is not None and _is_open(rec),
+        "player": rec.get("player"), "team": rec.get("team"), "teams": ad.teams(rec), "status": rec["status"],
+        "title": ad.title(rec), "open": ad.is_open(rec),
+        "can_post": role is not None and ad.is_open(rec),
         "can_moderate": head,
-        "can_publish": head and not _is_open(rec) and not _still_contested(rec, ctx),
+        "can_publish": head and not ad.is_open(rec) and not _still_contested(ad, rec, ctx),
         "published": rec.get("published"),
         "my_role": role, "last_read": last_read,
         "unread": _unread(items, name, last_read) if name else 0,
@@ -472,7 +625,7 @@ def get_thread(kind: str, rec_id: str, info: Optional[dict] = Depends(_optional_
     ad = _adapter(kind)
     ctx, _, rec = _find(ad, rec_id)
     role = ad.role(info, rec, ctx) if info else None
-    if role is None and not _is_public(rec, ctx):
+    if role is None and not _is_public(ad, rec, ctx):
         raise HTTPException(404, "Thread not found")
     return _thread_payload(ad, rec, ctx, info, role)
 
@@ -488,10 +641,10 @@ def post_message(kind: str, rec_id: str, body: MessageIn, info: dict = Depends(g
     with ad.lock:
         ctx, idx, rec = _find(ad, rec_id)
         role = _require_party(ad, info, rec, ctx)
-        if not _is_open(rec):
+        if not ad.is_open(rec):
             raise HTTPException(409, "This negotiation is over, so the thread is closed")
         msg = {"id": secrets.token_hex(4), "at": fa._now(), "by": info["name"],
-               "role": role, "text": text}
+               "role": role, "text": text, **ad.signature(info, rec)}
         rec.setdefault("messages", []).append(msg)
         ad.save(ctx["records"])
     _mark_read(info["name"], ad.name, rec_id, msg["at"])
@@ -520,7 +673,8 @@ def hide_message(kind: str, rec_id: str, msg_id: str, hidden: bool = True,
     and marked, never deleted; nobody can edit or delete their own."""
     ad = _adapter(kind)
     if not _is_kind_head(ad, info):
-        raise HTTPException(403, f"'{ad.head_role}' role required")
+        raise HTTPException(403, f"'{ad.head_role}' role required" if ad.head_role
+                            else "Nobody moderates or publishes a trade's thread")
     with ad.lock:
         ctx, idx, rec = _find(ad, rec_id)
         msg = next((m for m in rec.get("messages") or [] if m["id"] == msg_id), None)
@@ -544,14 +698,15 @@ def publish_thread(kind: str, rec_id: str, published: bool = True,
     hidden."""
     ad = _adapter(kind)
     if not _is_kind_head(ad, info):
-        raise HTTPException(403, f"'{ad.head_role}' role required")
+        raise HTTPException(403, f"'{ad.head_role}' role required" if ad.head_role
+                            else "Nobody moderates or publishes a trade's thread")
     with ad.lock:
         ctx, idx, rec = _find(ad, rec_id)
-        if published and _is_open(rec):
+        if published and ad.is_open(rec):
             raise HTTPException(409, "Publish a thread once the negotiation is over")
         if published and rec.get("awaiting_trade"):
             raise HTTPException(409, "This extension is waiting on its trade. Publish once the trade is done.")
-        if published and _still_contested(rec, ctx):
+        if published and _still_contested(ad, rec, ctx):
             raise HTTPException(409, "Other offers on this player are still live — "
                                      "publish once the decision is made")
         if published and rec["status"] == "draft":
@@ -571,16 +726,16 @@ def _summary(ad: _Kind, rec: dict, ctx: dict, name: Optional[str], role: Optiona
     if last:
         preview = {"at": last["at"], "by": last.get("by"), "type": last["type"],
                    "text": (last.get("text") or "")[:140] if not last.get("hidden") else None}
-    return {"kind": ad.name, "id": rec["id"], "player": rec["player"], "team": rec["team"],
-            "title": ad.title(rec), "status": rec["status"], "open": _is_open(rec),
+    return {"kind": ad.name, "id": rec["id"], "player": rec.get("player"), "team": rec.get("team"), "teams": ad.teams(rec),
+            "title": ad.title(rec), "status": rec["status"], "open": ad.is_open(rec),
             "my_role": role, "published": rec.get("published"),
             "unread": _unread(items, name, last_read) if name else 0,
             "messages": sum(1 for i in items if i["type"] == "message"),
             "last": preview}
 
 
-def _recent(rec: dict) -> bool:
-    if _is_open(rec):
+def _recent(ad: _Kind, rec: dict) -> bool:
+    if ad.is_open(rec):
         return True
     ended = fa._parse_ts(rec.get("archived_at") or rec.get("updated_at"))
     if not ended:
@@ -598,7 +753,7 @@ def my_threads(info: dict = Depends(get_token_info)):
     for ad in _ADAPTERS.values():
         ctx = ad.ctx()
         for rec in ctx["records"]:
-            if rec["status"] == "draft" or not _recent(rec):
+            if rec["status"] == "draft" or not _recent(ad, rec):
                 continue
             role = ad.role(info, rec, ctx)
             if role is None:
@@ -619,6 +774,6 @@ def published_threads():
     for ad in _ADAPTERS.values():
         ctx = ad.ctx()
         out += [_summary(ad, rec, ctx, None, None, {})
-                for rec in ctx["records"] if _is_public(rec, ctx)]
+                for rec in ctx["records"] if _is_public(ad, rec, ctx)]
     out.sort(key=lambda t: t["published"]["at"], reverse=True)
     return out

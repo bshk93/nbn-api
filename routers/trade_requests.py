@@ -1,8 +1,8 @@
 """Trade Request Committee (TRC) — nbn-today/docs/trc-trade-pipeline.md.
 
-A team proposes a trade (built and validated in transaction-sim's trade mode,
+A team proposes a trade (built and validated in the trade builder,
 POST'd here as exactly the body `/api/validate/trade` already accepts), every
-named team consents, three `trc` members ballot on fairness — legality is
+named team consents (or counters, which starts the consents over), three `trc` members ballot on fairness — legality is
 already `_validate_trade`'s job, re-run live on every read rather than stored,
 since a request must keep passing it for as long as it sits open, not just at
 submission — and a `trc_head` finalizes it (or any `trc` member, when a head is
@@ -10,8 +10,14 @@ among the approvals), which really applies the trade via
 `transactions.apply_trade`, the same helper `POST /api/transactions`' own
 trade branch uses. A finalized TRC trade is indistinguishable from one entered
 directly by `rosters`: same ledger shape, same Discord post.
+
+Until every team has consented, a trade is between its teams: the TRC, its head
+and admins outside those teams get the same 404 as a stranger (ruled
+2026-12-28). After that the TRC sees the agreed trade, but never the teams'
+chat (`messages`, routers/negotiation.py) or the versions they passed on.
 """
 
+import json
 import logging
 import secrets
 import threading
@@ -75,9 +81,11 @@ def _save_store(store: dict):
     _save_json(TRADE_REQUESTS_FILE, store)
 
 
-def _find(store: dict, request_id: str) -> int:
+def _find(store: dict, request_id: str, info: Optional[dict] = None) -> int:
+    """`info` is the member asking: a request they may not see is a 404 to
+    them, the same answer as one that doesn't exist."""
     idx = next((i for i, r in enumerate(store["items"]) if r["id"] == request_id), None)
-    if idx is None:
+    if idx is None or (info is not None and not _can_see(info, store["items"][idx])):
         raise HTTPException(status_code=404, detail="Trade request not found")
     return idx
 
@@ -99,16 +107,22 @@ def _refuse_if_terminal(item: dict):
         raise HTTPException(status_code=409, detail=f"Request is already {item['status']}")
 
 
-def _agreed_date(item: dict) -> Optional[str]:
-    """The league day every team had consented by, or None before that. A trade
-    agreed by the deadline can be finalized after it (§ 4.5). New terms on a
-    linked extension undo the consents, so only what came after them counts."""
+def _agreed_at(item: dict) -> Optional[str]:
+    """When every team had consented to the terms as they stand, or None. New
+    terms undo the consents, so only what came after them counts."""
     at = None
     for h in item["history"]:
         if h["action"] == "all_consented" and at is None:
             at = h["at"]
-        elif h["action"] == "extension_changed":
+        elif h["action"] in ("extension_changed", "countered"):
             at = None
+    return at
+
+
+def _agreed_date(item: dict) -> Optional[str]:
+    """The league day every team had consented by, or None before that. A trade
+    agreed by the deadline can be finalized after it (§ 4.5)."""
+    at = _agreed_at(item)
     if at is None:
         return None
     utc = datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
@@ -192,12 +206,24 @@ def _with_head_approved(item: dict) -> dict:
     return {**item, "head_approved": item["status"] not in _TERMINAL_STATUSES and _head_approved(item)}
 
 
-def _public_view(item: dict) -> dict:
-    """The request with its live check. A finished request isn't checked:
+def _without_talks(item: dict, info: Optional[dict]) -> dict:
+    """The request without how it was negotiated. Nobody gets the chat or the
+    past versions here: the parties read them in the thread. Anyone else also
+    gets no sign that there was a counter."""
+    item = {k: v for k, v in item.items() if k not in ("messages", "versions")}
+    if info and _is_party(info, item):
+        return item
+    item.pop("version", None)
+    last = max((n for n, h in enumerate(item["history"]) if h["action"] == "countered"), default=-1)
+    return {**item, "history": item["history"][last + 1:]}
+
+
+def _public_view(item: dict, info: Optional[dict] = None) -> dict:
+    """The request as `info` may read it, with its live check. A finished request isn't checked:
     today's rosters say nothing about a deal that's already done or dead, and
     each check costs about 0.13s, so the list would slow with every trade.
     It keeps the block's shape, with `legal` None for "not judged"."""
-    item = _with_head_approved(item)
+    item = _with_head_approved(_without_talks(item, info))
     if item["status"] in _TERMINAL_STATUSES:
         return {**item, "validation": {"legal": None, "checks": [], "ownership_problems": [],
                                        "release_problems": [], "fact_sheet": None, "extension": None}}
@@ -207,6 +233,12 @@ def _public_view(item: dict) -> dict:
 class TradeRequestCreate(TradeValidateInput):
     # An `extend_and_trade` draft the trade depends on (§ 6.2, extend_and_trade.py).
     extension_proposal_id: Optional[str] = None
+
+
+class CounterBody(TradeRequestCreate):
+    # The version being answered, so a counter can't replace terms its author
+    # hasn't seen.
+    base_version: int
 
 
 class WithdrawBody(BaseModel):
@@ -233,13 +265,63 @@ class FinalizeBody(BaseModel):
     override_reason: Optional[str] = None
 
 
+def _is_party(info: dict, item: dict) -> bool:
+    """Whether the member is in the front office of a team in the trade.
+    `admin` alone doesn't count, and `is_front_office` lets admins through, so
+    that role is left out of what it is asked."""
+    plain = {**info, "roles": [r for r in info.get("roles", []) if r != "admin"]}
+    return any(has_role(info, p.lower()) or is_front_office(plain, p) for p in item["parties"])
+
+
 def _can_see(info: dict, item: dict) -> bool:
-    """A request is the committee's business and its parties' — nobody
-    else's. A party is anyone in the team's front office (the team role), not
-    just its owner."""
-    if has_role(info, "admin") or has_role(info, "trc") or has_role(info, "trc_head"):
+    """Its teams always can. The committee can once every team has agreed to
+    the terms as they stand, and not before."""
+    if _is_party(info, item):
         return True
-    return any(has_role(info, p.lower()) or is_front_office(info, p) for p in item["parties"])
+    return _agreed_at(item) is not None and any(has_role(info, r) for r in ("admin", "trc", "trc_head"))
+
+
+def version(item: dict) -> int:
+    """Which terms the teams are on. Requests that never changed don't store it."""
+    return item.get("version") or 1
+
+
+def new_version(item: dict) -> None:
+    """Keep the terms as they stand under `versions` and move to the next
+    version, with every team's consent cleared. The caller then sets the new
+    terms and adds the history entry."""
+    item.setdefault("versions", []).append(
+        {"version": version(item), "trade": item["trade"], "extension": item.get("extension")})
+    item["version"] = version(item) + 1
+    item["status"] = "awaiting_consent"
+    item["consents"] = _no_consents(item["parties"])
+
+
+def _no_consents(parties: list[str]) -> dict:
+    return {p: {"consented": False, "by": None, "at": None} for p in parties}
+
+
+def refuse_old_version(item: dict, seen: Optional[int]) -> None:
+    """A page or Discord button that names no version is from before the first
+    change, so it reads as version 1."""
+    if (seen or 1) != version(item):
+        raise HTTPException(status_code=409, detail="The terms of this trade have changed since you opened it. "
+                                                    "Read the new ones first.")
+
+
+def asset_key(a: dict) -> str:
+    """One asset, compared by what it is. `claim` is a description the server
+    writes, so it doesn't count."""
+    return json.dumps({k: v for k, v in a.items() if v is not None and k != "claim"}, sort_keys=True)
+
+
+def _terms_key(trade: dict) -> str:
+    """A trade body, compared by what it does and not by the order it's in."""
+    legs: dict[str, list] = {}
+    for t in trade["transfers"]:
+        legs.setdefault(f"{t['from_team'].upper()}>{t['to_team'].upper()}", []).extend(asset_key(a) for a in t["assets"])
+    rest = {k: v for k, v in trade.items() if k not in ("transfers", "extension_proposal_id", "base_version")}
+    return json.dumps([{k: sorted(v) for k, v in legs.items()}, rest], sort_keys=True)
 
 
 def _tell_parties(item: dict, text: str) -> None:
@@ -265,20 +347,19 @@ def list_trade_requests(team: Optional[str] = None, status: Optional[str] = None
     if status:
         items = [i for i in items if i["status"] == status]
     items = sorted(items, key=lambda i: i["created_at"], reverse=True)
-    return [_public_view(i) for i in items] if checks else [_with_head_approved(i) for i in items]
+    return [_public_view(i, info) if checks else _with_head_approved(_without_talks(i, info)) for i in items]
 
 
 @router.get("/api/trade-requests/{request_id}")
 def get_trade_request(request_id: str, info: dict = Depends(get_token_info)):
     store = _load_store()
-    idx = _find(store, request_id)
-    if not _can_see(info, store["items"][idx]):
-        raise HTTPException(status_code=404, detail="Trade request not found")
-    return _public_view(store["items"][idx])
+    return _public_view(store["items"][_find(store, request_id, info)], info)
 
 
-@router.post("/api/trade-requests")
-def create_trade_request(body: TradeRequestCreate, info: dict = Depends(get_token_info)):
+def _checked_parties(body: TradeValidateInput, info: dict) -> list[str]:
+    """The teams in a trade someone wants to propose or counter with, or a
+    refusal if they can't, or if it could never go through. Also puts the
+    body's assets in the form they are stored in."""
     ctx = _validation_ctx()
     _require_trade_validatable(body, ctx)
     parties = _parties(body.transfers)
@@ -302,6 +383,12 @@ def create_trade_request(body: TradeRequestCreate, info: dict = Depends(get_toke
     # What each band of a protected pick conveys, as it stands now: shown on
     # the request, and re-set by apply_trade when it is finalized.
     _describe_pick_claims(body)
+    return parties
+
+
+@router.post("/api/trade-requests")
+def create_trade_request(body: TradeRequestCreate, info: dict = Depends(get_token_info)):
+    parties = _checked_parties(body, info)
     now = _now()
     # Tests and Discord hand over a plain trade, which has no such field.
     proposal_id = getattr(body, "extension_proposal_id", None)
@@ -323,7 +410,7 @@ def create_trade_request(body: TradeRequestCreate, info: dict = Depends(get_toke
             # auto-consent for whoever happened to click submit (decided
             # 2026-09-20). Since 2026-10-29 any front-office member can give
             # it, but it is still its own step.
-            "consents": {p: {"consented": False, "by": None, "at": None} for p in parties},
+            "consents": _no_consents(parties),
             "ballots": {},
             "rejected": None,
             "withdrawn": None,
@@ -351,23 +438,72 @@ def create_trade_request(body: TradeRequestCreate, info: dict = Depends(get_toke
         inbox.notify_team(p, text, link=trc_notify.trade_path(item))
     fo_hooks.trade_proposed(item)
 
-    return _public_view(item)
+    return _public_view(item, info)
+
+
+@router.post("/api/trade-requests/{request_id}/counter")
+def counter_trade_request(request_id: str, body: CounterBody, info: dict = Depends(get_token_info)):
+    """New terms for a trade its teams are still talking about. The request
+    keeps its page and its chat, and every team has to consent again, the one
+    countering included."""
+    # Looked up before the trade is checked: a stranger gets the 404 whatever
+    # they sent.
+    store = _load_store()
+    _find(store, request_id, info)
+    parties = _checked_parties(body, info)
+    trade = body.model_dump(exclude={"extension_proposal_id", "base_version"})
+    now = _now()
+    with _locked():
+        store = _load_store()
+        item = store["items"][_find(store, request_id, info)]
+        _refuse_if_terminal(item)
+        if item["status"] != "awaiting_consent":
+            raise HTTPException(status_code=409, detail="Every team has already consented, so it can't be countered. "
+                                                        "Withdraw it and propose a new one.")
+        refuse_old_version(item, body.base_version)
+        # A team added now would be shown a chat it wasn't part of.
+        if parties != item["parties"]:
+            raise HTTPException(status_code=422, detail=f"A counter stays between {', '.join(item['parties'])}. "
+                                                        "Propose a new trade to add or drop a team.")
+        linked = item.get("extension")
+        if body.extension_proposal_id and body.extension_proposal_id != (linked or {}).get("proposal_id"):
+            raise HTTPException(status_code=422, detail="A counter can't tie the trade to an extension. "
+                                                        "Withdraw it and propose a new one.")
+        if linked and not ent.destination({"extension": linked, "trade": trade}):
+            raise HTTPException(status_code=422, detail=f"This trade depends on {linked['team']} sending "
+                                                        f"{poext._player_display_name(linked['player'])}. Keep him in it, "
+                                                        "or withdraw it and propose a new one.")
+        # Read through the model, so a field added since it was stored isn't a difference.
+        if _terms_key(TradeValidateInput(**item["trade"]).model_dump()) == _terms_key(trade):
+            raise HTTPException(status_code=422, detail="That's the same trade. Change something first.")
+        new_version(item)
+        item["trade"] = trade
+        item["history"].append({"at": now, "by": info["name"], "action": "countered", "version": version(item)})
+        item["updated_at"] = now
+        _save_store(store)
+    log_write(info, f"POST trade-requests/{request_id}/counter — version {version(item)}")
+    for p in item["parties"]:
+        inbox.notify_team(p, f"{info['name']} countered in the {trc_notify.trade_name(item)}. "
+                             "Your team's consent is needed for the new terms.", link=trc_notify.trade_path(item))
+    fo_hooks.trade_changed(item, countered_by=info["name"])
+    return _public_view(item, info)
 
 
 @router.post("/api/trade-requests/{request_id}/consent")
-def consent_trade_request(request_id: str, info: dict = Depends(get_token_info)):
+def consent_trade_request(request_id: str, info: dict = Depends(get_token_info), version: Optional[int] = None):
+    """`version` is the one the member was looking at."""
     now = _now()
     ready_for_ballot = ready_for_extension = False
     with _locked():
         store = _load_store()
-        idx = _find(store, request_id)
-        item = store["items"][idx]
+        item = store["items"][_find(store, request_id, info)]
         _refuse_if_terminal(item)
         # Any front-office member (owner, GM, coach) consents for their team:
         # the team role, not owner tenure (changed 2026-10-29).
         owned = [p for p in item["parties"] if has_role(info, p.lower())]
         if not owned:
             raise HTTPException(status_code=403, detail="Must hold a role for a party team to consent")
+        refuse_old_version(item, version)
         _refuse_if_unownable(TradeIn(**item["trade"]))
         for p in owned:
             item["consents"][p] = {"consented": True, "by": info["name"], "at": now}
@@ -384,15 +520,15 @@ def consent_trade_request(request_id: str, info: dict = Depends(get_token_info))
     fo_hooks.trade_consented(item, owned)
 
     if ready_for_ballot:
-        return announce_ballot(item, f"Every team has consented to the {trc_notify.trade_name(item)}.")
+        announce_ballot(item, f"Every team has consented to the {trc_notify.trade_name(item)}.")
     if ready_for_extension:
         ent.announce_consented(item)
-    return _public_view(item)
+    return _public_view(item, info)
 
 
-def announce_ballot(item: dict, why: str) -> dict:
+def announce_ballot(item: dict, why: str) -> None:
     """Tell the TRC a request is theirs to vote on, and the teams that it is.
-    `why` is what just happened. Returns the request's view."""
+    `why` is what just happened."""
     text = f"The {trc_notify.trade_name(item)} has every party's consent and is ready for a vote."
     # Both roles, not just trc — notify_team/notify_role check a member's
     # literal roles list, not ROLE_IMPLIES, so a trc_head-only member
@@ -400,9 +536,7 @@ def announce_ballot(item: dict, why: str) -> dict:
     inbox.notify_role("trc", text, link=trc_notify.trade_path(item))
     inbox.notify_role("trc_head", text, link=trc_notify.trade_path(item))
     _tell_parties(item, f"{why} It's with the TRC for a vote.")
-    view = _public_view(item)
-    trc_notify.notify_ready_for_vote(view, APPROVALS_NEEDED)
-    return view
+    trc_notify.notify_ready_for_vote(_public_view(item), APPROVALS_NEEDED)
 
 
 @router.post("/api/trade-requests/{request_id}/withdraw")
@@ -410,8 +544,7 @@ def withdraw_trade_request(request_id: str, body: WithdrawBody, info: dict = Dep
     now = _now()
     with _locked():
         store = _load_store()
-        idx = _find(store, request_id)
-        item = store["items"][idx]
+        item = store["items"][_find(store, request_id, info)]
         _refuse_if_terminal(item)
         allowed = has_role(info, "trc_head") or has_role(info, "admin") or \
             any(has_role(info, p.lower()) for p in item["parties"])
@@ -427,7 +560,7 @@ def withdraw_trade_request(request_id: str, body: WithdrawBody, info: dict = Dep
     log_write(info, f"POST trade-requests/{request_id}/withdraw")
     _tell_parties(item, f"{info['name']} withdrew the {trc_notify.trade_name(item)}.{why}")
     ent.announce_trade_closed(closed)
-    return _public_view(item)
+    return _public_view(item, info)
 
 
 @router.put("/api/trade-requests/{request_id}/ballot")
@@ -447,8 +580,7 @@ def ballot_trade_request(request_id: str, body: BallotBody, info: dict = Depends
     now = _now()
     with _locked():
         store = _load_store()
-        idx = _find(store, request_id)
-        item = store["items"][idx]
+        item = store["items"][_find(store, request_id, info)]
         if item["status"] not in ("balloting", "ready_to_finalize"):
             raise HTTPException(status_code=422, detail=f"Request is {item['status']}, not open for a vote")
         if body.decision == "approve":
@@ -471,7 +603,7 @@ def ballot_trade_request(request_id: str, body: BallotBody, info: dict = Depends
         item["updated_at"] = now
         _save_store(store)
     log_write(info, f"PUT trade-requests/{request_id}/ballot — {body.decision}")
-    view = _public_view(item)
+    view = _public_view(item, info)
     if just_ready:
         trc_notify.notify_ready_to_finalize(view, APPROVALS_NEEDED)
         who = "a committee member" if view["head_approved"] else "the committee head"
@@ -488,9 +620,11 @@ def reject_trade_request(request_id: str, body: RejectBody, info: dict = Depends
     now = _now()
     with _locked():
         store = _load_store()
-        idx = _find(store, request_id)
-        item = store["items"][idx]
+        item = store["items"][_find(store, request_id, info)]
         _refuse_if_terminal(item)
+        # Only a head who is also in one of its teams can get here before then.
+        if _agreed_at(item) is None:
+            raise HTTPException(status_code=409, detail="The teams haven't agreed to this yet, so it isn't with the TRC")
         item["status"] = "rejected"
         item["rejected"] = {"at": now, "by": info["name"], "reason": body.reason}
         item["history"].append({"at": now, "by": info["name"], "action": "rejected", "reason": body.reason})
@@ -500,7 +634,7 @@ def reject_trade_request(request_id: str, body: RejectBody, info: dict = Depends
     log_write(info, f"POST trade-requests/{request_id}/reject")
     _tell_parties(item, f"The TRC rejected the {trc_notify.trade_name(item)}. Reason: {body.reason}")
     ent.announce_trade_closed(closed)
-    return _public_view(item)
+    return _public_view(item, info)
 
 
 @router.post("/api/trade-requests/{request_id}/finalize")
@@ -508,8 +642,7 @@ def finalize_trade_request(request_id: str, body: FinalizeBody = FinalizeBody(),
                             info: dict = Depends(require_role("trc"))):
     with _locked():
         store = _load_store()
-        idx = _find(store, request_id)
-        item = store["items"][idx]
+        item = store["items"][_find(store, request_id, info)]
         _refuse_if_terminal(item)
         # Counted again here: requests saved before the vote could reopen may
         # say ready with too few approvals.
@@ -602,4 +735,4 @@ def finalize_trade_request(request_id: str, body: FinalizeBody = FinalizeBody(),
     _tell_parties(item, f"The {trc_notify.trade_name(item)} is done. It's Trade {trade_number}.")
     if extension:
         ent.announce_written(extension, item)
-    return _public_view(item)
+    return _public_view(item, info)

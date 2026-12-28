@@ -86,6 +86,8 @@ poext._load_state = lambda: PX_STATE
 poext._load_proposals = lambda: PROPOSALS
 poext._save_proposals = lambda p: None
 poext._load_votes = lambda: VOTES
+# A trade's thread is covered in test_trade_requests.py.
+neg.tr._load_store = lambda: {"seq": 0, "items": []}
 poext._player_display_name = lambda slug: slug
 neg.load_members = lambda: MEMBERS
 neg.log_write = lambda info, msg: None

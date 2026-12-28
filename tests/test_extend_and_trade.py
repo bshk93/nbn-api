@@ -389,8 +389,10 @@ def test_new_terms():
     poext.cast_vote("star", poext.VoteIn(balls={"accept": 1000}), VOTER)
     raises("the player can't agree until they have", 409,
            lambda: poext.finalize_player("star", poext.FinalizeBody(), HEAD), "consent")
+    raises("an old page can't consent to the terms it was opened on", 409,
+           lambda: tr.consent_trade_request(r["id"], SAS), "changed")
     for who in (SAS, LAL):
-        tr.consent_trade_request(r["id"], who)
+        tr.consent_trade_request(r["id"], who, version=req()["version"])
     poext.finalize_player("star", poext.FinalizeBody(), HEAD)
     check("then the player can", req()["status"] == "balloting" and tr._agreed_date(req()) is not None)
 

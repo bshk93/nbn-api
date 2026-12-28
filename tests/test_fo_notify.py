@@ -252,7 +252,7 @@ DONE = []
 ITEM = {"id": "r1", "status": "awaiting_consent", "parties": ["SAS", "LAL"], "consents": {"SAS": {}, "LAL": {}},
         "created_by": "Lou", "trade": {"transfers": []}}
 tr._load_store = lambda: {"items": [{"id": "other"}, ITEM]}
-tr.consent_trade_request = lambda rid, info: DONE.append(("consent", rid, info))
+tr.consent_trade_request = lambda rid, info, version: DONE.append(("consent", rid, info))
 tr.withdraw_trade_request = lambda rid, body, info: DONE.append(("withdraw", rid, info))
 consent = m.trade_consent("SAS", ["SAS", "LAL"], "legs", "Lou", "r1", "/x")
 
@@ -276,7 +276,16 @@ ITEM["status"] = "balloting"
 n = len(DONE)
 click("1", "fo:decline:SAS:r1")
 check("a stale button changes nothing", len(DONE) == n)
-ITEM["status"] = "awaiting_consent"
+ITEM["status"], ITEM["version"] = "awaiting_consent", 2
+r = click("1", "fo:consent:SAS:r1")
+click("1", "fo:decline:SAS:r1")
+check("nor does one from before a counter", len(DONE) == n and "terms have changed" in r["data"]["embeds"][0]["description"])
+countered = m.trade_consent("SAS", ["SAS", "LAL"], "legs", "Lou", "r1", "/x", changed=True, countered_by="Lee", version=2)
+check("a counter's message says who, and its buttons name the terms", "Lee countered" in countered["body"]
+      and "fo:consent:SAS:r1:2" in str(countered), countered)
+click("1", "fo:consent:SAS:r1:2")
+check("and they work", DONE[-1][:2] == ("consent", "r1") and len(DONE) == n + 1)
+ITEM.pop("version")
 check("the message explains the buttons", "at once" in consent["body"] or "right away" in consent["body"], consent["body"])
 
 print("hooks")

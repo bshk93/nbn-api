@@ -58,21 +58,27 @@ def _in_days(n: int) -> str:
 # ── 1. Deadlines and decisions ────────────────────────────────────────────────
 
 def trade_consent(team: str, parties: list[str], legs: str, proposed_by: str,
-                  request_id: str, link: str, extension: str = "", changed: bool = False) -> dict:
+                  request_id: str, link: str, extension: str = "", changed: bool = False,
+                  countered_by: str = "", version: int = 1) -> dict:
+    # The buttons name the terms they were posted with, so one left over from
+    # before a counter can't act on the new ones.
+    target = request_id if version == 1 else f"{request_id}:{version}"
     after = ("the extension goes to the player, and if they agree the trade goes to the TRC for a vote"
              if extension else "it goes to the TRC for a vote")
     return msg(
         f"Trade needs {team}'s OK" + (" again" if changed else ""),
-        (f"The extension terms changed in the trade between {', '.join(parties)}." if changed
+        (f"{countered_by} countered in the trade between {', '.join(parties)}. These are the new terms."
+         if countered_by else f"The extension terms changed in the trade between {', '.join(parties)}." if changed
          else f"{proposed_by} proposed a trade between {', '.join(parties)}.")
         + f"\n\n{legs}\n\n" + (f"{extension}\n\n" if extension else "") +
         f"**What the buttons do.** A click counts right away; there is no second step.\n"
         f"• **Consent** gives {team}'s OK. Once every team has consented, {after}.\n"
         f"• **Decline** withdraws the whole trade, for every team in it.\n"
+        f"• To counter or talk it over, open the trade.\n"
         f"Anyone in {team}'s front office can click, as long as their Discord is linked to NBN.",
         link, "View the trade",
-        [[button("Consent", f"fo:consent:{team}:{request_id}", GREEN),
-          button("Decline", f"fo:decline:{team}:{request_id}", RED)]])
+        [[button("Consent", f"fo:consent:{team}:{target}", GREEN),
+          button("Decline", f"fo:decline:{team}:{target}", RED)]])
 
 
 def offer_sheet_received(offering: str, player: str) -> dict:

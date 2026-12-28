@@ -208,7 +208,7 @@ check("3-team request has all 3 parties", req3["parties"] == ["BOS", "GSW", "PHX
 
 print("\nconsent (any front-office member of the team)")
 rid = req["id"]
-raises("a member with no role for a party team can't consent", 403,
+raises("a member with no role for a party team can't consent", 404,
        lambda: tr.consent_trade_request(rid, gm("gswFrontOffice", "gsw")))
 r = tr.consent_trade_request(rid, gm("phxFrontOffice", "phx"))
 check("PHX consented", r["consents"]["PHX"]["consented"] is True)
@@ -251,6 +251,8 @@ check("admin satisfies trc_head's gate too — same as every other head-power", 
 # ══ finalize / reject ════════════════════════════════════════════════════════════
 
 print("\nfinalize and reject")
+for who in (PHX_OWNER, BOS_OWNER, GSW_OWNER):
+    tr.consent_trade_request(req3["id"], who)
 raises("can't finalize before it's ready", 422,
        lambda: tr.finalize_trade_request(req3["id"], tr.FinalizeBody(), TRC_HEAD))
 
@@ -397,7 +399,7 @@ raises("can't act on an already-rejected request", 409,
 
 print("\nwithdraw")
 w, withdraw_alerts = alerts_during(lambda: tr.create_trade_request(body_2team(), PHX_GM))
-raises("an uninvolved member can't withdraw", 403,
+raises("an uninvolved member can't withdraw", 404,
        lambda: tr.withdraw_trade_request(w["id"], tr.WithdrawBody(), OUTSIDER))
 r, more = alerts_during(
     lambda: tr.withdraw_trade_request(w["id"], tr.WithdrawBody(reason="changed our minds"), PHX_GM))
@@ -489,7 +491,8 @@ check("with the channel unset nothing is sent", len(ALERTS) == n)
 seen = tr.create_trade_request(body_2team(), PHX_GM)
 ids = lambda who: {i["id"] for i in tr.list_trade_requests(None, None, who)}
 check("a party's GM sees the request", seen["id"] in ids(PHX_GM))
-check("the TRC sees it", seen["id"] in ids(TRC_A) and seen["id"] in ids(TRC_HEAD))
+check("the TRC, its head and an admin don't see it before the teams agree",
+      not any(seen["id"] in ids(w) for w in (TRC_A, TRC_HEAD, ADMIN)))
 check("an outsider doesn't", seen["id"] not in ids(OUTSIDER))
 raises("an outsider can't fetch it by id", 404, lambda: tr.get_trade_request(seen["id"], OUTSIDER))
 check("a party can fetch it by id", tr.get_trade_request(seen["id"], BOS_OWNER)["id"] == seen["id"])
@@ -505,6 +508,7 @@ notes = team_notes_during(lambda: (tr.consent_trade_request(seen["id"], PHX_OWNE
                                    tr.consent_trade_request(seen["id"], BOS_OWNER)))
 check("both teams hear it went to a vote",
       sorted(t for t, text in notes if "with the TRC for a vote" in text) == ["BOS", "PHX"], notes)
+check("they see it once every team has consented", all(seen["id"] in ids(w) for w in (TRC_A, TRC_HEAD, ADMIN)))
 notes = team_notes_during(lambda: [tr.ballot_trade_request(
     seen["id"], tr.BallotBody(decision="approve", note="ok"), who) for who in (TRC_A, TRC_B, TRC_C)])
 check("both teams hear the TRC approved it",
@@ -514,6 +518,13 @@ check("both teams hear it's done, with its trade number",
       len(notes) == 2 and all("is done. It's Trade " in text for _, text in notes), notes)
 
 nope = tr.create_trade_request(body_2team(), PHX_GM)
+raises("the head can't reject a trade the teams are still talking about", 404,
+       lambda: tr.reject_trade_request(nope["id"], tr.RejectBody(reason="Lopsided"), TRC_HEAD))
+raises("nor withdraw it", 404, lambda: tr.withdraw_trade_request(nope["id"], tr.WithdrawBody(), ADMIN))
+raises("a head on one of its teams can't reject it early either", 409,
+       lambda: tr.reject_trade_request(nope["id"], tr.RejectBody(reason="x"), gm("both", "trc_head", "phx")))
+tr.consent_trade_request(nope["id"], PHX_OWNER)
+tr.consent_trade_request(nope["id"], BOS_OWNER)
 notes = team_notes_during(lambda: tr.reject_trade_request(nope["id"], tr.RejectBody(reason="Lopsided"), TRC_HEAD))
 check("both teams hear a rejection and why",
       len(notes) == 2 and all("rejected" in text and "Lopsided" in text for _, text in notes), notes)
@@ -525,6 +536,8 @@ check("both teams hear a withdrawal, who and why",
 
 print("\nthe list only checks open requests")
 opened = tr.create_trade_request(body_2team(), PHX_GM)
+tr.consent_trade_request(opened["id"], PHX_OWNER)
+tr.consent_trade_request(opened["id"], BOS_OWNER)
 CHECKED = []
 _real_live_check = tr._live_check
 tr._live_check = lambda item: CHECKED.append(item["id"]) or _real_live_check(item)
@@ -540,6 +553,98 @@ light = tr.list_trade_requests(checks=False, info=TRC_HEAD)
 check("checks=false lists the same requests without checking any",
       not CHECKED and {i["id"] for i in light} == set(listed) and not any("validation" in i for i in light))
 tr._live_check = _real_live_check
+
+# ── counters ──────────────────────────────────────────────────────────────────
+
+print("\ncounters")
+
+
+def counter(base, *transfers, **extra):
+    return tr.CounterBody(transfers=list(transfers), base_version=base, **extra)
+
+
+NEW_TERMS = (transfer("PHX", "BOS", "player-a"), transfer("BOS", "PHX", "player-c"))
+deal = tr.create_trade_request(body_2team(), PHX_GM)
+did = deal["id"]
+tr.consent_trade_request(did, PHX_OWNER)
+raises("a stranger can't counter", 404, lambda: tr.counter_trade_request(did, counter(1, *NEW_TERMS), OUTSIDER))
+raises("nor can the TRC head", 404, lambda: tr.counter_trade_request(did, counter(1, *NEW_TERMS), TRC_HEAD))
+raises("the same trade in another order isn't a counter", 422,
+       lambda: tr.counter_trade_request(did, counter(1, *reversed(body_2team().transfers)), BOS_OWNER))
+raises("a counter can't add a team", 422, lambda: tr.counter_trade_request(
+    did, counter(1, *body_3team().transfers), BOS_OWNER))
+raises("a counter can't tie in an extension", 422, lambda: tr.counter_trade_request(
+    did, counter(1, *NEW_TERMS, extension_proposal_id="x"), BOS_OWNER))
+check("a refused counter changes nothing", tr.get_trade_request(did, PHX_GM)["consents"]["PHX"]["consented"])
+
+result = {}
+notes = team_notes_during(lambda: result.update(tr.counter_trade_request(did, counter(1, *NEW_TERMS), BOS_OWNER)))
+check("a counter replaces the terms", result["trade"]["transfers"][1]["assets"][0]["slug"] == "player-c")
+check("it is version 2 of the same request", result["version"] == 2 and result["id"] == did)
+check("every team has to consent again", not any(c["consented"] for c in result["consents"].values()))
+check("every team is told", sorted(t for t, text in notes if "bosOwner countered" in text) == ["BOS", "PHX"], notes)
+check("past versions and the chat aren't on the request", not {"versions", "messages"} & set(result))
+raises("a counter to terms already replaced is refused", 409,
+       lambda: tr.counter_trade_request(did, counter(1, *body_2team().transfers), PHX_GM))
+raises("consent to the old terms is refused", 409, lambda: tr.consent_trade_request(did, PHX_GM, version=1))
+raises("so is one that names no version", 409, lambda: tr.consent_trade_request(did, PHX_GM))
+check("the TRC still can't see it", did not in ids(TRC_A))
+tr.consent_trade_request(did, PHX_OWNER, version=2)
+r = tr.consent_trade_request(did, BOS_OWNER, version=2)
+check("consent to the new terms sends it to the TRC", r["status"] == "balloting" and did in ids(TRC_A))
+raises("an agreed trade can't be countered", 409,
+       lambda: tr.counter_trade_request(did, counter(2, *body_2team().transfers), PHX_GM))
+trc_view = tr.get_trade_request(did, TRC_A)
+check("the TRC isn't told there was a counter",
+      not {"version", "versions", "messages"} & set(trc_view)
+      and [h["action"] for h in trc_view["history"]] == ["consented", "consented", "all_consented"], trc_view["history"])
+check("its teams still see all of it", "countered" in [h["action"] for h in tr.get_trade_request(did, PHX_GM)["history"]])
+
+dropped = tr.create_trade_request(body_2team(), PHX_GM)
+tr.withdraw_trade_request(dropped["id"], tr.WithdrawBody(), BOS_OWNER)
+check("a trade dropped before everyone agreed stays private", dropped["id"] not in ids(TRC_HEAD) and dropped["id"] in ids(PHX_GM))
+
+# ── the chat ──────────────────────────────────────────────────────────────────
+
+print("\nthe trade's thread")
+import routers.negotiation as neg  # noqa: E402
+READS, TOLD = {}, []
+neg._load_reads = lambda: READS
+neg._save_json = lambda path, data: None
+neg.log_write = lambda info, msg: None
+neg.load_members = lambda: {"phxGM": {"roles": ["phx"]}, "bosOwner": {"roles": ["bos"]}, "trcHead": {"roles": ["trc_head"]},
+                            "admin": {"roles": ["admin"]}, "outsider": {"roles": ["bkn"]}}
+neg.inbox.notify_member = lambda name, text, link=None, **k: TOLD.append((name, text, link))
+neg.inbox.mark_read_where = lambda match, username=None: 0
+
+talk = tr.create_trade_request(body_2team(), PHX_GM)
+tid = talk["id"]
+for label, who in (("a stranger", OUTSIDER), ("the TRC", TRC_A), ("the TRC head", TRC_HEAD), ("an admin", ADMIN)):
+    raises(f"{label} can't read it", 404, lambda: neg.get_thread("trade", tid, who))
+    raises(f"{label} can't post in it", 404, lambda: neg.post_message("trade", tid, neg.MessageIn(text="hi"), who))
+m = neg.post_message("trade", tid, neg.MessageIn(text="Add a second?"), BOS_OWNER)
+check("a message carries its author's team", m["teams"] == ["BOS"])
+check("only the other team's office is told, without the message",
+      [t[0] for t in TOLD] == ["phxGM"] and "Add a second" not in TOLD[0][1], TOLD)
+check("the notice opens the trade's page", TOLD[0][2] == f"/trades/view/?id={tid}#chat")
+tr.counter_trade_request(tid, counter(1, *NEW_TERMS), PHX_GM)
+th = neg.get_thread("trade", tid, BOS_OWNER)
+check("the thread tells the story in order", {i["type"] for i in th["items"]} == {"submitted", "message", "resubmitted"}
+      and th["items"][0]["type"] == "submitted", th["items"])
+last = next(i for i in th["items"] if i["type"] == "resubmitted")
+check("a counter says what moved", last["changes"] == [{"sign": "-", "text": "BOS → PHX: Ben Bravo"},
+                                                       {"sign": "+", "text": "BOS → PHX: player-c"}], last)
+check("the first terms can still be read", "BOS → PHX: Ben Bravo" in th["items"][0]["deal"], th["items"][0])
+check("nobody moderates or publishes it", not th["can_moderate"] and not th["can_publish"])
+raises("an admin can't publish it", 403, lambda: neg.publish_thread("trade", tid, True, ADMIN))
+check("messages aren't on the request itself", "messages" not in tr.get_trade_request(tid, PHX_GM))
+tr.consent_trade_request(tid, PHX_GM, version=2)
+tr.consent_trade_request(tid, BOS_OWNER, version=2)
+raises("the TRC can't read it once it has the trade", 404, lambda: neg.get_thread("trade", tid, TRC_HEAD))
+check("the teams can still talk while the TRC votes", neg.get_thread("trade", tid, PHX_GM)["can_post"])
+tr.withdraw_trade_request(tid, tr.WithdrawBody(), PHX_GM)
+raises("a finished trade's thread is closed", 409, lambda: neg.post_message("trade", tid, neg.MessageIn(text="hi"), PHX_GM))
+check("but still readable", neg.get_thread("trade", tid, PHX_GM)["open"] is False)
 
 if FAILS:
     print(f"{len(FAILS)} FAILED: {FAILS}")
