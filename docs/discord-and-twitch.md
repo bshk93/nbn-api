@@ -175,7 +175,7 @@ nearly every `#fa-news` signing still *render*, they just don't notify twice.
 ## Trade votes (`routers/trade_votes.py`)
 
 A finalized trade posts to `#transactions` as a card: each asset on its own
-line with its rating and what is left on its deal, a "Who won?" count, and a
+line with the team it came from, its rating and what is left on its deal, a "Who won?" count, and a
 button per team plus Even. Votes live in `trade-votes.json`, keyed by ledger
 id, with the trade as it stood that day, so later ratings never rewrite the card.
 

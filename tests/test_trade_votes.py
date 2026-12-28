@@ -70,17 +70,17 @@ check("it posts", tv.post_trade(ITEM, 59, "t1") and len(QUEUE) == 1)
 msg = QUEUE[-1]["payload"]
 check("titled by number and teams", msg["embeds"][0]["title"] == "Trade 59 · BOS ⇄ UTA")
 check("a player shows his rating and what is left on his deal",
-      field(msg, "BOS receives") == "Kyrie Irving · *86 OVR · 1 yr · $57.2M*", field(msg, "BOS receives"))
+      field(msg, "BOS receives") == "Kyrie Irving from UTA · *86 OVR · 1 yr · $57.2M*", field(msg, "BOS receives"))
 check("draft rights and picks read right",
-      field(msg, "UTA receives") == "Dennis Schroder · *draft rights*\nSAS 2031 1st (top-10 protected)", field(msg, "UTA receives"))
+      field(msg, "UTA receives") == "Dennis Schroder from BOS · *draft rights*\nSAS 2031 1st (top-10 protected) from BOS", field(msg, "UTA receives"))
 check("releases are listed", field(msg, "UTA releases") == "Kam Jones")
 check("a button per team, Even, and the link", labels(msg) == ["BOS", "UTA", "Even", "View trade"], labels(msg))
 
 print("\n#roster-log's copy")
-check("one asset to a line, protection kept, no votes, ratings or contracts",
+check("one asset to a line, with its old team and protection, no votes, ratings or contracts",
       rl._embed_text(msg["embeds"][0]) ==
-      "**Trade 59 · BOS ⇄ UTA**\n**BOS receives**\nKyrie Irving\n**UTA receives**\nDennis Schroder\n"
-      "SAS 2031 1st (top-10 protected)\n**UTA releases**\nKam Jones", rl._embed_text(msg["embeds"][0]))
+      "**Trade 59 · BOS ⇄ UTA**\n**BOS receives**\nKyrie Irving from UTA\n**UTA receives**\nDennis Schroder from BOS\n"
+      "SAS 2031 1st (top-10 protected) from BOS\n**UTA releases**\nKam Jones", rl._embed_text(msg["embeds"][0]))
 
 print("\nvoting from Discord")
 r = click("1", "BOS")

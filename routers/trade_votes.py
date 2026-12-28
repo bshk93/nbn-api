@@ -18,7 +18,7 @@ the post is delivered, and again from any click, in case a restart lost it.
 #roster-log copies the card (`roster_log_relay`) without the votes, ratings or
 contracts: it keeps the fields named "XXX receives" / "XXX releases" and drops
 the italic part of each line. So anything the committee must enter (a pick's
-protection) goes in `note`, never in `detail`.
+protection, the team it came from) goes in the plain part, never in `detail`.
 """
 from __future__ import annotations
 
@@ -93,7 +93,7 @@ def _sides(item: dict) -> list[dict]:
     received: dict[str, list[dict]] = {}
     for tr in (item.get("trade") or {}).get("transfers", []):
         received.setdefault(tr["to_team"], []).extend(
-            _asset(a, bios, ovrs, season) for a in tr.get("assets", []))
+            {**_asset(a, bios, ovrs, season), "from": tr["from_team"]} for a in tr.get("assets", []))
     releases = trc_notify._releases(item)
     teams = list(dict.fromkeys([*received, *(item.get("parties") or [])]))
     return [{"team": t, "receives": received.get(t, []),
@@ -140,7 +140,7 @@ def card(rec: dict) -> dict:
     fields = []
     for s in rec["sides"]:
         fields += _fields(f"{s['team']} receives", [
-            a["name"] + (f" · *{a['detail']}*" if a.get("detail") else "") for a in s["receives"]])
+            f"{a['name']} from {a['from']}" + (f" · *{a['detail']}*" if a.get("detail") else "") for a in s["receives"]])
     for s in rec["sides"]:
         fields += _fields(f"{s['team']} releases", [a["name"] for a in s["releases"]])
     counts = " · ".join(f"{'Even' if c == EVEN else c} **{n}**" for c, n in _counts(rec).items())
