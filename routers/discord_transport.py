@@ -59,16 +59,24 @@ def configured(channel: str) -> bool:
 def _post(msg: dict) -> bool:
     """POST one message. Returns True when delivered. Retries a rate-limit or a
     transient server error rather than dropping the message."""
-    channel, payload = msg["channel"], msg["payload"]
+    channel, payload, edits = msg["channel"], msg["payload"], msg.get("edit")
+    url = f"https://discord.com/api/v10/channels/{channel}/messages"
     for attempt in range(MAX_RETRIES):
         try:
-            r = httpx.post(
-                f"https://discord.com/api/v10/channels/{channel}/messages",
+            r = (httpx.patch if edits else httpx.post)(
+                f"{url}/{edits}" if edits else url,
                 headers={"Authorization": f"Bot {DISCORD_BOT_TOKEN}"},
                 json=payload,
                 timeout=10,
             )
             if r.status_code < 300:
+                if msg.get("on_sent"):
+                    # Its own try: the message is out, so a failure here must
+                    # not fall into the retry below and post it twice.
+                    try:
+                        msg["on_sent"](r.json())
+                    except Exception as exc:
+                        logger.warning("Discord on_sent for %s failed: %s", channel, exc)
                 return True
             if r.status_code == 429:
                 # Discord tells us exactly how long to wait; respect it.
@@ -156,7 +164,7 @@ def _burst_ok(channel: str, max_burst: int, burst_window: int) -> bool:
         return True
 
 
-def send(channel: str, payload, *, max_burst: int, burst_window: int) -> bool:
+def send(channel: str, payload, *, max_burst: int, burst_window: int, on_sent=None) -> bool:
     """Queue one message body (`{"embeds": [...]}` or `{"content": "..."}`).
 
     `payload` may be a dict or a zero-argument callable returning one. The
@@ -169,6 +177,9 @@ def send(channel: str, payload, *, max_burst: int, burst_window: int) -> bool:
     past `MAX_QUEUE`, the burst cap, or a payload that failed to build. Never
     raises: the caller's write is already committed and a notification problem
     must not surface as a failure.
+
+    `on_sent(message)` runs on the worker once Discord has the message, with
+    the message it created: how a caller learns the id it needs for `edit`.
     """
     if not configured(channel):
         return False
@@ -186,7 +197,16 @@ def send(channel: str, payload, *, max_burst: int, burst_window: int) -> bool:
         except Exception as exc:
             logger.warning("Discord payload for channel %s failed to build: %s", channel, exc)
             return False
-    _enqueue({"channel": channel, "payload": payload})
+    _enqueue({"channel": channel, "payload": payload, **({"on_sent": on_sent} if on_sent else {})})
+    return True
+
+
+def edit(channel: str, message_id: str, payload: dict) -> bool:
+    """Queue a rewrite of a message the bot already posted. No burst cap: an
+    edit adds nothing to the channel. The queue still paces it."""
+    if not configured(channel) or _queue.qsize() >= MAX_QUEUE:
+        return False
+    _enqueue({"channel": channel, "payload": payload, "edit": message_id})
     return True
 
 

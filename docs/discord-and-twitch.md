@@ -172,6 +172,26 @@ Relayed text carries `allowed_mentions: {"parse": []}` — the team-role pings i
 nearly every `#fa-news` signing still *render*, they just don't notify twice.
 `tests/test_roster_log_relay.py` pins all of the above.
 
+## Trade votes (`routers/trade_votes.py`)
+
+A finalized trade posts to `#transactions` as a card: each asset on its own
+line with its rating and what is left on its deal, a "Who won?" count, and a
+button per team plus Even. Votes live in `trade-votes.json`, keyed by ledger
+id, with the trade as it stood that day, so later ratings never rewrite the card.
+
+- **One vote per member**, by linked Discord account or on `nbn.today/trades/`,
+  into the same record. Any member may vote, the trade's own teams included.
+  Voting closes after 7 days (`VOTE_DAYS`).
+- **Discord shows counts, the site shows names** (decided 2026-12-28).
+- A Discord click redraws the card in its reply; a site vote edits the post
+  (`discord_transport.edit`), using the message id saved on delivery.
+- **#roster-log's copy** has no votes, ratings or contracts. The relay drops the
+  italic tail of each line, so anything the committee must enter (a pick's
+  protection) belongs in the asset's name, never in `detail`.
+
+`GET /api/trade-votes` is public; `PUT /api/trade-votes/{txn_id}` (`{choice}`)
+needs a member token. Pinned by `tests/test_trade_votes.py`.
+
 ## Front office notifications (`routers/fo_*.py`)
 
 A team's own feed in a private Discord thread, one per team, all under

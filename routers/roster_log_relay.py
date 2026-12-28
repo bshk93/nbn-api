@@ -257,6 +257,9 @@ def is_relayable(msg: dict, humans_only: bool) -> bool:
                for p in _parts(msg))
 
 
+_TRADE_SIDE = re.compile(r"^[A-Z]{3} (receives|releases)\b")
+
+
 def _delink(value: str) -> str:
     """`[Monte Morris](https://…)` → `Monte Morris`."""
     return re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", value or "").strip()
@@ -311,7 +314,14 @@ def _embed_text(embed: dict) -> str:
     # practice the overridden-checks warning on a forced transaction, which is
     # precisely the thing a log should not swallow.
     for f in embed.get("fields") or []:
-        if f.get("name") in ("Player", "Team", "Teams", "Year by year"):
+        # "Who won?" is the league's vote on a trade, nothing to enter.
+        if f.get("name") in ("Player", "Team", "Teams", "Year by year", "Who won?"):
+            continue
+        # A trade card (`trade_votes.card`): one asset to a line, to tick off.
+        # The italic tail is the rating and contract, there for the voters.
+        if _TRADE_SIDE.match(f.get("name") or ""):
+            lines.append(f"**{f['name']}**")
+            lines += [re.sub(r" · \*[^*]*\*$", "", ln) for ln in (f.get("value") or "").split("\n")]
             continue
         val = _delink(f.get("value", ""))
         if val:

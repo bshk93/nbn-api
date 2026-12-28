@@ -30,7 +30,7 @@ from pydantic import BaseModel
 
 import season_clock
 
-from . import extend_and_trade as ent, fo_hooks, inbox, poext, trc_notify
+from . import extend_and_trade as ent, fo_hooks, inbox, poext, trade_votes, trc_notify
 from .constants import TRADE_REQUESTS_FILE
 from .storage import _load_json, _save_json, log_write
 from .auth import get_token_info, has_role, load_members, require_role, is_front_office
@@ -762,7 +762,7 @@ def finalize_trade_request(request_id: str, body: FinalizeBody = FinalizeBody(),
         if extension:
             ent.written(extension, txn["extension_txn_id"])
     log_write(info, f"POST trade-requests/{request_id}/finalize — txn {txn['id']}")
-    trc_notify.post_trade(item, trade_number)
+    trade_votes.post_trade(item, trade_number, txn["id"])
     _tell_parties(item, f"The {trc_notify.trade_name(item)} is done. It's Trade {trade_number}.")
     if extension:
         ent.announce_written(extension, item)

@@ -1,0 +1,151 @@
+"""Trade votes: the #transactions trade card, its "Who won?" buttons, the
+site's vote, and what #roster-log copies from the card. Nothing here touches
+disk or Discord.
+
+    venv/bin/python -m tests.test_trade_votes
+"""
+from __future__ import annotations
+
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from fastapi import HTTPException  # noqa: E402
+
+import routers.discord_transport as tp  # noqa: E402
+import routers.roster_log_relay as rl  # noqa: E402
+import routers.trade_votes as tv  # noqa: E402
+import routers.trc_discord as td  # noqa: E402
+
+FAILS = []
+
+
+def check(name, cond, extra=""):
+    print(f"  [{'ok' if cond else 'FAIL'}] {name}{(' — ' + str(extra)) if extra and not cond else ''}")
+    if not cond:
+        FAILS.append(name)
+
+
+STORE, QUEUE = {}, []
+tv._load = lambda: STORE
+tv._save = lambda s: None
+tv.log_write = lambda *a: None
+tv.season_clock.current_season = lambda: "26-27"
+tv.load_ovr = lambda: {"irving-kyrie": [{"date": "x", "ovr": 80}, {"date": "y", "ovr": 86}]}
+tv.load_player_bios = lambda: {
+    "irving-kyrie": {"name": "IRVING, KYRIE", "salaries": {"25-26": "$1", "26-27": "$57,218,610", "27-28": "$66,892,000"},
+                     "cap_holds": {"27-28": "UFA"}},
+    "schroder-dennis": {"name": "SCHRODER, DENNIS", "type": "draft-rights"},
+    "jones-kam": {"name": "JONES, KAM"}}
+tv.trc_notify.DISCORD_TRADES_CHANNEL = "trades"
+tp.DISCORD_BOT_TOKEN = "t"
+tp._enqueue = QUEUE.append
+td.load_members = lambda: {"Ann": {"discord_id": "1", "roles": ["bos"]}, "Bob": {"discord_id": "2", "roles": []}}
+
+ITEM = {"parties": ["BOS", "UTA"], "finalized": {"league_year": "26-27"}, "trade": {
+    "transfers": [
+        {"from_team": "UTA", "to_team": "BOS", "assets": [{"type": "player", "slug": "irving-kyrie"}]},
+        {"from_team": "BOS", "to_team": "UTA", "assets": [
+            {"type": "player", "slug": "schroder-dennis"},
+            {"type": "pick", "year": 2031, "round": 1, "orig": "SAS", "protection": 10}]}],
+    "releases": {"UTA": ["jones-kam"]}}}
+
+
+def field(message, name):
+    return next((f["value"] for f in message["embeds"][0]["fields"] if f["name"] == name), None)
+
+
+def labels(message):
+    return [b["label"] for row in message["components"] for b in row["components"]]
+
+
+def click(did, choice, txn="t1"):
+    return tv.handle_component({"member": {"user": {"id": did}}, "message": {"id": "m1", "channel_id": "trades"},
+                                "data": {"custom_id": f"trade_won:{choice}:{txn}"}})
+
+
+print("the card")
+check("it posts", tv.post_trade(ITEM, 59, "t1") and len(QUEUE) == 1)
+msg = QUEUE[-1]["payload"]
+check("titled by number and teams", msg["embeds"][0]["title"] == "Trade 59 · BOS ⇄ UTA")
+check("a player shows his rating and what is left on his deal",
+      field(msg, "BOS receives") == "Kyrie Irving · *86 OVR · 1 yr · $57.2M*", field(msg, "BOS receives"))
+check("draft rights and picks read right",
+      field(msg, "UTA receives") == "Dennis Schroder · *draft rights*\nSAS 2031 1st (top-10 protected)", field(msg, "UTA receives"))
+check("releases are listed", field(msg, "UTA releases") == "Kam Jones")
+check("a button per team, Even, and the link", labels(msg) == ["BOS", "UTA", "Even", "View trade"], labels(msg))
+
+print("\n#roster-log's copy")
+check("one asset to a line, protection kept, no votes, ratings or contracts",
+      rl._embed_text(msg["embeds"][0]) ==
+      "**Trade 59 · BOS ⇄ UTA**\n**BOS receives**\nKyrie Irving\n**UTA receives**\nDennis Schroder\n"
+      "SAS 2031 1st (top-10 protected)\n**UTA releases**\nKam Jones", rl._embed_text(msg["embeds"][0]))
+
+print("\nvoting from Discord")
+r = click("1", "BOS")
+check("a click redraws the card with the count (a trade's own team may vote)",
+      r["type"] == 7 and "BOS **1** · UTA **0** · Even **0**" in field(r["data"], "Who won?"))
+check("no names on Discord", "Ann" not in str(r["data"]))
+click("1", "BOS")
+r = click("1", "even")
+check("one vote per member, and it can change", "BOS **0** · UTA **0** · Even **1**" in field(r["data"], "Who won?"))
+r = click("9", "UTA")
+check("an unlinked account is told to /link, privately", "/link" in r["data"]["content"] and r["data"]["flags"] == 64)
+check("a made-up choice is refused", click("2", "LAL")["type"] == 4 and "Bob" not in STORE["t1"]["votes"])
+check("the click taught us the message id", STORE["t1"]["message"] == {"id": "m1", "channel": "trades"})
+
+print("\nvoting on the site")
+QUEUE.clear()
+pub = tv.put_trade_vote("t1", tv.VoteBody(choice="UTA"), {"name": "Bob", "roles": []})
+check("same record, with names", pub["votes"] == {"Ann": "even", "Bob": "UTA"} and pub["counts"]["UTA"] == 1, pub)
+check("it edits the Discord post", len(QUEUE) == 1 and QUEUE[0]["edit"] == "m1"
+      and "UTA **1**" in field(QUEUE[0]["payload"], "Who won?"))
+check("the list is public and holds no Discord ids", "message" not in tv.list_trade_votes()[0])
+
+print("\nafter seven days")
+STORE["t1"]["closes_at"] = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+r = click("1", "UTA")
+check("a click takes the vote buttons off and counts nothing",
+      labels(r["data"]) == ["View trade"] and STORE["t1"]["votes"]["Ann"]["choice"] == "even")
+try:
+    tv.put_trade_vote("t1", tv.VoteBody(choice="BOS"), {"name": "Bob", "roles": []})
+    check("the site refuses too", False)
+except HTTPException as exc:
+    check("the site refuses too", exc.status_code == 409)
+
+print("\nbig trades")
+big = tv._fields("BOS receives", ["x" * 100] * 25)
+check("a long side splits under Discord's field limit", len(big) == 3 and all(len(f["value"]) <= 1024 for f in big))
+five = {**STORE["t1"], "closes_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
+        "sides": [{"team": t, "receives": [], "releases": []} for t in ("BOS", "UTA", "LAL", "MIA", "SAS")]}
+check("five teams wrap to a second row", [len(row["components"]) for row in tv.card(five)["components"]] == [5, 2])
+
+print("\ndelivery")
+calls, got = [], []
+
+
+class R:
+    status_code = 200
+    def json(self): return {"id": "m9", "channel_id": "trades"}
+
+
+tp.httpx.post = lambda url, **kw: calls.append(("POST", url)) or R()
+tp.httpx.patch = lambda url, **kw: calls.append(("PATCH", url)) or R()
+
+
+def boom(message):
+    got.append(message["id"])
+    raise RuntimeError("disk full")
+
+
+check("a post hands back its message, and a failing callback never reposts",
+      tp._post({"channel": "trades", "payload": {}, "on_sent": boom}) and got == ["m9"] and len(calls) == 1)
+tp._post({"channel": "trades", "payload": {}, "edit": "m9"})
+check("an edit is a PATCH on that message", calls[-1][0] == "PATCH" and calls[-1][1].endswith("/trades/messages/m9"))
+
+print()
+if FAILS:
+    print(f"FAILED: {FAILS}")
+    sys.exit(1)
+print("ALL PASS")

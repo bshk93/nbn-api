@@ -237,7 +237,7 @@ def patch_world():
     for fn in ("extension", "trade_update", "trade_proposed", "trade_consented", "trade_changed"):
         setattr(ent.fo_hooks, fn, lambda *a, **k: None)
     tr.trc_notify._alert = lambda build: build()
-    tr.trc_notify.post_trade = lambda item, n: True
+    tr.trade_votes.post_trade = lambda item, n, txn_id: True
     tr.trc_notify.load_player_bios = lambda: {"star": {"name": "STAR, SAM"}}
     ent.poext_notify._alert = lambda build: build()
     ent.poext_notify._news = lambda slug, text, ping=None: NEWS.append((text, ping))
