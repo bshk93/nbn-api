@@ -249,28 +249,37 @@ def _paste_mark(canvas: Image.Image, img: Optional[Image.Image], cx: int, cy: in
 
 
 def _face(canvas: Image.Image, img: Optional[Image.Image], cx: int, cy: int, r: int,
-          ring, initials: str, fill=WHITE):
-    """A circular headshot with a glowing team-colour ring; initials if none.
-    `fill` is what shows behind a cut-out."""
+          ring, initials: str):
+    """A circular headshot with a glowing team-colour ring; initials if none."""
     glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     ImageDraw.Draw(glow).ellipse([cx - r - 16, cy - r - 16, cx + r + 16, cy + r + 16], fill=ring + (170,))
     canvas.alpha_composite(glow.filter(ImageFilter.GaussianBlur(18)))
     d = ImageDraw.Draw(canvas)
     d.ellipse([cx - r - 7, cy - r - 7, cx + r + 7, cy + r + 7], fill=ring + (255,))
-    d.ellipse([cx - r - 2, cy - r - 2, cx + r + 2, cy + r + 2], fill=fill + (255,))
+    d.ellipse([cx - r - 2, cy - r - 2, cx + r + 2, cy + r + 2], fill=(255, 255, 255, 255))
     if img is not None:
         size = 2 * r
         face = img.resize((size, size), Image.LANCZOS).convert("RGBA")
         mask = Image.new("L", (size * 4, size * 4), 0)
         ImageDraw.Draw(mask).ellipse([0, 0, size * 4, size * 4], fill=255)
         mask = mask.resize((size, size), Image.LANCZOS)
-        disc = Image.new("RGBA", face.size, fill + (255,))
-        disc.alpha_composite(face)
-        canvas.paste(disc, (cx - r, cy - r), mask)
+        canvas.paste(face, (cx - r, cy - r), mask)
     else:
         d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(22, 26, 36, 255))
         f = _font("display", int(r * 0.9))
         d.text((cx, cy), initials, font=f, fill=WHITE, anchor="mm")
+
+
+def _cutout(canvas: Image.Image, img: Image.Image, cx: int, bottom: int, size: int):
+    """A cut-out standing on the band, nothing round it. The last sliver of the
+    neck softens, since the name is drawn over it."""
+    img = img.resize((size, size), Image.LANCZOS)
+    fade = Image.new("L", (1, size), 255)
+    start = int(size * 0.88)
+    for y in range(start, size):
+        fade.putpixel((0, y), round(255 * (size - 1 - y) / (size - 1 - start)))
+    img.putalpha(ImageChops.multiply(img.getchannel("A"), fade.resize(img.size)))
+    canvas.alpha_composite(img, (cx - size // 2, bottom - size))
 
 
 def _text(d, xy, s, font, fill=WHITE, anchor="la", shadow=True):
@@ -385,13 +394,13 @@ def render(data: dict, headshot: Callable[[str], Optional[Image.Image]] = defaul
         for side, cx in sides:
             team = feat[side]
             star = (feat.get("stars") or {}).get(side)
-            col = _hex(((theme.get(side) or {}).get("accent")), WHITE)
-            if _lum(col) < 60:
-                col = (225, 228, 235)
             _paste_mark(canvas, mark(team), cx, 216, 370)
             img = headshot(star["slug"]) if star else None
-            _face(canvas, img, cx, 200, r, col, _initials(star["name"]) if star else team,
-                  fill=c1 if side == "away" else c2)
+            if img is not None and img.mode == "RGBA":
+                _cutout(canvas, img, cx, 334, 244)
+            else:
+                _face(canvas, img, cx, 200, r, c1 if side == "away" else c2,
+                      _initials(star["name"]) if star else team)
             d = ImageDraw.Draw(canvas)
             nm = last_name(star["name"]).upper() if star else team
             _text(d, (cx, 322), nm, _fit(d, nm, "display", 48, 300), anchor="mt")
