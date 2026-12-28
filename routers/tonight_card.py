@@ -270,16 +270,18 @@ def _face(canvas: Image.Image, img: Optional[Image.Image], cx: int, cy: int, r: 
         d.text((cx, cy), initials, font=f, fill=WHITE, anchor="mm")
 
 
-def _cutout(canvas: Image.Image, img: Image.Image, cx: int, bottom: int, size: int):
-    """A cut-out standing on the band, nothing round it. The last sliver of the
-    neck softens, since the name is drawn over it."""
-    img = img.resize((size, size), Image.LANCZOS)
-    fade = Image.new("L", (1, size), 255)
-    start = int(size * 0.88)
-    for y in range(start, size):
-        fade.putpixel((0, y), round(255 * (size - 1 - y) / (size - 1 - start)))
-    img.putalpha(ImageChops.multiply(img.getchannel("A"), fade.resize(img.size)))
-    canvas.alpha_composite(img, (cx - size // 2, bottom - size))
+def _disc_face(canvas: Image.Image, img: Optional[Image.Image], cx: int, cy: int, r: int,
+               fill, ink, initials: str):
+    """A face on a flat disc, with no ring and no glow; initials if none."""
+    size = 2 * r
+    disc = Image.new("RGBA", (size, size), fill + (255,))
+    if img is not None:
+        disc.alpha_composite(img.convert("RGBA").resize((size, size), Image.LANCZOS))
+    else:
+        ImageDraw.Draw(disc).text((r, r), initials, font=_font("display", int(r * 0.9)), fill=ink, anchor="mm")
+    mask = Image.new("L", (size * 4, size * 4), 0)
+    ImageDraw.Draw(mask).ellipse([0, 0, size * 4 - 1, size * 4 - 1], fill=255)
+    canvas.paste(disc, (cx - r, cy - r), mask.resize((size, size), Image.LANCZOS))
 
 
 def _text(d, xy, s, font, fill=WHITE, anchor="la", shadow=True):
@@ -389,18 +391,18 @@ def render(data: dict, headshot: Callable[[str], Optional[Image.Image]] = defaul
             x0 += pw + 14
         _text(d, (x0, 54), label, lf, anchor="lm")
 
-        r = 96
+        r = 104
         sides = [("away", left + 150), ("home", right - 150)]
         for side, cx in sides:
             team = feat[side]
             star = (feat.get("stars") or {}).get(side)
             _paste_mark(canvas, mark(team), cx, 216, 370)
             img = headshot(star["slug"]) if star else None
-            if img is not None and img.mode == "RGBA":
-                _cutout(canvas, img, cx, 334, 244)
-            else:
-                _face(canvas, img, cx, 200, r, c1 if side == "away" else c2,
-                      _initials(star["name"]) if star else team)
+            primary = _hex((theme.get(side) or {}).get("primary"))
+            second = _hex((theme.get(side) or {}).get("accent"), WHITE)
+            if second == primary:   # Chicago, whose second colour is black
+                second = _mix((0, 0, 0), primary, 0.2)
+            _disc_face(canvas, img, cx, 200, r, second, primary, _initials(star["name"]) if star else team)
             d = ImageDraw.Draw(canvas)
             nm = last_name(star["name"]).upper() if star else team
             _text(d, (cx, 322), nm, _fit(d, nm, "display", 48, 300), anchor="mt")
