@@ -8,6 +8,7 @@ teams/lineup.js ranks total OVR, then position fit.
 
   names.js            nbnPlayerName        <->  routers/names.py player_name
   teams/lineup.js     computeStartingFive  <->  discord._compute_starting_five
+  teams/lineup.js     rotationFive         <->  discord._rotation_five
   award-race.js       6MOY filter          <->  game_starters.sixth_man_row
   award-race.js       ladder (all five)    <->  award_race.ladder (tweet charts)
   frivolities/        QUAD_VARS keys       <->  quadrants.STAT_KEYS
@@ -96,7 +97,7 @@ def _random_roster(rng: random.Random, n: int) -> list[dict]:
 
 
 def test_lineup():
-    from routers.discord import _compute_starting_five
+    from routers.discord import _compute_starting_five, _rotation_five
     print("\nteams/lineup.js <-> discord._compute_starting_five")
     rng = random.Random(20261116)
     rosters = [_random_roster(rng, rng.randint(3, 15)) for _ in range(300)]
@@ -119,6 +120,15 @@ def test_lineup():
                 print(f"    roster {i}: js {js[i]} py {py}")
     check(f"same five on {len(rosters)} rosters", bad == 0, f"{bad} differ")
     check("C and PF keep their own spots", js[-1][3:] == ["pf", "c"])
+
+    # Saved rotations, about a third of the slots naming someone who has left.
+    rots = [{s: rng.choice(r)["slug"] if rng.random() < 0.67 else "gone" for s in POS} for r in rosters]
+    js = node([SITE / "teams" / "lineup.js"],
+              "return input.map(([r, rot]) => (rotationFive(r, rot, r) || []).map(p => p ? p.slug : null))",
+              [[r, rot] for r, rot in zip(js_in, rots)])
+    py = [[p["slug"] if p else None for p in _rotation_five(r, rot, r) or []] for r, rot in zip(rosters, rots)]
+    bad = sum(a != b for a, b in zip(js, py))
+    check(f"same rotation five on {len(rosters)} rosters", bad == 0, f"{bad} differ")
 
 
 # ── 6MOY ─────────────────────────────────────────────────────────────────────

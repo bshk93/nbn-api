@@ -26,7 +26,7 @@ from .constants import COACHING_SETTINGS_FILE, COACHING_NOTES_FILE, POSITION_CHE
 from .storage import _load_json, _save_json, log_write, read_csv
 from .league_time import league_today_str
 from .auth import _resolve_token, get_token_info, has_role, require_role
-from . import coaching_history, game_day_notify
+from . import coaching_history, fo_hooks, game_day_notify
 
 router = APIRouter()
 
@@ -230,6 +230,7 @@ def put_coaching_settings(
         coaching_history.record(team, "saved", rec["updated_at"], rec["updated_by"],
                                 values=rec["values"], minutes=rec["minutes"])
     log_write(info, f"PUT coaching-settings/{team}")
+    fo_hooks.rotation_saved(team)
     try:
         from .players import load_player_bios
         waiting = pending_starts(rec.get("minutes") or {}, load_position_checks().get(team) or {},

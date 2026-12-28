@@ -61,7 +61,13 @@ check("saved rotation wins, two-way eligible", rot and slugs(five) == ["f-pg", "
 
 ROTATIONS["PHX"] = {"PG": "traded-away", "SG": "b-sg", "SF": "b-sg"}
 five, rot = d._starting_five("PHX", d._roster_augmented("PHX"))
-check("off-roster and repeat slots read empty", rot and slugs(five) == [None, "b-sg", None, None, None], slugs(five))
+check("off-roster and repeat slots go to the best at the position",
+      rot and slugs(five) == ["a-pg", "b-sg", "c-sf", "d-pf", "e-c"], slugs(five))
+
+ROTATIONS["LAL"] = {"PG": "h-pg", "SG": "i-sg", "SF": "h-pg", "PF": "k-pf", "C": "l-c"}
+five, rot = d._starting_five("LAL", [p for p in d._roster_augmented("LAL") if p["slug"] != "j-sf"])
+check("nobody eligible leaves the slot empty", rot and slugs(five) == ["h-pg", "i-sg", None, "k-pf", "l-c"], slugs(five))
+del ROTATIONS["LAL"]
 
 ROTATIONS["PHX"] = {"PG": "nobody", "C": "also-nobody"}
 five, rot = d._starting_five("PHX", d._roster_augmented("PHX"))
@@ -101,7 +107,7 @@ check("oriented off next game", r["title"].startswith("LAL @ PHX"), r["title"])
 check("links preview", r["url"] == "https://nbn.today/preview/?away=LAL&home=PHX&date=2026-11-02", r["url"])
 check("tip-off shown", "7:30p ET" in r["description"], r["description"])
 check("away field first, marked as saved", r["fields"][0]["name"] == "LAL starters", r["fields"][0]["name"])
-check("empty rotation slot shows a dash", "`SG` —" in r["fields"][0]["value"], r["fields"][0]["value"])
+check("an open rotation slot is filled from the roster", "`SG` Sg I" in r["fields"][0]["value"], r["fields"][0]["value"])
 
 check("unknown team", "Unknown team" in d.lineups_response("XXX", "LAL")["data"]["content"])
 check("same team twice", "different" in d.lineups_response("LAL", "lal")["data"]["content"])

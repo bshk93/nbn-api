@@ -331,9 +331,13 @@ def _block_key(name: str) -> str:
 
 def _scrub_trading_block(removals: dict[str, set[str]], bios: dict) -> None:
     """Remove players from their source teams' trading block entries after a trade or release.
+    Every way off a roster comes through here, so it also tells a team whose
+    saved rotation just lost someone.
 
     removals: {team_abbr: {slug, ...}}
     """
+    from . import fo_hooks
+    fo_hooks.left_roster(removals)
     from .roster_picks import (load_trading_block, save_trading_block, trading_block_lock,
                                _normalize_team_block)
     with trading_block_lock:
