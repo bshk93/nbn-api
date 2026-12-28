@@ -242,7 +242,7 @@ def _paste_mark(canvas: Image.Image, img: Optional[Image.Image], cx: int, cy: in
     k = box / max(img.size)
     img = img.resize((round(img.width * k), round(img.height * k)), Image.LANCZOS)
     dark = img.convert("RGB").convert("L", (0.138, 0.465, 0.047, 0))
-    alpha = ImageChops.subtract(img.getchannel("A"), dark).point(lambda v: int(v * 0.32))
+    alpha = ImageChops.subtract(img.getchannel("A"), dark).point(lambda v: int(v * 0.16))
     tint = Image.new("RGBA", img.size, WHITE + (0,))
     tint.putalpha(alpha)
     canvas.alpha_composite(tint, (cx - img.width // 2, cy - img.height // 2))
@@ -271,17 +271,18 @@ def _face(canvas: Image.Image, img: Optional[Image.Image], cx: int, cy: int, r: 
 
 
 def _disc_face(canvas: Image.Image, img: Optional[Image.Image], cx: int, cy: int, r: int,
-               fill, ink, initials: str):
-    """A face on a flat disc, with no ring and no glow; initials if none."""
+               fill, initials: str):
+    """A face on a half-clear disc, with no ring and no glow; initials if none."""
     size = 2 * r
-    disc = Image.new("RGBA", (size, size), fill + (255,))
+    disc = Image.new("RGBA", (size, size), fill + (128,))
     if img is not None:
         disc.alpha_composite(img.convert("RGBA").resize((size, size), Image.LANCZOS))
     else:
-        ImageDraw.Draw(disc).text((r, r), initials, font=_font("display", int(r * 0.9)), fill=ink, anchor="mm")
+        ImageDraw.Draw(disc).text((r, r), initials, font=_font("display", int(r * 0.9)), fill=WHITE, anchor="mm")
     mask = Image.new("L", (size * 4, size * 4), 0)
     ImageDraw.Draw(mask).ellipse([0, 0, size * 4 - 1, size * 4 - 1], fill=255)
-    canvas.paste(disc, (cx - r, cy - r), mask.resize((size, size), Image.LANCZOS))
+    disc.putalpha(ImageChops.multiply(disc.getchannel("A"), mask.resize((size, size), Image.LANCZOS)))
+    canvas.alpha_composite(disc, (cx - r, cy - r))
 
 
 def _text(d, xy, s, font, fill=WHITE, anchor="la", shadow=True):
@@ -401,8 +402,8 @@ def render(data: dict, headshot: Callable[[str], Optional[Image.Image]] = defaul
             primary = _hex((theme.get(side) or {}).get("primary"))
             second = _hex((theme.get(side) or {}).get("accent"), WHITE)
             if second == primary:   # Chicago, whose second colour is black
-                second = _mix((0, 0, 0), primary, 0.2)
-            _disc_face(canvas, img, cx, 200, r, second, primary, _initials(star["name"]) if star else team)
+                second = (0, 0, 0)
+            _disc_face(canvas, img, cx, 200, r, second, _initials(star["name"]) if star else team)
             d = ImageDraw.Draw(canvas)
             nm = last_name(star["name"]).upper() if star else team
             _text(d, (cx, 322), nm, _fit(d, nm, "display", 48, 300), anchor="mt")

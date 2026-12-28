@@ -107,7 +107,7 @@ Pinned by `tests/test_gamelog_index.py` (temp dir, no live data).
 - **The card reads the site checkout** (`NBN_SITE_DIR`, as og.py does) for
   `build/team-colors.json`, `logos/`, `logo.png` and the Barlow/Inter woff2s,
   with DejaVu as the fallback font. Faces come from
-  `headshots.cutout_path` on a flat disc in the team's second colour, or `headshot_path` when
+  `headshots.cutout_path` on a half-clear disc in the team's second colour, or `headshot_path` when
   he has no cut-out. Each team's secondary
   mark is faded in behind its star (`_paste_mark`). Raise `LOOK` when the drawing changes, or cards already on
   disk keep the old look.
