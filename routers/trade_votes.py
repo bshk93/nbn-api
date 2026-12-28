@@ -140,7 +140,7 @@ def card(rec: dict) -> dict:
     fields = []
     for s in rec["sides"]:
         fields += _fields(f"{s['team']} receives", [
-            f"{a['name']} from {a['from']}" + (f" · *{a['detail']}*" if a.get("detail") else "") for a in s["receives"]])
+            f"{a['name']} ({a['from']})" + (f" · *{a['detail']}*" if a.get("detail") else "") for a in s["receives"]])
     for s in rec["sides"]:
         fields += _fields(f"{s['team']} releases", [a["name"] for a in s["releases"]])
     counts = " · ".join(f"{'Even' if c == EVEN else c} **{n}**" for c, n in _counts(rec).items())
