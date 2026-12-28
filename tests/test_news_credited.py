@@ -83,6 +83,11 @@ out4 = news._article_view(published, None)
 check("list view carries credited once published", out4["credited"] == ["alice", "bob"])
 out5 = news._article_view(voting, None)
 check("list view hides credited before publish", out5["credited"] == [])
+via = {**plain, "byline": "Alice (via Claude)"}
+check("a set byline is what prints", news._byline(via) == "Alice (via Claude)")
+check("a set byline leaves the credited member name alone", news._credited(via) == ["alice"])
+check("a set byline replaces only the author's name",
+      news._byline({**published, "byline": "Alice (via Claude)"}) == "Alice (via Claude) and bob")
 check("byline of the published ranking", news._byline(published) == "alice and bob")
 
 print()

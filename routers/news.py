@@ -259,8 +259,13 @@ def _credited(a: dict) -> list[str]:
 
 
 def _byline(a: dict) -> str:
-    """The credited names as one line: "A", "A and B", "A, B and C"."""
-    names = _credited(a)
+    """The credited names as one line: "A", "A and B", "A, B and C".
+
+    An article's optional `byline` is how its author's name is printed, e.g.
+    "Nelson (via Claude)". It is display only: `author` stays the member name,
+    which edit rights, tips and notifications match on. No endpoint sets it;
+    it goes in the article's own file."""
+    names = [(a.get("byline") or n) if n == a.get("author") else n for n in _credited(a)]
     if len(names) <= 1:
         return names[0] if names else ""
     return ", ".join(names[:-1]) + " and " + names[-1]
