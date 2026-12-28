@@ -32,7 +32,7 @@ from nacl.exceptions import BadSignatureError
 from nacl.signing import VerifyKey
 
 from .constants import TEAM_NAMES, DERIVED_DIR, DATA_DIR, ATTRIBUTES_FILE, PLAYER_BIOS_FILE, OVR_FILE  # NBS_DATA_DIR; holds raw playoff box scores
-from .storage import _load_json, _current_league_year
+from .storage import _load_json, _current_league_year, _parse_dollar
 from .auth import _members_lock, load_members, save_members
 from .tips import perform_tip, TipError
 from .invest import compute_member_pnl  # per-stock P&L
@@ -147,7 +147,7 @@ def _display(player_field: str) -> str:
     return player_field
 
 
-def resolve_player(query: str, players: dict[str, str] | None = None, usage: str = "/stats player:<name>"):
+def resolve_player(query: str, players: dict[str, str] | None = None, usage: str = "/player stats player:<name>"):
     """Resolve a free-form name to (slug, display_name), or return a dict of
     suggestions / not-found info. By default, only players who actually have
     stats rows are considered (those are the only ones /stats et al. can show);
@@ -468,7 +468,7 @@ def ratings_response(query: str) -> dict:
     players = {slug: _display(bios[slug]["name"]).title()
                for slug, entries in attrs_data.items() if entries and slug in bios}
 
-    resolved = resolve_player(query, players=players, usage="/ratings player:<name>")
+    resolved = resolve_player(query, players=players, usage="/player ratings player:<name>")
     if isinstance(resolved, dict):
         return _error(resolved["error"])
     slug, name = resolved
@@ -636,9 +636,12 @@ DEPTH_SLOTS = ["PG", "SG", "SF", "PF", "C"]
 _HOLD_TAG = {"UFA": "UFA", "RFA": "RFA", "PLAYER_OPT": "PO", "TEAM_OPT": "TO", "NON_GTD": "NG"}
 
 
-def _player_line(p: dict, bold: bool) -> str:
+def _player_line(p: dict, bold: bool, salary: bool = False) -> str:
     tag = f" ({_HOLD_TAG[p['hold_type']]})" if p.get("hold_type") in _HOLD_TAG else ""
-    text = f"{_display_name(p['name_raw'])} — {_fmt_ovr(p['ovr'])}{tag}"
+    text = f"{_display_name(p['name_raw'])} — {_fmt_ovr(p['ovr'])}"
+    if salary and p.get("salary"):
+        text += f" · ${p['salary'] / 1e6:.1f}M"
+    text += tag
     return f"**{text}**" if bold else text
 
 
@@ -784,6 +787,7 @@ def _roster_augmented(team: str, bios: dict | None = None, ovr_history: dict | N
             "ovr": current_ovr.get(slug),
             "type": bio.get("type") or "",
             "hold_type": hold,
+            "salary": _parse_dollar((bio.get("salaries") or {}).get(cur_season)),
         })
     return players
 
@@ -833,8 +837,9 @@ def roster_response(team_arg: str) -> dict:
     blocks = []
     for slot, row in zip(DEPTH_SLOTS, rows):
         starter, *reserves = row
-        block = [f"**{slot}**", _player_line(starter, bold=True) if starter else "*(none eligible)*"]
-        block += [_player_line(p, bold=False) for p in reserves]
+        block = [f"**{slot}**", _player_line(starter, bold=True, salary=True) if starter
+                 else "*(none eligible)*"]
+        block += [_player_line(p, bold=False, salary=True) for p in reserves]
         blocks.append("\n".join(block))
 
     rest = sorted((p for p in players if p["type"] != "player" and id(p) not in started_ids),
@@ -844,10 +849,13 @@ def roster_response(team_arg: str) -> dict:
         rest_by_type.setdefault(p["type"], []).append(p)
     for t, plist in rest_by_type.items():
         block = [f"**{_ROSTER_TYPE_LABELS.get(t, t.title() or 'Other')}**"]
-        block += [_player_line(p, bold=False) for p in plist]
+        block += [_player_line(p, bold=False, salary=True) for p in plist]
         blocks.append("\n".join(block))
 
-    desc = "\n\n".join(blocks)
+    from .txn.caps import _compute_team_salary_ex_holds
+    cur = _current_league_year()
+    payroll = _compute_team_salary_ex_holds(team, player_bios_shared(), cur)
+    desc = "\n\n".join(blocks) + f"\n\nPayroll {cur}: **${payroll / 1e6:.1f}M**"
     if len(desc) > 4090:
         desc = desc[:4080] + "\n…"
 
@@ -1079,17 +1087,29 @@ def _norm_season(s: str) -> str:
 
 # ── /leaders ──────────────────────────────────────────────────────────────────
 
-def leaders_response(stat_arg: str, season_arg: str, team_arg: str) -> dict:
+def leaders_response(stat_arg: str, season_arg: str, team_arg: str,
+                     kind: str = "reg", mode: str = "total") -> dict:
+    """Top 10 for one stat. `season_arg` is a season, `all` for all-time, or
+    empty for the latest season on record; `mode` is `total` or `pg` (per
+    game, with a games floor so a two-game cameo can't lead); `kind` is `reg`
+    or `playoffs`."""
     stat = (stat_arg or "PTS").strip().upper()
     if stat not in LEADER_STATS:
         stat = "PTS"
-    season = _norm_season(season_arg)
+    playoffs = kind == "playoffs"
+    rows = _load_csv(PLAYOFFS_CSV if playoffs else SEASONS_CSV)
+    seasons = sorted({r.get("SEASON") for r in rows if r.get("SEASON")}, key=_season_sort_key)
+    arg = (season_arg or "").strip().lower()
+    all_time = arg in ("all", "all-time", "alltime", "career")
+    season = "" if all_time else (_norm_season(season_arg) if arg else (seasons[-1] if seasons else ""))
     team = (team_arg or "").strip().upper()
     if team and team not in TEAM_NAMES:
         return _error(f"Unknown team **{team_arg}**. Use a 3-letter abbreviation, e.g. `HOU`.")
+    if season and season not in seasons:
+        return _error(f"No {'playoff ' if playoffs else ''}stats for **{season}**.")
 
-    agg: dict[str, list] = {}  # slug -> [short_name, total]
-    for r in _load_csv(SEASONS_CSV):
+    agg: dict[str, list] = {}  # slug -> [short_name, total, games]
+    for r in rows:
         if season and r.get("SEASON") != season:
             continue
         if team and r.get("TEAM") != team:
@@ -1097,22 +1117,39 @@ def leaders_response(stat_arg: str, season_arg: str, team_arg: str) -> dict:
         slug = (r.get("SLUG") or "").strip()
         if not slug:
             continue
-        e = agg.setdefault(slug, [_short_name(r.get("PLAYER", "")), 0.0])
+        e = agg.setdefault(slug, [_short_name(r.get("PLAYER", "")), 0.0, 0.0])
         e[1] += _to_num(r.get(stat))
+        e[2] += _to_num(r.get("G"))
 
     if not agg:
         scope = " / ".join(x for x in (season, team) if x) or "those filters"
         return _error(f"No data for {scope}.")
 
-    ranked = sorted(agg.values(), key=lambda x: -x[1])[:10]
-    data_rows = [[f"{i+1}.", nm, f"{int(tot):,}"] for i, (nm, tot) in enumerate(ranked)]
-    table = _grid([("#", True), ("PLAYER", True), (stat, False)], data_rows)
+    per_game = mode == "pg"
+    floor = 0
+    if per_game:
+        if all_time:
+            floor = 25 if playoffs else 150
+        else:
+            floor = max(1, round(max(e[2] for e in agg.values()) * (0.3 if playoffs else 0.5)))
+        pool = [(nm, tot / g, g) for nm, tot, g in agg.values() if g >= floor and g]
+    else:
+        pool = [(nm, tot, g) for nm, tot, g in agg.values()]
+    if not pool:
+        return _error("Nobody has played enough games to qualify yet.")
+    ranked = sorted(pool, key=lambda x: -x[1])[:10]
+    fmt = (lambda v: f"{v:.1f}") if per_game else (lambda v: f"{int(v):,}")
+    data_rows = [[f"{i+1}.", nm, str(int(g)), fmt(v)] for i, (nm, v, g) in enumerate(ranked)]
+    label = stat + ("/G" if per_game else "")
+    table = _grid([("#", True), ("PLAYER", True), ("G", False), (label, False)], data_rows)
 
-    scope = " ".join(x for x in (season, team) if x)
-    title = f"{scope + ' ' if scope else 'All-Time '}{LEADER_STATS[stat]} Leaders"
+    scope = "All-Time" if all_time else season
+    title = f"{scope}{' ' + team if team else ''} {'Playoff ' if playoffs else ''}{LEADER_STATS[stat]} Leaders"
+    foot = ("per game" + (f", min {floor} games" if floor > 1 else "")) if per_game else "totals"
     return _embed(title, "```\n" + table + "\n```",
                   color=TEAM_COLORS.get(team, NBN_BLUE),
-                  footer="NBN leaders · regular-season totals")
+                  url="https://nbn.today/stats/totals/",
+                  footer=f"NBN leaders · {'playoffs' if playoffs else 'regular season'} {foot}")
 
 
 # ── /compare ──────────────────────────────────────────────────────────────────
@@ -1178,18 +1215,61 @@ def standings_response(season_arg: str) -> dict:
         c = (r.get("SEED") or "?-").split("-")[0]
         conf.setdefault(c, []).append(r)
 
+    live = season == seasons[-1] and season == _current_league_year()
+    streaks, odds = (_live_standings_extras(season) if live else ({}, {}))
+
     parts = []
     for c in ("East", "West"):
         teams = conf.get(c)
         if not teams:
             continue
         teams.sort(key=lambda r: int(r.get("SEED_NUM") or 999))
-        data = [[f"{r.get('SEED_NUM')}.", r.get("TEAM"), f"{r.get('W')}–{r.get('L')}"]
-                for r in teams]
-        parts.append(f"**{c}ern Conference**\n```\n"
-                     + _grid([("#", True), ("TM", True), ("W-L", False)], data) + "\n```")
+        lead = teams[0]
+        lw, ll = int(_to_num(lead.get("W"))), int(_to_num(lead.get("L")))
+        data = []
+        for r in teams:
+            w, l = int(_to_num(r.get("W"))), int(_to_num(r.get("L")))
+            gb = ((lw - w) + (l - ll)) / 2
+            row = [f"{r.get('SEED_NUM')}.", r.get("TEAM"), f"{w}-{l}",
+                   "–" if gb == 0 else f"{gb:g}"]
+            if live:
+                row += [streaks.get(r.get("TEAM"), ""), odds.get(r.get("TEAM"), "")]
+            data.append(row)
+        cols = [("#", True), ("TM", True), ("W-L", False), ("GB", False)]
+        if live:
+            cols += [("STRK", False), ("PO%", False)]
+        parts.append(f"**{c}ern Conference**\n```\n" + _grid(cols, data) + "\n```")
 
-    return _embed(f"Standings — {season}", "\n".join(parts), footer="NBN standings")
+    foot = "NBN standings" + (" · PO% from the playoff-odds model" if live and odds else "")
+    return _embed(f"Standings — {season}", "\n".join(parts),
+                  url="https://nbn.today/standings/", footer=foot)
+
+
+def _live_standings_extras(season: str) -> tuple[dict, dict]:
+    """Each team's current streak (`W3`) and playoff odds (`87%`), both
+    best-effort: a missing odds run or game index leaves the column blank."""
+    streaks, odds = {}, {}
+    try:
+        from .game_highs import get_index
+        from .tonight import season_results, streak
+        results = season_results(get_index()[0], season)
+        for t in TEAM_NAMES:
+            k, n = streak(results, t)
+            if k:
+                streaks[t] = f"{k}{n}"
+    except Exception:
+        logger.exception("standings: streaks unavailable")
+    try:
+        from .playoff_odds import CURRENT_FILE as ODDS_FILE
+        run = _load_json(ODDS_FILE, None)
+        if run and run.get("season") == season:
+            for t in run.get("teams", []):
+                p = t.get("playoffs")
+                odds[t["team"]] = (">99%" if 0.995 <= p < 1 else "<1%" if 0 < p < 0.005
+                                   else f"{round(p * 100)}%")
+    except Exception:
+        logger.exception("standings: odds unavailable")
+    return streaks, odds
 
 
 # ── /playoff-series ───────────────────────────────────────────────────────────
@@ -1689,119 +1769,113 @@ def trades_response(invoker: dict, member_arg: str) -> dict:
 
 # ── /help ─────────────────────────────────────────────────────────────────────
 
-_HELP_GROUPS = [
-    ("Players", [
-        "`/stats player` — season-by-season averages",
-        "`/career player` — career totals + averages",
-        "`/awards player` — rings, MVP, All-NBN, All-Star…",
-        "`/compare player1 player2 [season]` — side-by-side averages",
-        "`/ratings player` — NBA 2K attribute ratings",
-    ]),
-    ("Teams & League", [
-        "`/team team [season]` — roster + per-game stats",
-        "`/roster team` — current roster: starting five, bench, two-way, dead cap",
-        "`/lineups team1 team2` — both teams' starting fives (+ next meeting)",
-        "`/team-ratings team` — average 2K attributes + league rank across a team's top 8 players",
-        "`/standings [season]` — conference standings",
-        "`/leaders [stat] [season] [team]` — top-10 totals",
-        "`/h2h team1 team2` — all-time H2H between two teams",
-        "`/mh2h @member1 @member2` — all-time H2H between two members",
-        "`/playoff-series year team1 team2` — series result, games, leaders",
-        "`/champions` — every season's champion + runner-up",
-        "`/nbntv-schedule` — upcoming games flagged to be streamed",
-    ]),
-    ("NB¥ Economy", [
-        "`/nbyen` — your balance (private)",
-        "`/nbyen-leaders` — net worth leaders (cash + everything held)",
-        "`/trades [member]` — Wall Street P&L per stock (realized + unrealized)",
-        "`/tip user amount [message]` — tip NB¥ to a member",
-        "`/whoami` — your Discord link status",
-        "`/token` — your API token (private)",
-        "`/link member user` — (admin) link a Discord user to a member",
-    ]),
-]
+# ── Command dispatch ──────────────────────────────────────────────────────────
+
+def dispatch(data: dict, invoker: dict, channel_id: str = "") -> dict:
+    """Answer one command. The table of commands is `discord_commands.COMMANDS`."""
+    from .discord_commands import dispatch as _dispatch
+    return _with_link_button(_dispatch(data, invoker, channel_id))
 
 
 def help_response() -> dict:
-    fields = [{"name": title, "value": "\n".join(cmds), "inline": False}
-              for title, cmds in _HELP_GROUPS]
-    embed = {
-        "title": "NBN Bot — Commands",
-        "color": NBN_BLUE,
-        "description": "Player names fuzzy-match; team args are 3-letter abbreviations "
-                       "(e.g. `HOU`); seasons are `YY-YY` (e.g. `25-26`).",
-        "fields": fields,
-        "footer": {"text": "nbn.today"},
-    }
-    return {"type": CHANNEL_MESSAGE, "data": {"embeds": [embed], "flags": EPHEMERAL}}
+    from .discord_commands import help_response as _help
+    return _help()
 
 
-# ── Command dispatch ──────────────────────────────────────────────────────────
+def _with_link_button(resp: dict) -> dict:
+    """An "Open on nbn.today" button under any public embed that links a page."""
+    data = resp.get("data") or {}
+    embeds = data.get("embeds") or []
+    url = next((e.get("url") for e in embeds if e.get("url")), None)
+    if url and not data.get("components") and not (data.get("flags", 0) & EPHEMERAL):
+        data["components"] = [{"type": 1, "components": [
+            {"type": 2, "style": 5, "label": "Open on nbn.today", "url": url}]}]
+    return resp
 
-def _option(data: dict, name: str) -> str:
-    for opt in data.get("options", []):
-        if opt.get("name") == name:
-            return str(opt.get("value", "")).strip()
-    return ""
+
+# ── Slow commands and attachments ─────────────────────────────────────────────
+# Discord drops an answer that takes over 3 seconds. A command gets
+# INLINE_BUDGET to answer inline; past that the endpoint sends "thinking…"
+# (a deferred response) and edits the answer in when it is ready, through the
+# interaction's own webhook (valid 15 minutes, no bot token needed). An answer
+# that turns out private (an error) can't replace a public "thinking…", so
+# that one is deleted and the answer sent as a private follow-up instead.
+
+INLINE_BUDGET = 2.2
+DEFERRED_CHANNEL_MESSAGE = 5
+AUTOCOMPLETE = 4
+AUTOCOMPLETE_RESULT = 8
+_DISCORD_API = "https://discord.com/api/v10"
+_pending: set = set()   # keeps background follow-ups alive until they finish
 
 
-def dispatch(data: dict, invoker: dict) -> dict:
-    cmd = data.get("name", "")
-    if cmd == "help":
-        return help_response()
-    if cmd == "whoami":
-        return whoami_response(invoker)
-    if cmd == "link":
-        return link_response(invoker, _option(data, "member"), _option(data, "user"))
-    if cmd == "nbyen":
-        return balance_response(invoker)
-    if cmd == "token":
-        return token_response(invoker)
-    if cmd == "tip":
-        return tip_response(invoker, _option(data, "user"), _option(data, "amount"),
-                            _option(data, "message"))
-    if cmd == "trades":
-        return trades_response(invoker, _option(data, "member"))
-    if cmd == "stats":
-        return stats_response(_option(data, "player"))
-    if cmd == "career":
-        return career_response(_option(data, "player"))
-    if cmd == "awards":
-        return awards_response(_option(data, "player"))
-    if cmd == "ratings":
-        return ratings_response(_option(data, "player"))
-    if cmd == "team":
-        return team_response(_option(data, "team"), _option(data, "season"))
-    if cmd == "roster":
-        return roster_response(_option(data, "team"))
-    if cmd == "lineups":
-        return lineups_response(_option(data, "team1"), _option(data, "team2"))
-    if cmd == "team-ratings":
-        return team_ratings_response(_option(data, "team"))
-    if cmd == "leaders":
-        return leaders_response(_option(data, "stat"), _option(data, "season"),
-                                _option(data, "team"))
-    if cmd == "compare":
-        return compare_response(_option(data, "player1"), _option(data, "player2"),
-                                _option(data, "season"))
-    if cmd == "standings":
-        return standings_response(_option(data, "season"))
-    if cmd == "playoff-series":
-        return playoff_series_response(_option(data, "year"), _option(data, "team1"),
-                                       _option(data, "team2"))
-    if cmd == "nbyen-leaders":
-        return balances_response()
-    if cmd == "h2h":
-        return h2h_response(_option(data, "team1"), _option(data, "team2"))
-    if cmd == "mh2h":
-        u1 = next((o["value"] for o in data.get("options", []) if o["name"] == "member1"), None)
-        u2 = next((o["value"] for o in data.get("options", []) if o["name"] == "member2"), None)
-        return mh2h_response(str(u1), str(u2))
-    if cmd == "champions":
-        return champions_response()
-    if cmd == "nbntv-schedule":
-        return nbntv_schedule_response()
-    return _error(f"Unknown command: {cmd}")
+def _multipart(payload: dict, files: list) -> tuple[bytes, str]:
+    boundary = "nbnboundary" + os.urandom(8).hex()
+    payload = dict(payload)
+    payload["attachments"] = [{"id": i, "filename": f[0]} for i, f in enumerate(files)]
+    out = io.BytesIO()
+
+    def part(headers: str, body: bytes):
+        out.write(f"--{boundary}\r\n{headers}\r\n\r\n".encode())
+        out.write(body)
+        out.write(b"\r\n")
+
+    part('Content-Disposition: form-data; name="payload_json"\r\nContent-Type: application/json',
+         json.dumps(payload).encode())
+    for i, (name, data, mime) in enumerate(files):
+        part(f'Content-Disposition: form-data; name="files[{i}]"; filename="{name}"\r\n'
+             f"Content-Type: {mime}", data)
+    out.write(f"--{boundary}--\r\n".encode())
+    return out.getvalue(), f"multipart/form-data; boundary={boundary}"
+
+
+def _http_response(resp: dict) -> Response | dict:
+    files = resp.pop("_files", None)
+    if not files:
+        return resp
+    body, ctype = _multipart(resp, files)
+    return Response(content=body, media_type=ctype)
+
+
+async def _follow_up(task, app_id: str, token: str) -> None:
+    import httpx
+    base = f"{_DISCORD_API}/webhooks/{app_id}/{token}"
+    try:
+        resp = await task
+    except Exception:
+        logger.exception("discord command failed (deferred)")
+        resp = _error("Something went wrong.")
+    data = resp.get("data") or {}
+    files = resp.pop("_files", None)
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            if data.get("flags", 0) & EPHEMERAL:
+                await client.delete(f"{base}/messages/@original")
+                await client.post(base, json=data)
+                return
+            if files:
+                body, ctype = _multipart(data, files)
+                await client.patch(f"{base}/messages/@original", content=body,
+                                   headers={"Content-Type": ctype})
+            else:
+                await client.patch(f"{base}/messages/@original", json=data)
+    except Exception:
+        logger.exception("discord follow-up failed")
+
+
+async def _answer(payload: dict, invoker: dict):
+    import asyncio
+    from starlette.concurrency import run_in_threadpool
+    task = asyncio.ensure_future(run_in_threadpool(
+        dispatch, payload.get("data", {}), invoker, str(payload.get("channel_id") or "")))
+    done, _ = await asyncio.wait({task}, timeout=INLINE_BUDGET)
+    if done:
+        return _http_response(task.result())
+    job = asyncio.ensure_future(_follow_up(task, str(payload.get("application_id")),
+                                           payload.get("token", "")))
+    _pending.add(job)
+    job.add_done_callback(_pending.discard)
+    return {"type": DEFERRED_CHANNEL_MESSAGE}
 
 
 @router.post("/api/discord/interactions")
@@ -1816,11 +1890,19 @@ async def interactions(request: Request):
     itype = payload.get("type")
     if itype == PING:
         return {"type": PONG}
+    if itype == AUTOCOMPLETE:
+        from .discord_commands import autocomplete
+        try:
+            choices = autocomplete(payload.get("data", {}))
+        except Exception:
+            logger.exception("discord autocomplete failed")
+            choices = []
+        return {"type": AUTOCOMPLETE_RESULT, "data": {"choices": choices}}
     if itype == APPLICATION_COMMAND:
         # Guild commands carry the invoker under member.user; DMs under user.
         invoker = (payload.get("member") or {}).get("user") or payload.get("user") or {}
         try:
-            return dispatch(payload.get("data", {}), invoker)
+            return await _answer(payload, invoker)
         except Exception:
             logger.exception("discord command failed")
             return {"type": CHANNEL_MESSAGE,

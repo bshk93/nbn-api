@@ -166,7 +166,7 @@ without reading it.
 | Who started each game (`game_starters.py`), 6MOY eligibility | same | guess a five 2K never saw; change `sixth_man_row` without `award-race.js` (pinned by `test_js_mirrors`) |
 | Coaching history (`coaching_history.py`, `seed_coaching_history.py`) | the module docstring | serve it to anyone but the team's own role, streamers and admin; write it through `_atomic_write` (that would put a private profile in the public edit log); let a failed history write fail a save |
 | Injury report (`injuries.py`) | same | heal a long injury without `confirm_heals` |
-| Discord slash commands (`discord.py`) | `docs/discord-and-twitch.md` | let `_compute_starting_five` drift from `lineup.js` (`test_js_mirrors`) |
+| Discord slash commands (`discord.py`, `discord_commands.py`, `discord_league.py`) | `docs/discord-and-twitch.md` | define a command anywhere but `COMMANDS`; let `_compute_starting_five` drift from `lineup.js` (`test_js_mirrors`) |
 | #roster-log mirror (`roster_log_relay.py`) | same | summarise or interpret a message; advance the cursor past an unsent one |
 | Front office notifications (`fo_*.py`) | same | post while a former member is still in the thread (`held`); send from inside a request; let a button act for a team the clicker has no role on |
 | Twitch live banner and go-live post (`stream_live.py`, `stream_notify.py`) | same | use the broadcaster's refresh token for `/streams`; post twice for one stream |
