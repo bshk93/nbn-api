@@ -176,6 +176,10 @@ def _check_two_way_terms(contract: "ContractIn", player: str, team: Optional[str
     Bryce McGowens' MIA two-way, which declared 4, won a PDC ballot on the
     report alone. A count that is wrong is fixed by declaring the right figure
     on the contract, which beats the count, not by forcing past it.
+
+    The limit covers every season of the deal, as in the NBA: a player with 3
+    years can only sign for one. Until 2026-12-28 only the first season was
+    read, and Pete Nance (3 years) won a two-year SAS two-way.
     """
     checks = []
     holds = contract.cap_holds or {}
@@ -202,8 +206,12 @@ def _check_two_way_terms(contract: "ContractIn", player: str, team: Optional[str
     if declared is not None:
         exp, basis = int(declared), "declared on the contract"
     else:
-        exp = years_of_service.years_of_service(bio, season, player)
+        exp = years_of_service.years_of_service(bio, years[0] if years else season, player)
         basis = "NBN years of service" if exp is not None else None
+    # Each season of the deal adds a year, so the last one has the most.
+    last_exp = exp
+    if exp is not None and years:
+        last_exp = exp + _season_start(years[-1]) - _season_start(years[0])
     if exp is None:
         checks.append(CheckResult(
             check="two_way_experience", passed=True, level="info",
@@ -216,6 +224,15 @@ def _check_two_way_terms(contract: "ContractIn", player: str, team: Optional[str
             message=(f"{name} has {exp} years of experience ({basis}). A two-way is only for "
                      f"players with {TWO_WAY_MAX_EXPERIENCE} or fewer (§ 2.2). Sign a standard "
                      f"contract instead."),
+        ))
+    elif last_exp > TWO_WAY_MAX_EXPERIENCE:
+        allowed = TWO_WAY_MAX_EXPERIENCE - exp + 1
+        checks.append(CheckResult(
+            check="two_way_experience", passed=False, level="error",
+            message=(f"{name} has {exp} years of experience entering {years[0]} ({basis}) and would "
+                     f"have {last_exp} entering {years[-1]}. A two-way can't cover a season entered "
+                     f"with more than {TWO_WAY_MAX_EXPERIENCE} (§ 2.2), so this one can run at most "
+                     f"{allowed} year{'s' if allowed != 1 else ''}."),
         ))
     else:
         checks.append(CheckResult(
