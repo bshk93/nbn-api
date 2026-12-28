@@ -98,6 +98,12 @@ Pinned by `tests/test_gamelog_index.py` (temp dir, no live data).
   mean Game Score over the last 5 games *for this team*, 3 minimum, else top
   OVR in `home._five`) are its docstring. Career milestones are added on the
   page from milestones.js, which is their one home.
+- **Holidays** are `routers/holidays.py`, in the answer as `holiday`
+  (`{key, greeting, art, bits, emoji}` or null). The greeting takes the left
+  column and the count drops under it; the art is nbn-today's
+  `icons/holidays/` (SVG on the page, PNG on the card, drawn without it if a
+  file is missing). A holiday with no games (Thanksgiving, Christmas Eve) is
+  greeted on the homepage only: the post still skips a day with no games.
 - **The card reads the site checkout** (`NBN_SITE_DIR`, as og.py does) for
   `build/team-colors.json`, `logos/`, `logo.png` and the Barlow/Inter woff2s,
   with DejaVu as the fallback font. Headshots come from `headshots.headshot_path`.

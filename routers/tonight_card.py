@@ -34,6 +34,7 @@ from fastapi.responses import Response
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from .constants import DATA_DIR
+from .holidays import greeting
 from .tonight import SITE_DIR, _check_date, _team_colors, last_name, tonight
 
 router = APIRouter()
@@ -129,6 +130,14 @@ def default_logo(team: str) -> Optional[Image.Image]:
         except OSError:
             continue
     return None
+
+
+def default_art(name: str) -> Optional[Image.Image]:
+    """A holiday picture from the site checkout (`routers/holidays.py`)."""
+    try:
+        return Image.open(SITE_DIR / "icons" / "holidays" / f"{name}.png").convert("RGBA")
+    except OSError:
+        return None
 
 
 # ── Drawing ──────────────────────────────────────────────────────────────────
@@ -246,9 +255,45 @@ def _initials(name: str) -> str:
     return "".join(p[0] for p in parts[:2]).upper() or "?"
 
 
+# Where the holiday's small pictures go: (x, y, size, turn, opacity), in the
+# gaps around the greeting, the faces and the names, so they never sit under
+# words. Taken in turn from the holiday's `bits`.
+BITS = [(385, 66, 74, -14, 235), (412, 176, 50, 12, 200), (398, 505, 66, -8, 225),
+        (486, 62, 44, 18, 190), (742, 122, 46, -10, 200), (850, 118, 40, 14, 190),
+        (1140, 132, 54, 10, 215), (1150, 240, 42, -16, 190), (1150, 500, 70, 12, 235),
+        (470, 512, 42, 16, 190), (300, 56, 50, 10, 210), (795, 420, 48, -12, 200)]
+
+
+def _holiday_bits(canvas: Image.Image, names: list, art) -> None:
+    pics = [p for p in (art(n) for n in names) if p is not None]
+    if not pics:
+        return
+    for i, (cx, cy, size, turn, alpha) in enumerate(BITS):
+        img = _fit_logo(pics[i % len(pics)], size).rotate(turn, Image.BICUBIC, expand=True)
+        img.putalpha(img.getchannel("A").point(lambda v, a=alpha: v * a // 255))
+        canvas.alpha_composite(img, (cx - img.width // 2, cy - img.height // 2))
+
+
+def _holiday_column(canvas: Image.Image, hol: dict, n: int, date_line: str, art) -> None:
+    """The left column on a holiday: its picture and greeting lead, and the
+    night's count drops to one line under them."""
+    pic = art(hol["art"]) if hol.get("art") else None
+    top = 206 if pic is not None else 120
+    if pic is not None:
+        pic = _fit_logo(pic, 172)
+        canvas.alpha_composite(pic, (60, 26 + (172 - pic.height) // 2))
+    d = ImageDraw.Draw(canvas)
+    first, second = (s.upper() for s in hol["greeting"])
+    _text(d, (60, top), first, _font("display", 84))
+    _text(d, (60, top + 118), second, _fit(d, second, "display", 92, 330), fill=GOLD, anchor="lm")
+    _text(d, (60, top + 178), f"{n} GAME{'S' if n != 1 else ''} TONIGHT", _font("display", 48))
+    _text(d, (62, top + 238), date_line, _font("display", 30), fill=(255, 255, 255, 230))
+
+
 def render(data: dict, headshot: Callable[[str], Optional[Image.Image]] = default_headshot,
            logo: Callable[[str], Optional[Image.Image]] = default_logo,
-           colors: Optional[dict] = None) -> bytes:
+           colors: Optional[dict] = None,
+           art: Callable[[str], Optional[Image.Image]] = default_art) -> bytes:
     games = data.get("games") or []
     feat = next((g for g in games if g.get("featured")), games[0] if games else None)
     theme = data.get("theme") or {}
@@ -260,12 +305,18 @@ def render(data: dict, headshot: Callable[[str], Optional[Image.Image]] = defaul
     day = _date.fromisoformat(data["date"])
     n = data.get("count", len(games))
 
-    # Left: the count.
-    _text(d, (56, 22), str(n), _font("display", 230))
-    _text(d, (60, 262), "GAMES" if n != 1 else "GAME", _font("display", 84))
-    _text(d, (60, 336), "TONIGHT", _font("display", 84))
-    _text(d, (62, 432), f"{day.strftime('%a').upper()} {day.month}/{day.day}/{day.year % 100:02d}",
-          _font("display", 30), fill=(255, 255, 255, 230))
+    # Left: the count, or on a holiday the greeting with the count under it.
+    date_line = f"{day.strftime('%a').upper()} {day.month}/{day.day}/{day.year % 100:02d}"
+    hol = data.get("holiday")
+    if hol:
+        _holiday_bits(canvas, hol["bits"], art)
+        _holiday_column(canvas, hol, n, date_line, art)
+        d = ImageDraw.Draw(canvas)
+    else:
+        _text(d, (56, 22), str(n), _font("display", 230))
+        _text(d, (60, 262), "GAMES" if n != 1 else "GAME", _font("display", 84))
+        _text(d, (60, 336), "TONIGHT", _font("display", 84))
+        _text(d, (62, 432), date_line, _font("display", 30), fill=(255, 255, 255, 230))
 
     if feat:
         # Right: the featured matchup.
@@ -433,6 +484,11 @@ def build_post(data: dict) -> dict:
     n = data.get("count", len(games))
     when = f"{day.strftime('%A')}, {day.strftime('%b')} {day.day}"
     content = f"\U0001F3C0 **{n} game{'s' if n != 1 else ''} tonight** · {when}"
+    hol = data.get("holiday")
+    if hol:
+        # MLK Day's line is a tribute, not a cheer.
+        bang = "" if hol["key"] == "mlk" else "!"
+        content = f"{hol['emoji']} **{greeting(hol)}{bang}** {n} game{'s' if n != 1 else ''} tonight · {when}"
     embed = {
         "title": f"Tonight in the NBN · {day.strftime('%b')} {day.day}",
         "url": f"{SITE_URL}/",

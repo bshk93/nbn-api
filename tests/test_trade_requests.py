@@ -654,6 +654,7 @@ def noted(note, **kw):
 
 raises("a note over the chat's limit is refused", 422,
        lambda: tr.create_trade_request(noted("x" * (neg.MAX_TEXT + 1)), PHX_GM))
+nr: dict = {}   # set inside the lambda below; named here so CI's undefined-name check can see it
 notes = team_notes_during(lambda: globals().update(nr=tr.create_trade_request(noted("  Need a wing back  "), PHX_GM)))
 nid = nr["id"]
 check("both teams' notices quote the note", len(notes) == 2 and all("Need a wing back" in x for _, x in notes), notes)

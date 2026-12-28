@@ -11,6 +11,8 @@ What must keep being true:
     odds between 25% and 75%);
   * last night is the newest earlier date with box scores, ranked by Game Score;
   * the card renders at 1200x675 with no headshots and no logos at all;
+  * a holiday is greeted on the card and in the message, from the one answer,
+    and a missing picture never stops the card;
   * a date is posted at most once, and a day with no games posts nothing.
 
     venv/bin/python -m tests.test_tonight
@@ -165,6 +167,32 @@ with tempfile.TemporaryDirectory() as tmp:
         check("no logo file is None", C.default_logo("BOS") is None)
     finally:
         C.SITE_DIR = orig_site
+
+print("\nholidays")
+from routers import holidays as HD  # noqa: E402
+key = lambda d: (HD.holiday(d) or {}).get("key")  # noqa: E731
+check("fixed dates", [key(d) for d in ("2026-10-31", "2026-12-24", "2026-12-25", "2026-12-31", "2027-01-01",
+                                       "2027-02-14", "2027-03-17")]
+      == ["halloween", "christmas-eve", "christmas", "new-years-eve", "new-year", "valentines", "st-patricks"])
+check("Thanksgiving is the 4th Thursday", key("2026-11-26") == "thanksgiving" and key("2023-11-23") == "thanksgiving"
+      and key("2023-11-30") is None)
+check("MLK Day is the 3rd Monday", key("2027-01-18") == "mlk" and key("2024-01-15") == "mlk" and key("2027-01-25") is None)
+check("Easter", [HD.easter(y).isoformat() for y in (2024, 2025, 2026, 2027, 2038)]
+      == ["2024-03-31", "2025-04-20", "2026-04-05", "2027-03-28", "2038-04-25"] and key("2027-03-28") == "easter")
+check("an ordinary day is None", HD.holiday("2026-12-28") is None)
+NY = {**DATA, "date": "2027-01-01", "holiday": HD.holiday("2027-01-01")}
+no_img = {"headshot": lambda s: None, "logo": lambda t: None, "colors": {}}
+bare = C.render(NY, art=lambda n: None, **no_img)
+drawn = C.render(NY, art=lambda n: Image.new("RGBA", (64, 64), (255, 0, 0, 255)), **no_img)
+check("the card renders with and without the art", bare != drawn
+      and all(Image.open(io.BytesIO(p)).size == (1200, 675) for p in (bare, drawn)))
+check("every holiday's card renders", all(
+    C.render({**DATA, "holiday": h}, art=lambda n: None, **no_img)
+    for h in [*HD.FIXED.values(), HD.MLK, HD.THANKSGIVING, HD.EASTER]))
+check("the message opens with the greeting", C.build_post(NY)["content"].startswith(
+    "\U0001F386 **Happy New Year!** 3 games tonight"))
+check("MLK Day has no exclamation mark", "**Honoring Dr. King** 3 games" in
+      C.build_post({**DATA, "holiday": HD.MLK})["content"])
 
 print("\nthe post")
 post = C.build_post(DATA)
