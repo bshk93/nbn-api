@@ -1155,7 +1155,10 @@ def gate_as_of(season: str, day: str, market: dict[str, float], buzz_before: dic
 # Staff tenures aren't in the edit log and need no rule: they carry their own
 # dates, so the playoff edge is read from members.json by date. A rating fixed
 # in place (`--replace-last-ovr`) reaches the days that used the entry
-# (`resolve_ovr`); a new rating is a move.
+# (`resolve_ovr`); a new rating is a move. A cap level filled in where there was
+# none counts back too (`is_blank_level`): the 27-28 to 30-31 estimates, entered
+# 2026-12-25, moved CLE, TOR and PHX 10% in a day on nothing new. Changing a
+# level that was already on file is news.
 
 EDITS_FILE = DATA_DIR / "edits.jsonl"
 LEDGER_MATCH_SECONDS = 5          # an edit this close to a new ledger transaction is that transaction
@@ -1214,13 +1217,40 @@ def _parsed(v):
     return v
 
 
+def is_blank_level(v) -> bool:
+    """A cap level nobody has entered: missing, or the 0 the file starts with."""
+    return v in (None, "", 0, "0")
+
+
+def fill_cap_levels(levels: dict, diff: list[dict]) -> list[str]:
+    """Fill in, in place, each level `diff` entered where the log and `levels`
+    both had none. Returns the keys filled."""
+    filled = []
+    for d in diff:
+        season, _, field = d["key"].partition(".")
+        if "to" not in d or not is_blank_level(d.get("from")):
+            continue
+        new = {field: _parsed(d["to"])} if field else _parsed(d["to"])
+        if not isinstance(new, dict):
+            continue
+        for k, v in new.items():
+            if not is_blank_level(v) and is_blank_level((levels.get(season) or {}).get(k)):
+                levels.setdefault(season, {})[k] = v
+                filled.append(f"{season}.{k}")
+    return filled
+
+
 def apply_field_corrections(record: dict, day: str, edits: list[dict]) -> list[str]:
-    """Apply, in place, every correction to a roster, dead cap or contract
-    field made on or after `day`, where the record still holds the value it
+    """Apply, in place, every cap level filled in since `day`, and every
+    correction to a roster, dead cap or contract field made on or after `day`, where the record still holds the value it
     replaced. A record written after the fix already has it and is left alone.
     Returns what changed."""
     applied = []
     for e in edits:
+        if e["day"] >= day and e.get("file") == "cap-levels.json":
+            applied += [f'{e["ts"][:16]} {e.get("path")}: cap-levels.json {k}'
+                        for k in fill_cap_levels(record["cap_levels"], e.get("diff") or [])]
+            continue
         if e["day"] < day or not e["correction"]:
             continue
         f, team = e.get("file") or "", _team_of(e.get("file") or "")

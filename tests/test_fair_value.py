@@ -627,6 +627,21 @@ moved = rec()
 fv.apply_field_corrections(moved, "2026-10-25", [edit("2026-11-01T12:00:00+00:00", "SCRIPT", "fix", "bbb-roster.csv",
                                                      [{"key": "z", "to": '{"SLUG":"z"}'}, {"key": "c", "from": '{"SLUG":"c"}'}])])
 check("a roster fix adds and removes back to the start", moved["rosters"]["BBB"] == ["z"])
+caps = lambda: {**rec(), "cap_levels": {"26-27": {"cap": 100}, "27-28": {"cap": 0, "apron1": 0}}}
+estimates = [edit("2026-12-25T11:30:19+00:00", "PUT", "/api/cap-levels/27-28", "cap-levels.json",
+                  [{"key": "27-28.cap", "from": 0, "to": 107}, {"key": "27-28.early_bird_amount", "to": 9}]),
+             edit("2026-12-25T11:30:19+00:00", "PUT", "/api/cap-levels/30-31", "cap-levels.json",
+                  [{"key": "30-31", "to": '{"cap": 130, "ntmle_amount": 0}'}])]
+blank = caps()
+fv.apply_field_corrections(blank, "2026-10-25", estimates)
+check("a cap level entered where there was none reaches a day before it",
+      blank["cap_levels"]["27-28"] == {"cap": 107, "apron1": 0, "early_bird_amount": 9})
+check("so does a whole season added", blank["cap_levels"]["30-31"] == {"cap": 130})
+changed = edit("2026-12-28T12:00:00+00:00", "PUT", "/api/cap-levels/27-28", "cap-levels.json",
+               [{"key": "27-28.cap", "from": 107, "to": 111}])
+later = caps()
+fv.apply_field_corrections(later, "2026-10-25", estimates + [changed])
+check("a level changed later does not", later["cap_levels"]["27-28"]["cap"] == 107)
 
 store = lambda t: {"version": 0, "picks": [{"year": 2027, "round": 2, "orig": "DEN", "conveyance": {"team": t}},
                                            {"year": 2027, "round": 1, "orig": "SAS", "conveyance": {"team": "SAS"}}],
