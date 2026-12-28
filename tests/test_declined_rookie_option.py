@@ -6,11 +6,18 @@ him instead.
 """
 import copy
 import sys
+import tempfile
+from pathlib import Path
 
 from tests import _yos
 _yos.pin()
 from routers import transactions as T
 from routers import waivers as W
+
+# pin() keys the ledger cache on this file's stat, so it has to exist.
+_tmp = tempfile.TemporaryDirectory()
+T.TRANSACTIONS_FILE = Path(_tmp.name) / "transactions.json"
+T.TRANSACTIONS_FILE.write_text("[]")
 
 FAILS = []
 LIMIT = 5_595_827

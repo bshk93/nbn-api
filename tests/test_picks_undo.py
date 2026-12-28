@@ -9,6 +9,7 @@ writer is patched; nothing in the data directory is read or written.
 from __future__ import annotations
 
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -63,6 +64,10 @@ check("changing a pick is refused and undone", refused(lambda: put("LAL")))
 check("adding one too", refused(lambda: put("MIA")))
 check("deleting one too", refused(lambda: rp.delete_pick(2030, 1, "LAL", INFO)))
 
+# _apply_pick checks the roster file exists before the patched read_csv.
+_tmp = tempfile.TemporaryDirectory()
+T.DATA_DIR = Path(_tmp.name)
+(T.DATA_DIR / "nyk-roster.csv").write_text("SLUG\n")
 T.load_player_bios = lambda: {"doe-john": {}}
 T._build_team_map = lambda: {}
 T.read_csv = lambda path: (["SLUG"], [])
