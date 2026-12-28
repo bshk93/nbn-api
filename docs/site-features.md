@@ -98,6 +98,15 @@ Pinned by `tests/test_gamelog_index.py` (temp dir, no live data).
   mean Game Score over the last 5 games *for this team*, 3 minimum, else top
   OVR in `home._five`) are its docstring. Career milestones are added on the
   page from milestones.js, which is their one home.
+- **Five looks, one a night.** `look` in the answer is the night's design:
+  `court`, `tape`, `ticket`, `clash` or `sticker` (`LOOKS`). `look_for`
+  shuffles all five for every five game nights of the season, and never brings
+  one back within three nights. Nothing is stored:
+  it's worked out from how many dates before tonight have games. The card
+  draws `sticker` in `tonight_card.py` and the rest in `tonight_looks.py`; the
+  page draws the same five. The featured game carries what they need, already
+  worked out: `city`, `place` ("4th in the East", by the build's own
+  `nba_seed_order`) and `tape` (rows with the better side marked).
 - **Holidays** are `routers/holidays.py`, in the answer as `holiday`
   (`{key, greeting, art, bits, emoji}` or null). The greeting takes the left
   column and the count drops under it; the art is nbn-today's
@@ -107,9 +116,8 @@ Pinned by `tests/test_gamelog_index.py` (temp dir, no live data).
 - **The card reads the site checkout** (`NBN_SITE_DIR`, as og.py does) for
   `build/team-colors.json`, `logos/`, `logo.png` and the Barlow/Inter woff2s,
   with DejaVu as the fallback font. Faces come from
-  `headshots.cutout_path`, drawn with nothing round them, or `headshot_path` when
-  he has no cut-out. Each team's secondary
-  mark is faded in behind its star (`_paste_mark`). Raise `LOOK` when the drawing changes, or cards already on
+  `headshots.cutout_path`, drawn as stickers (`headshots.sticker`, a white die-cut edge; `/cutout?sticker=1` for the page), or `headshot_path` when
+  he has no cut-out. Raise `LOOK` when the drawing changes, or cards already on
   disk keep the old look.
 - **The post** is `post_tonight.py`, run by `nbn-tonight.timer` at 11:00
   America/New_York: one message to `DISCORD_LEAGUETALK_CHANNEL`, the card as the

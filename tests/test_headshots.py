@@ -149,6 +149,13 @@ raises("asked again", 404, lambda: hs.cutout_path("broken"))
 check("is fetched once", len(FETCHED) == n + 2)
 check("the route serves the cut-out", hs.get_cutout("curry-stephen").media_type == "image/webp")
 hs._fetch = fake_fetch
+from PIL import Image as _I  # noqa: E402
+st = _I.open(hs.sticker_path("curry-stephen")).convert("RGBA")
+check("the sticker keeps its transparency and gains a white edge",
+      st.getchannel("A").getextrema() == (0, 255) and st.width > hs.STICKER // 3)
+check("and is made once", hs.sticker_path("curry-stephen") == hs.sticker_path("curry-stephen")
+      and hs.get_cutout("curry-stephen", sticker=True).media_type == "image/webp")
+check("no cut-out, no sticker: the headshot", hs.get_cutout("curry-stephen-2", sticker=True).media_type == "image/jpeg")
 check("and the headshot when there is none", hs.get_cutout("curry-stephen-2").media_type == "image/jpeg")
 raises("and a 404 when there is neither", 404, lambda: hs.get_cutout("no-photo"))
 

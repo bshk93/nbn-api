@@ -32,6 +32,14 @@ The rules, each a pure function below so the tests can pin them:
 * **Last night** (`last_night`): the newest date before this one with box
   scores, its three best lines by Game Score — the build's formula, the one
   `/stats/highs` ranks by.
+* **Look** (`look_for`): which of the five designs in `LOOKS` the night wears,
+  on the page and the card alike. Every five game nights of the season use
+  all five, shuffled, and a look is never back within three nights. It
+  comes from the date's place in the season's schedule, so nothing is stored
+  and every ask gives the same answer. Only a change to *which dates* before
+  tonight have games can move it.
+* **Tape** (`tape`, on the featured game): the tale-of-the-tape rows, with the
+  better side marked, so the page and the card do no math.
 * **Holiday** (`holidays.holiday`): the date's greeting and its art, or None.
   It is there on a day with no games too (Thanksgiving, Christmas Eve), so the
   homepage can greet the day over the next slate.
@@ -43,6 +51,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import threading
 from datetime import date as _date, timedelta
 from pathlib import Path
@@ -53,7 +62,7 @@ from fastapi import APIRouter, HTTPException, Query
 import season_clock
 
 from . import game_highs as gh
-from .constants import DATA_DIR, VALID_TEAMS
+from .constants import DATA_DIR, TEAM_NAMES, VALID_TEAMS
 from .names import player_name
 from .storage import read_csv
 from .constants import SITE_DIR as _SITE_DIR
@@ -67,6 +76,9 @@ STREAK_MIN = 3         # a win or loss streak worth a line
 ODDS_LO, ODDS_HI = 0.25, 0.75   # playoff odds this uncertain are a story
 MAX_STORIES = 3
 LAST_NIGHT_LOOKBACK = 7          # days back to look for the latest box scores
+# The nightly designs. tonight-hero.js and tonight_card.py each draw all of
+# them; adding or removing one reshuffles the nights still to come.
+LOOKS = ("court", "tape", "ticket", "clash", "sticker")
 
 SITE_DIR = _SITE_DIR  # constants.SITE_DIR
 TEAM_COLORS_FILE = SITE_DIR / "build" / "team-colors.json"
@@ -230,6 +242,86 @@ def pick_featured(games: list[dict], recs: dict[str, list[int]],
     return max(ordered, key=score)
 
 
+# ── The night's look ─────────────────────────────────────────────────────────
+
+def look_for(season: str, day: str, dates: Iterable[str]) -> str:
+    """The design for `day`, given every date with games this season."""
+    i, k = divmod(sum(1 for d in set(dates) if d < day), len(LOOKS))
+    rng = random.Random(f"tonight:{season}")
+    bag: list[str] = []
+    for _ in range(i + 1):
+        # The last two of one bag can't open the next, so a look is always at
+        # least three nights from its last turn.
+        last = set(bag[-2:])
+        bag = list(LOOKS)
+        rng.shuffle(bag)
+        while last & set(bag[:2]):
+            rng.shuffle(bag)
+    return bag[k]
+
+
+# ── Tale of the tape ─────────────────────────────────────────────────────────
+
+def city(team: str) -> str:
+    """"Cleveland", "Portland"; the two Los Angeles teams keep their names."""
+    name = TEAM_NAMES.get(team, team)
+    if team in ("LAC", "LAL"):
+        return "LA " + name.split(" ")[-1]
+    return "Portland" if team == "POR" else name.rsplit(" ", 1)[0]
+
+
+def seeds(results: list[dict], recs: dict[str, list[int]]) -> dict[str, tuple[int, str]]:
+    """{team: (place, "East"|"West")}, by the build's own seeding."""
+    from stats_build.pipeline import _DIVISION_OF, conference, nba_seed_order
+    table = [{"TEAM": t, "CONF": conference(t), "DIV": _DIVISION_OF.get(t), "PCT": w / (w + l)}
+             for t, (w, l) in recs.items() if w + l and conference(t)]
+    games = []
+    for g in results:
+        for t, o, p, q in ((g["home"], g["away"], g["home_pts"], g["away_pts"]),
+                           (g["away"], g["home"], g["away_pts"], g["home_pts"])):
+            games.append({"TEAM": t, "OPP": o, "PTS": p, "OPP_PTS": q, "WIN": p > q, "LOSS": p < q,
+                          "CONF": conference(t), "DIV": _DIVISION_OF.get(t),
+                          "OPP_CONF": conference(o), "OPP_DIV": _DIVISION_OF.get(o)})
+    out, place = {}, {}
+    for r in nba_seed_order(table, games):
+        place[r["CONF"]] = place.get(r["CONF"], 0) + 1
+        out[r["TEAM"]] = (place[r["CONF"]], r["CONF"])
+    return out
+
+
+def _ordinal(n: int) -> str:
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def tape(results: list[dict], recs: dict[str, list[int]], away: str, home: str) -> list[dict]:
+    """[{label, away, home, best: "away"|"home"|None}], None best when level or unknown."""
+    def side(t):
+        w, l = recs.get(t, [0, 0])
+        pf = pa = 0
+        for g in results:
+            if t in (g["home"], g["away"]):
+                mine, theirs = ("home_pts", "away_pts") if g["home"] == t else ("away_pts", "home_pts")
+                pf, pa = pf + g[mine], pa + g[theirs]
+        n = w + l
+        kind, run = streak(results, t)
+        return {
+            "Record": (_rec(w, l), w / n if n else None),
+            "Scored": (f"{pf / n:.1f}" if n else "–", pf / n if n else None),
+            "Allowed": (f"{pa / n:.1f}" if n else "–", -pa / n if n else None),
+            "Margin": (f"{(pf - pa) / n:+.1f}" if n else "–", (pf - pa) / n if n else None),
+            "Streak": (f"{'Won' if kind == 'W' else 'Lost'} {run}" if run else "–",
+                       (run if kind == "W" else -run) if run else None),
+        }
+    a, h = side(away), side(home)
+    rows = []
+    for label in a:
+        (at, av), (ht, hv) = a[label], h[label]
+        # Level as printed is level: 104.2 and 104.2 shouldn't light one up.
+        best = None if av is None or hv is None or at == ht else "away" if av > hv else "home"
+        rows.append({"label": label, "away": at, "home": ht, "best": best})
+    return rows
+
+
 # ── Storylines ───────────────────────────────────────────────────────────────
 
 def storylines(g: dict, results: list[dict], odds: dict[str, float],
@@ -341,6 +433,11 @@ def games_on(season: str, day: str) -> list[dict]:
     return sorted(games, key=lambda g: (_time_key(g), g["home_team"]))
 
 
+def game_dates(season: str) -> set[str]:
+    from .schedule import _load
+    return {g["date"] for g in _load(season).get("games", []) if g.get("date")}
+
+
 def next_slate(season: str, after: str) -> Optional[dict]:
     from .schedule import _load
     dates = sorted({g["date"] for g in _load(season).get("games", []) if g.get("date", "") > after})
@@ -411,11 +508,18 @@ def build(day: str) -> dict:
     theme = None
     if feat:
         a, h = feat["away_team"], feat["home_team"]
+        place = seeds(results, recs)
+        next(x for x in out_games if x["featured"]).update(
+            city={"away": city(a), "home": city(h)},
+            place={s: f"{_ordinal(place[t][0])} in the {place[t][1]}" if t in place else ""
+                   for s, t in (("away", a), ("home", h))},
+            tape=tape(results, recs, a, h))
         theme = {"away": colors.get(a), "home": colors.get(h)}
 
     return {
         "date": day,
         "season": season,
+        "look": look_for(season, day, game_dates(season)),
         "holiday": holiday(day),
         "count": len(games),
         "featured": feat.get("id") if feat else None,

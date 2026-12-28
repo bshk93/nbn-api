@@ -192,11 +192,59 @@ def cutout_path(slug: str):
     return path
 
 
+STICKER = 480          # the head's box inside a sticker, in pixels
+
+
+def sticker(cut):
+    """A cut-out as a die-cut sticker: a thick white edge that runs smoothly
+    round the hair, and a rounded neck. Upright; whoever draws it tilts it."""
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter
+    pad, n = 40, STICKER
+    size = n + 2 * pad
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    img.paste(cut.convert("RGBA").resize((n, n), Image.LANCZOS), (pad, pad))
+    neck = Image.new("L", img.size, 0)
+    d = ImageDraw.Draw(neck)
+    bottom = pad + n
+    d.rectangle([0, 0, size, bottom - 36], fill=255)
+    d.ellipse([size // 2 - 175, bottom - 92, size // 2 + 175, bottom], fill=255)
+    img.putalpha(ImageChops.multiply(img.getchannel("A"), neck))
+    # Grown and blurred at half size: a curl closes over instead of leaving a
+    # ragged edge, and it costs a quarter of the work.
+    edge = img.getchannel("A").resize((size // 2, size // 2)).point(lambda v: 255 if v > 90 else 0)
+    for _ in range(5):
+        edge = edge.filter(ImageFilter.MaxFilter(5))
+    edge = edge.filter(ImageFilter.GaussianBlur(5)).point(lambda v: 255 if v > 140 else 0)
+    edge = edge.resize(img.size, Image.BICUBIC).filter(ImageFilter.GaussianBlur(3))
+    edge = edge.point(lambda v: max(0, min(255, (v - 100) * 5)))
+    out = Image.new("RGBA", img.size, (255, 255, 255, 0))
+    out.putalpha(edge)
+    out.alpha_composite(img)
+    return out.crop(out.getchannel("A").getbbox())
+
+
+def sticker_path(slug: str):
+    """The cached sticker, made from his cut-out. 404 when he has none."""
+    from PIL import Image
+    src = cutout_path(slug)
+    path = src.with_name(src.name.replace("-cutout-", "-sticker-"))
+    if path.exists():
+        return path
+    with _cutouts_lock:
+        if not path.exists():
+            tmp = path.with_name(f".{path.name}.tmp")
+            with Image.open(src) as img:
+                sticker(img).save(tmp, "WEBP", quality=88)
+            tmp.replace(path)
+    return path
+
+
 @router.get("/api/players/{slug}/cutout")
-def get_cutout(slug: str):
-    """His cut-out, or the plain headshot when he has none."""
+def get_cutout(slug: str, sticker: bool = False):
+    """His cut-out (`sticker=1`: with its white edge), or the plain headshot
+    when he has none."""
     try:
-        return FileResponse(str(cutout_path(slug)), media_type="image/webp",
+        return FileResponse(str(sticker_path(slug) if sticker else cutout_path(slug)), media_type="image/webp",
                             headers={"Cache-Control": "public, max-age=86400"})
     except HTTPException:
         # An hour, so a cut-out that failed to load once is picked up later.

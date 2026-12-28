@@ -270,16 +270,20 @@ def _face(canvas: Image.Image, img: Optional[Image.Image], cx: int, cy: int, r: 
         d.text((cx, cy), initials, font=f, fill=WHITE, anchor="mm")
 
 
-def _cutout(canvas: Image.Image, img: Image.Image, cx: int, bottom: int, size: int):
-    """A cut-out standing on the band, nothing round it. The last sliver of the
-    neck softens, since the name is drawn over it."""
-    img = img.resize((size, size), Image.LANCZOS)
-    fade = Image.new("L", (1, size), 255)
-    start = int(size * 0.88)
-    for y in range(start, size):
-        fade.putpixel((0, y), round(255 * (size - 1 - y) / (size - 1 - start)))
-    img.putalpha(ImageChops.multiply(img.getchannel("A"), fade.resize(img.size)))
-    canvas.alpha_composite(img, (cx - size // 2, bottom - size))
+def _sticker(canvas: Image.Image, cut: Image.Image, cx: int, cy: int, height: int, turn: float):
+    """His cut-out as a sticker, tilted, with a soft shadow under it."""
+    from .headshots import sticker
+    img = sticker(cut)
+    img = img.resize((round(img.width * height / img.height), height), Image.LANCZOS)
+    img = img.rotate(turn, Image.BICUBIC, expand=True)
+    pad = 24
+    shade = Image.new("L", (img.width + 2 * pad, img.height + 2 * pad), 0)
+    shade.paste(img.getchannel("A").point(lambda v: v * 115 // 255), (pad, pad + 8))
+    black = Image.new("RGBA", shade.size, (0, 0, 0, 0))
+    black.putalpha(shade.filter(ImageFilter.GaussianBlur(7)))
+    x, y = cx - img.width // 2, cy - img.height // 2
+    canvas.alpha_composite(black, (x - pad, y - pad))
+    canvas.alpha_composite(img, (x, y))
 
 
 def _text(d, xy, s, font, fill=WHITE, anchor="la", shadow=True):
@@ -337,25 +341,12 @@ def _holiday_column(canvas: Image.Image, hol: dict, n: int, date_line: str, art)
     _text(d, (62, top + 238), date_line, _font("display", 30), fill=(255, 255, 255, 230))
 
 
-def render(data: dict, headshot: Callable[[str], Optional[Image.Image]] = default_face,
-           logo: Callable[[str], Optional[Image.Image]] = default_logo,
-           colors: Optional[dict] = None,
-           art: Callable[[str], Optional[Image.Image]] = default_art,
-           mark: Callable[[str], Optional[Image.Image]] = default_mark) -> bytes:
-    games = data.get("games") or []
-    feat = next((g for g in games if g.get("featured")), games[0] if games else None)
-    theme = data.get("theme") or {}
-    c1 = _lift(_hex((theme.get("away") or {}).get("primary")))
-    c2 = _lift(_hex((theme.get("home") or {}).get("primary"), (120, 20, 40)))
+def _sticker_look(feat, n, date_line, hol, story, c1, c2, headshot, logo, art, mark) -> Image.Image:
+    """The count on the left, the two stars as stickers on their own colours."""
     canvas = _background(c1, c2)
     d = ImageDraw.Draw(canvas)
 
-    day = _date.fromisoformat(data["date"])
-    n = data.get("count", len(games))
-
     # Left: the count, or on a holiday the greeting with the count under it.
-    date_line = f"{day.strftime('%a').upper()} {day.month}/{day.day}/{day.year % 100:02d}"
-    hol = data.get("holiday")
     if hol:
         _holiday_bits(canvas, hol["bits"], art)
         _holiday_column(canvas, hol, n, date_line, art)
@@ -397,7 +388,7 @@ def render(data: dict, headshot: Callable[[str], Optional[Image.Image]] = defaul
             _paste_mark(canvas, mark(team), cx, 216, 370)
             img = headshot(star["slug"]) if star else None
             if img is not None and img.mode == "RGBA":
-                _cutout(canvas, img, cx, 334, 244)
+                _sticker(canvas, img, cx, 199, 232, 4 if side == "away" else -4)
             else:
                 _face(canvas, img, cx, 200, r, c1 if side == "away" else c2,
                       _initials(star["name"]) if star else team)
@@ -426,20 +417,55 @@ def render(data: dict, headshot: Callable[[str], Optional[Image.Image]] = defaul
         _text(d, (mid, 262), f"{feat['away']} @ {feat['home']}", _font("display", 26),
               fill=(255, 255, 255, 220), anchor="mm")
 
-        # Storyline under the matchup: the first that the card doesn't already
-        # say (the stream pill, and the stars' last-5 lines under their faces).
-        story = next((s for s in feat.get("storylines") or []
-                      if not s.startswith("Live on") and "over his last" not in s), "")
+        # Storyline under the matchup.
         if story:
-            sf = _fit(d, story.upper(), "display", 28, right - left)
-            _text(d, (mid, 508), story.upper(), sf, fill=GOLD + (255,), anchor="mm")
+            sf = _fit(d, story, "display", 28, right - left)
+            _text(d, (mid, 508), story, sf, fill=GOLD + (255,), anchor="mm")
+    return canvas
+
+
+def render(data: dict, headshot: Callable[[str], Optional[Image.Image]] = default_face,
+           logo: Callable[[str], Optional[Image.Image]] = default_logo,
+           colors: Optional[dict] = None,
+           art: Callable[[str], Optional[Image.Image]] = default_art,
+           mark: Callable[[str], Optional[Image.Image]] = default_mark) -> bytes:
+    """The card. `data["look"]` is the night's design (`tonight.look_for`):
+    `sticker` is drawn here, the others in `tonight_looks`."""
+    games = data.get("games") or []
+    feat = next((g for g in games if g.get("featured")), games[0] if games else None)
+    theme = data.get("theme") or {}
+    c1 = _lift(_hex((theme.get("away") or {}).get("primary")))
+    c2 = _lift(_hex((theme.get("home") or {}).get("primary"), (120, 20, 40)))
+    day = _date.fromisoformat(data["date"])
+    n = data.get("count", len(games))
+    date_line = f"{day.strftime('%a').upper()} {day.month}/{day.day}/{day.year % 100:02d}"
+    hol = data.get("holiday")
+    rest = [g for g in games if g is not feat]
+    # The first storyline the card doesn't already say (the stream pill, and
+    # the stars' last-5 lines under their faces).
+    story = next((s for s in (feat or {}).get("storylines") or []
+                  if not s.startswith("Live on") and "over his last" not in s), "").upper()
+
+    crest = None
+    try:
+        crest = Image.open(SITE_DIR / "logo.png").convert("RGBA")
+        crest.thumbnail((54, 54), Image.LANCZOS)
+    except OSError:
+        pass
+
+    from .tonight_looks import DRAW
+    draw = DRAW.get(data.get("look")) if feat else None
+    if draw:
+        canvas = draw({"feat": feat, "rest": rest, "c1": c1, "c2": c2, "hol": hol, "date": date_line, "story": story,
+                       "count": f"{n} GAME{'S' if n != 1 else ''} TONIGHT", "logo": logo, "mark": mark, "art": art, "crest": crest})
+    else:
+        canvas = _sticker_look(feat, n, date_line, hol, story, c1, c2, headshot, logo, art, mark)
 
     # Bottom strip: every other game.
     strip = Image.new("RGBA", (W, STRIP_H), (8, 10, 16, 215))
     canvas.alpha_composite(strip, (0, H - STRIP_H))
     d = ImageDraw.Draw(canvas)
     d.line([(0, H - STRIP_H), (W, H - STRIP_H)], fill=GOLD + (255,), width=3)
-    rest = [g for g in games if g is not feat]
     if rest:
         # Each game is its own tile, with a gap between tiles and a top edge
         # in the two teams' colours (their chart colours, which are picked to
@@ -466,14 +492,8 @@ def render(data: dict, headshot: Callable[[str], Optional[Image.Image]] = defaul
     else:
         d.text((W // 2, H - STRIP_H // 2), "NBN.TODAY", font=_font("display", 40), fill=WHITE, anchor="mm")
 
-    # The NBN crest, top right.
-    crest = None
-    try:
-        crest = Image.open(SITE_DIR / "logo.png").convert("RGBA")
-    except OSError:
-        pass
-    if crest is not None:
-        crest.thumbnail((54, 54), Image.LANCZOS)
+    # The NBN crest, top right; the ticket carries it on its stub.
+    if crest is not None and data.get("look") != "ticket":
         canvas.alpha_composite(crest, (W - crest.width - 18, 16))
 
     out = io.BytesIO()
@@ -483,7 +503,7 @@ def render(data: dict, headshot: Callable[[str], Optional[Image.Image]] = defaul
 
 # Part of the card's hash, and so of its file name and its URL in Discord: raise
 # it when the drawing changes, or a card already on disk keeps the old look.
-LOOK = 2
+LOOK = 3
 
 
 def card_hash(data: dict) -> str:
