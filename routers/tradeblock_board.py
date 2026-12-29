@@ -25,7 +25,8 @@ Rules that must hold:
   written to doesn't get a new board every minute.
 
 `tradeblock-board.json`: `{channel, date, messages: {East: {id, hash}, West:
-{…}}, stale: [ids still to delete]}`. Losing it leaves the current board up, no
+{…}}, stale: [ids still to delete], emojis: {team: tag},
+emoji_date}`. Losing it leaves the current board up, no
 longer updated, beside a new one: delete the old one by hand.
 """
 from __future__ import annotations
@@ -147,7 +148,7 @@ def _motive(motive: Optional[dict], note_max: int) -> tuple[str, str]:
 
 
 def _team_section(team: str, block: dict, bios: dict, ovrs: dict, season: str,
-                  note_max: int, most: int) -> str:
+                  note_max: int, most: int, logo: str = "") -> str:
     """One team's part of the board, or "" when it has said nothing."""
     from .players import _block_key, _display_name
     from .roster_picks import _pick_orig
@@ -172,7 +173,7 @@ def _team_section(team: str, block: dict, bios: dict, ovrs: dict, season: str,
         return ""
     if len(lines) > most:
         lines = [*lines[:most], f"+{len(lines) - most} more on the site"]
-    head = f"__**{TEAM_NAMES[team]}**__" + (f" — {stand}" if stand else "")
+    head = (f"{logo} " if logo else "") + f"__**{TEAM_NAMES[team]}**__" + (f" — {stand}" if stand else "")
     return "\n".join([head, *([f"\u3000*{note}*"] if note else []), *lines])
 
 
@@ -218,7 +219,8 @@ def _holds(team: str, pick: dict, claims: dict) -> bool:
     return team in claims.get((int(pick["year"]), int(str(pick["round"])[0]), _pick_orig(team, pick.get("team"))), ())
 
 
-def render(conf: str, blocks: dict, bios: dict, ovrs: dict, season: str, claims: dict) -> dict:
+def render(conf: str, blocks: dict, bios: dict, ovrs: dict, season: str, claims: dict,
+           logos: Optional[dict] = None) -> dict:
     """One conference's message."""
     from .roster_picks import _normalize_team_block
     norm = {t: _normalize_team_block(blocks.get(t) or []) for t in CONFERENCES[conf]}
@@ -233,7 +235,7 @@ def render(conf: str, blocks: dict, bios: dict, ovrs: dict, season: str, claims:
     footer = "Newest changes first · 🔥 actively shopping"
     for note_max, most in TRIMS:
         sections = [s for t in order
-                    if (s := _team_section(t, norm[t], bios, ovrs, season, note_max, most))]
+                    if (s := _team_section(t, norm[t], bios, ovrs, season, note_max, most, (logos or {}).get(t, "")))]
         parts = _pack([*sections, *([tail] if tail else [])])
         if sum(map(len, parts)) + len(title) + len(footer) <= MESSAGE_MAX and all(len(p) <= EMBED_MAX for p in parts):
             break
@@ -248,13 +250,55 @@ def render(conf: str, blocks: dict, bios: dict, ovrs: dict, season: str, claims:
     return body
 
 
-def board() -> dict[str, dict]:
+def board(logos: Optional[dict] = None) -> dict[str, dict]:
     from .players import ovr_shared, player_bios_shared
     from .roster_picks import load_trading_block
     blocks, bios, ovrs = load_trading_block(), player_bios_shared(), ovr_shared()
     season = season_clock.current_season()
     claims = _pick_claims()
-    return {c: render(c, blocks, bios, ovrs, season, claims) for c in CONFERENCES}
+    return {c: render(c, blocks, bios, ovrs, season, claims, logos) for c in CONFERENCES}
+
+
+# ── Team logos ────────────────────────────────────────────────────────────────
+
+def match_emojis(emojis: list[dict]) -> dict[str, str]:
+    """{team: "<:name:id>"} from the server's own emojis. Only a name that is
+    the team's and nothing else counts ("lakers", "LAL", "lakers_logo"), since
+    "lakers_cry" is somebody's joke. A throwback ("lakerstb") is second choice."""
+    import import_trade_votes as iv
+    best: dict[str, tuple] = {}
+    for e in emojis:
+        plain = iv._squash(e.get("name") or "")
+        plain = plain.removesuffix("logo") or plain
+        team = iv.EMOJI_NAMES.get(plain)
+        if not team or not e.get("id") or e.get("available") is False:
+            continue
+        rank = (plain.endswith("tb"), bool(e.get("animated")), plain, str(e["id"]))
+        if team not in best or rank < best[team][0]:
+            best[team] = (rank, f"<{'a' if e.get('animated') else ''}:{e['name']}:{e['id']}>")
+    return {t: tag for t, (_, tag) in sorted(best.items())}
+
+
+_emoji_try = 0.0
+
+
+def _emojis(state: dict, today: str) -> dict[str, str]:
+    """The logos, looked up on the server once a day and kept in the state
+    file. A failed lookup keeps the last ones: the board never waits on it."""
+    global _emoji_try
+    if state.get("emoji_date") != today and time.time() - _emoji_try >= RETRY_SECONDS:
+        _emoji_try = time.time()
+        try:
+            guild = _call("GET", f"/channels/{DISCORD_TRADEBLOCK_CHANNEL}")["guild_id"]
+            found = match_emojis(_call("GET", f"/guilds/{guild}/emojis"))
+            state.update(emojis=found, emoji_date=today)
+            _save_json(BOARD_FILE, state)
+            missing = sorted(VALID_TEAMS - set(found))
+            if missing:
+                logger.info("tradeblock board: no server emoji named for %s", ", ".join(missing))
+        except Exception as exc:
+            logger.warning("tradeblock board: couldn't read the server's emojis: %s", exc)
+    return state.get("emojis") or {}
 
 
 # ── Keeping Discord in step ───────────────────────────────────────────────────
@@ -317,7 +361,7 @@ def tick() -> None:
     today = now.date().isoformat()
     state = _load_json(BOARD_FILE, {})
     _clear_stale(state)
-    bodies = board()
+    bodies = board(_emojis(state, today))
     messages = state.get("messages") or {}
     missing = state.get("channel") != DISCORD_TRADEBLOCK_CHANNEL or set(messages) != set(bodies)
     open_ = now.hour * 60 + now.minute >= POST_AT

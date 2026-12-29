@@ -180,7 +180,7 @@ Keyed by team abbreviation (uppercase). Each value is `{players, picks}`; an old
 
 ## tradeblock-board.json
 
-The live Discord board's state (`routers/tradeblock_board.py`): `{channel, date, messages: {East: {id, hash}, West: {id, hash}}, stale: [{channel, id}]}`. `date` is the league day it was last posted, `hash` what each message last said, `stale` messages still to delete.
+The live Discord board's state (`routers/tradeblock_board.py`): `{channel, date, messages: {East: {id, hash}, West: {id, hash}}, stale: [{channel, id}], emojis: {team: tag}, emoji_date}`. `date` is the league day it was last posted, `hash` what each message last said, `stale` messages still to delete.
 
 ## tradeblock-nudges.json
 

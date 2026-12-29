@@ -96,6 +96,20 @@ check("a note saved mid-sentence ends in …, a finished one doesn't",
       tb._clip("Has to be", 200) == "Has to be…" and tb._clip("Picks or solid pf", 200) == "Picks or solid pf")
 check("a note too long is cut at a word", tb._clip("wants a starting center back", 20) == "wants a starting…", tb._clip("wants a starting center back", 20))
 
+print("\nteam logos")
+E = lambda name, id_="1", **kw: {"name": name, "id": id_, **kw}  # noqa: E731
+got = tb.match_emojis([E("lakerstb", "1"), E("lakers", "2"), E("celtics_logo", "3"), E("UTA", "4"), E("wolvestb", "5"),
+                       E("heat_check", "6"), E("knicks", "7", available=False), E("suns", "8", animated=True)])
+check("the server's emojis are matched by team name", got.get("BOS") == "<:celtics_logo:3>" and got.get("UTA") == "<:UTA:4>", got)
+check("the current logo wins over the throwback, which fills in alone",
+      got["LAL"] == "<:lakers:2>" and got["MIN"] == "<:wolvestb:5>", got)
+check("an emoji that only mentions a team is not its logo, nor is a locked one", "MIA" not in got and "NYK" not in got, got)
+check("an animated one is tagged as such", got["PHX"] == "<a:suns:8>", got)
+logod = tb.render("West", {"UTA": {"players": [{"player": "X"}]}, "LAL": {"players": [{"player": "Y"}]}}, BIOS, OVRS, SEASON,
+                  CLAIMS, {"UTA": "<:UTA:4>"})["embeds"][0]["description"]
+check("the logo sits before the team name, and a team without one is just its name",
+      "<:UTA:4> __**Utah Jazz**__" in logod and "\n__**Los Angeles" in "\n" + logod, logod)
+
 print("\nfits Discord")
 
 
@@ -107,7 +121,7 @@ for n, note in ((6, "x" * 300), (18, "x" * 300), (45, "x" * 300)):
     big = {t: {"players": [{"player": f"Some Longish Name{i}", "notes": note} for i in range(n)], "picks": [],
                "motive": {"direction": "buying", "salary": "take_on", "wants_positions": ["PG", "SG", "SF", "PF"],
                           "wants_assets": list(tb.ASSETS), "note": note}} for t in tb.CONFERENCES["East"]}
-    b = tb.render("East", big, BIOS, OVRS, SEASON, CLAIMS)
+    b = tb.render("East", big, BIOS, OVRS, SEASON, CLAIMS, {t: f"<:{t}logo:{10**18}>" for t in big})
     joined = "\n".join(e["description"] for e in b["embeds"])
     check(f"{n} players a team with long notes stays under the limits",
           size(b) <= 6000 and all(len(e["description"]) <= 4096 for e in b["embeds"]), size(b))
@@ -127,6 +141,8 @@ def fake(method, path, body=None):
         raise err[1]
     if err:
         err[0] -= 1
+    if method == "GET":
+        return {"guild_id": "g"} if path.startswith("/channels") else [E("wizards", "9")]
     if method == "POST":
         mid = f"m{next(IDS)}"
         MESSAGES[mid] = body
@@ -147,7 +163,7 @@ def tick():
         tb.tick()
     except ch.DiscordError as exc:
         return exc
-    return [m for m, _ in CALLS]
+    return [m for m, _ in CALLS if m != "GET"]
 
 
 ch._call = fake
@@ -161,6 +177,9 @@ check("the first board waits for 11am too", tick() == [])
 NOW[0] = datetime(2027, 1, 4, 11, 0, tzinfo=LEAGUE_TZ)
 check("the first run posts East then West", tick() == ["POST", "POST"]
       and [m["embeds"][0]["title"] for m in MESSAGES.values()] == ["Tradeblock · East", "Tradeblock · West"])
+check("with the server's logo", "<:wizards:9> __**Washington" in list(MESSAGES.values())[0]["embeds"][0]["description"])
+tick()
+check("which is looked up once a day", CALLS == [], CALLS)
 check("nothing changed, nothing sent", tick() == [])
 STORE["WAS"]["players"].append({"player": "Cj Mccollum"})
 check("a new listing edits only its conference", tick() == ["PATCH"])
@@ -189,6 +208,13 @@ ERR.clear()
 tick()
 check("the next try clears the half board and the old one", len(MESSAGES) == 2 and not before & set(MESSAGES), MESSAGES.keys())
 
+NOW[0] = datetime(2027, 1, 6, 12, 0, tzinfo=LEAGUE_TZ)
+state = tb._load_json(tb.BOARD_FILE, {})
+state["emoji_date"], tb._emoji_try = "", 0
+ERR["GET"] = [0, ch.DiscordError(500)]
+check("a failed lookup keeps the last logos", tb._emojis(state, "2027-01-06") == {"WAS": "<:wizards:9>"})
+ERR.clear()
+
 NOW[0] = datetime(2027, 1, 7, 11, 0, tzinfo=LEAGUE_TZ)
 ERR["DELETE"] = [0, ch.DiscordError(500)]
 tick()
@@ -204,7 +230,7 @@ try:
 except OSError:
     pass
 tb._save_json = real
-check("nothing is posted when its id couldn't be saved", CALLS == [], CALLS)
+check("nothing is posted when its id couldn't be saved", not [c for c in CALLS if c[0] != "GET"], CALLS)
 
 tb.DISCORD_TRADEBLOCK_CHANNEL = ""
 tb.start_tradeblock_board()

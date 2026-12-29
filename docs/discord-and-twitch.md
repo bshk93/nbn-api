@@ -217,6 +217,9 @@ market** buttons. It replaced the desk's Post to Discord button (2026-12-29).
   is at the top of its conference, and within a team its newest listing. A new
   listing, a stance, a note or the team's direction counts; taking someone off
   doesn't. Entries older than the field sort by their date.
+- **Team logos are the server's own emojis**, looked up once a day by name
+  (`match_emojis`: "lakers", "LAL", "lakers_logo"). A team with no emoji so
+  named shows without one, and the log says which.
 - **Picks are checked against `/api/picks`.** Nothing takes a traded or used
   pick off `trading-block.json`, so the board leaves out any the team has no
   stake in. Off-limits assets never show.
