@@ -201,7 +201,7 @@ needs a member token. Pinned by `tests/test_trade_votes.py`.
 ## Tradeblock board (`routers/tradeblock_board.py`)
 
 Every team's block in `DISCORD_TRADEBLOCK_CHANNEL`: an East message and a West
-one, posted at 9am ET each day and edited in place between posts. The old board
+one, posted at 11am ET each day and edited in place between posts. The old board
 is deleted once the new one is up. It shows each listed player's position, OVR,
 salary and note, listed picks, and the team's direction and wants, with **Update
 my block** (`/trade/#desk`, which opens on the clicker's own team) and **Full

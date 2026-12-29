@@ -50,7 +50,7 @@ DISCORD_TRADEBLOCK_CHANNEL = os.environ.get("DISCORD_TRADEBLOCK_CHANNEL", "").st
 BOARD_FILE = DATA_DIR / "tradeblock-board.json"
 SITE = "https://nbn.today"
 
-POST_AT = 9 * 60        # minutes past midnight ET
+POST_AT = 11 * 60        # minutes past midnight ET
 TICK_SECONDS = 60
 RETRY_SECONDS = 15 * 60  # after Discord refuses something
 UNKNOWN_MESSAGE = 10008
@@ -319,9 +319,11 @@ def tick() -> None:
     _clear_stale(state)
     bodies = board()
     messages = state.get("messages") or {}
-    moved = state.get("channel") != DISCORD_TRADEBLOCK_CHANNEL
-    due = state.get("date") != today and now.hour * 60 + now.minute >= POST_AT
-    if due or moved or set(messages) != set(bodies):
+    missing = state.get("channel") != DISCORD_TRADEBLOCK_CHANNEL or set(messages) != set(bodies)
+    open_ = now.hour * 60 + now.minute >= POST_AT
+    if missing and not open_:
+        return      # the first board, or one for a new channel, waits for the hour too
+    if missing or (open_ and state.get("date") != today):
         _post_new(state, bodies, today)
         _clear_stale(state)
         return

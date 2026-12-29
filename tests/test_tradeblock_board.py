@@ -157,6 +157,8 @@ pl.player_bios_shared, pl.ovr_shared = lambda: BIOS, lambda: OVRS
 tb._pick_claims = lambda: CLAIMS
 tb.season_clock.current_season = lambda: SEASON
 
+check("the first board waits for 11am too", tick() == [])
+NOW[0] = datetime(2027, 1, 4, 11, 0, tzinfo=LEAGUE_TZ)
 check("the first run posts East then West", tick() == ["POST", "POST"]
       and [m["embeds"][0]["title"] for m in MESSAGES.values()] == ["Tradeblock · East", "Tradeblock · West"])
 check("nothing changed, nothing sent", tick() == [])
@@ -165,9 +167,9 @@ check("a new listing edits only its conference", tick() == ["PATCH"])
 check("the edit is on the board", "CJ McCollum" in list(MESSAGES.values())[0]["embeds"][0]["description"])
 OVRS["sarr-alex"].append({"date": "c", "ovr": 86})
 check("so does a new rating", tick() == ["PATCH"])
-NOW[0] = datetime(2027, 1, 5, 8, 59, tzinfo=LEAGUE_TZ)
-check("the next day waits for 9am", tick() == [])
-NOW[0] = datetime(2027, 1, 5, 9, 0, tzinfo=LEAGUE_TZ)
+NOW[0] = datetime(2027, 1, 5, 10, 59, tzinfo=LEAGUE_TZ)
+check("the next day waits for 11am", tick() == [])
+NOW[0] = datetime(2027, 1, 5, 11, 0, tzinfo=LEAGUE_TZ)
 before = set(MESSAGES)
 check("then a new board goes up before the old one comes down", tick() == ["POST", "POST", "DELETE", "DELETE"])
 check("only the new one is left", len(MESSAGES) == 2 and not before & set(MESSAGES))
@@ -178,7 +180,7 @@ STORE["WAS"]["players"].pop()
 tick()
 check("a board someone deleted is replaced whole", len(MESSAGES) == 2, MESSAGES.keys())
 
-NOW[0] = datetime(2027, 1, 6, 9, 0, tzinfo=LEAGUE_TZ)
+NOW[0] = datetime(2027, 1, 6, 11, 0, tzinfo=LEAGUE_TZ)
 before = set(MESSAGES)
 ERR["POST"] = [1, ch.DiscordError(500)]
 r = tick()
@@ -187,14 +189,14 @@ ERR.clear()
 tick()
 check("the next try clears the half board and the old one", len(MESSAGES) == 2 and not before & set(MESSAGES), MESSAGES.keys())
 
-NOW[0] = datetime(2027, 1, 7, 9, 0, tzinfo=LEAGUE_TZ)
+NOW[0] = datetime(2027, 1, 7, 11, 0, tzinfo=LEAGUE_TZ)
 ERR["DELETE"] = [0, ch.DiscordError(500)]
 tick()
 ERR.clear()
 tick()
 check("a delete that fails is tried again", len(MESSAGES) == 2, MESSAGES.keys())
 
-NOW[0] = datetime(2027, 1, 8, 9, 0, tzinfo=LEAGUE_TZ)
+NOW[0] = datetime(2027, 1, 8, 11, 0, tzinfo=LEAGUE_TZ)
 real, tb._save_json = tb._save_json, lambda *a: (_ for _ in ()).throw(OSError("disk full"))
 CALLS.clear()
 try:
