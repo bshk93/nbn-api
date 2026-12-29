@@ -103,6 +103,25 @@ def run(outs, ins, other, date="2026-12-20", **trade_kw):
 
 cap_of = lambda st, season="26-27": st.get("ATL", {}).get(season, {}).get("hard_cap")
 
+print("\nthe trading block hears who left and who dealt a pick")
+SCRUBS = []
+T._scrub_trading_block = lambda removals, bios, pick_teams=(): SCRUBS.append((removals, pick_teams))
+_problems = T._unrecorded_pick_problems
+T.load_picks = lambda: [{"YEAR": "2027", "ROUND": "1", "ORIG": "ORL", "OWNER": "ATL"}]
+T._handle_pick_retrade = lambda *a, **k: None
+T._normalize_pick_bands = lambda *a, **k: False
+T._unrecorded_pick_problems = lambda *a, **k: []
+BIOS.update({"p1": {"name": "ONE, PLAYER", "salaries": {}}})
+TEAM_OF.update({"p1": "BOS"})
+(TMP / "atl-roster.csv").write_text("SLUG\n")
+(TMP / "bos-roster.csv").write_text("SLUG\np1\n")
+T._apply_trade(T.TradeIn(transfers=[
+    {"from_team": "ATL", "to_team": "BOS", "assets": [{"type": "pick", "year": 2027, "round": 1, "orig": "ORL"}]},
+    {"from_team": "BOS", "to_team": "ATL", "assets": [{"type": "player", "slug": "p1"}]}]), "2026-12-20", {"name": "test"}, "t0")
+check("the player's old team and the pick's old team", SCRUBS == [({"BOS": {"p1"}}, ["ATL"])])
+T.load_picks, T._unrecorded_pick_problems = (lambda: []), _problems
+T._scrub_trading_block = lambda *a, **k: None
+
 print("\n§ 4.4 aggregation is judged on the salary before the trade")
 # $210M before, $195M after. Above the First Apron a leg only covers itself
 # + $250K, so $25M back needs both players: aggregation. From $195M each $20M

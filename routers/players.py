@@ -329,20 +329,48 @@ def _block_key(name: str) -> str:
     return " ".join(re.sub(r"['’.]", "", name or "").casefold().split())
 
 
-def _scrub_trading_block(removals: dict[str, set[str]], bios: dict) -> None:
+def drop_dealt_picks(team: str, block: dict, claims: dict) -> list[dict]:
+    """Take the picks `team` has no stake in, or that have been used, off its
+    normalized block, off limits included. Returns what came off. `claims` is
+    `tradeblock_board._pick_claims()`; empty means it couldn't be read, and
+    nothing is touched."""
+    from .tradeblock_board import _holds
+    gone = []
+    for lst in (block, block["off_limits"]) if claims else ():
+        gone += [p for p in lst["picks"] if not _holds(team, p, claims)]
+        lst["picks"] = [p for p in lst["picks"] if _holds(team, p, claims)]
+    return gone
+
+
+def _scrub_trading_block(removals: dict[str, set[str]], bios: dict, pick_teams=()) -> None:
     """Remove players from their source teams' trading block entries after a trade or release.
     Every way off a roster comes through here, so it also tells a team whose
     saved rotation just lost someone.
 
     removals: {team_abbr: {slug, ...}}
+    pick_teams: teams that just traded a pick. Theirs come off by what the team
+    still holds, not by which pick moved: trading a protected pick can leave it
+    a stake, and trading one half of a swap gives up both.
     """
     from . import fo_hooks
     fo_hooks.left_roster(removals)
     from .roster_picks import (load_trading_block, save_trading_block, trading_block_lock,
                                _normalize_team_block)
+    claims = {}
+    if pick_teams:
+        from .tradeblock_board import _pick_claims
+        try:
+            claims = _pick_claims()
+        except Exception as exc:    # a listing isn't worth undoing the trade for
+            logger.warning("trading block: couldn't check picks after a trade: %s", exc)
     with trading_block_lock:
         data = load_trading_block()
         changed = False
+        for team in pick_teams:
+            block = _normalize_team_block(data.get(team, []))
+            if drop_dealt_picks(team, block, claims):
+                data[team] = block
+                changed = True
         for team, slugs in removals.items():
             display_names = {_block_key(_display_name(bios[s].get('name', ''))) for s in slugs if s in bios}
             display_names.discard('')

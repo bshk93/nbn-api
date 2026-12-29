@@ -14,9 +14,10 @@ Discord not at all.
 Rules that must hold:
 
 - **Off-limits assets never appear.** Only `players` and `picks` are listings.
-- **A pick shows only while its team has a stake in it.** Trades and drafts
-  take players off a block, never picks, so a used or dealt pick stays listed in
-  `trading-block.json` until someone clears it.
+- **A pick shows only while its team has a stake in it.** A trade takes the
+  picks it moves off the block (`players.drop_dealt_picks`), but a draft or a
+  correction to the pick ledger doesn't, so a used pick can still be listed in
+  `trading-block.json`.
 - **Two messages, always.** A third could only be added below whatever was said
   in the channel since. A board that outgrows Discord's limits drops notes, then
   shortens long lists with "+N more" (`TRIMS`).
