@@ -461,7 +461,14 @@ def _mean(values: list[float], digits: int) -> float | None:
 
 
 TEAM_PLAYER_COLS = ["PLAYER", "GP", "GMSC_TOT", "GMSC_AVG", "PPG", "RPG", "APG",
-                    "SPG", "BPG", "3PMPG", "SEASONS"]
+                    "SPG", "BPG", "3PMPG", "SEASONS",
+                    "PTS", "REB", "AST", "STL", "BLK", "3PM"]
+TEAM_PLAYER_STATS = ("P", "R", "A", "S", "B", "3PM")
+
+
+def _total(values: list[float | None]) -> int | None:
+    present = [v for v in values if v is not None]
+    return int(round(math.fsum(present))) if present else None
 
 
 def team_players(reg: list[dict], team: str, limit: int = 100):
@@ -485,9 +492,11 @@ def team_players(reg: list[dict], team: str, limit: int = 100):
             len(games),
             r_round(math.fsum(present), 1) if present else None,
             _mean(gmsc, 2),
-            *(_mean([_stat(g, c) for g in games], 1)
-              for c in ("P", "R", "A", "S", "B", "3PM")),
+            *(_mean([_stat(g, c) for g in games], 1) for c in TEAM_PLAYER_STATS),
             ", ".join(sorted({g["SEASON"] for g in games})),
+            # Franchise totals, after SEASONS so the R-matched columns keep
+            # their places: "who has scored the most for this team".
+            *(_total([_stat(g, c) for g in games]) for c in TEAM_PLAYER_STATS),
         ])
     rows.sort(key=lambda r: -(r[2] or 0.0))
     return TEAM_PLAYER_COLS, rows[:limit]
