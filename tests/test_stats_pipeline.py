@@ -148,6 +148,8 @@ check("only that team's rows", [r[0] for r in built] == ["A", "B"])
 check("ordered by total game score", built[0][0] == "A")
 check("GP counts games", built[0][1] == 1)
 check("seasons are listed, sorted and joined", built[0][10] == "25-26")
+check("totals follow SEASONS", header[11:] == ["PTS", "REB", "AST", "STL", "BLK", "3PM"]
+      and built[0][11:] == [30, 5, 1, 1, 0, 1])
 check("game score is rounded at the row, as R rounds it at load",
       pipeline.game_score(games[0]) == 7.8)
 
