@@ -61,25 +61,31 @@ BLOCK = {"WAS": {
 east = text("East", BLOCK)
 lines = east.split("\n")
 check("direction, payroll and wants are on the team's line",
-      lines[0] == "**Washington Wizards** — Buying · shedding salary · wants SF, young players", lines[0])
+      lines[0] == "__**Washington Wizards**__ — Buying · shedding salary · wants SF, young players", lines[0])
 check("the team's note is under it", lines[1] == "\u3000*call me*", lines[1])
-check("best rating first, with position, OVR and salary", lines[2] == "Alex Sarr · C · 85 OVR · $13.8M", lines[2])
-check("latest OVR, the bio's spelling, and shopping marked", lines[3] == "🔥 CJ McCollum · PG · 82 OVR · $9.4M", lines[3])
+check("best rating first, with position, OVR and salary", lines[2] == "**Alex Sarr** · C · 85 OVR · $14M", lines[2])
+check("latest OVR, the bio's spelling, and shopping marked", lines[3] == "🔥 **CJ McCollum** · PG · 82 OVR · $9.4M", lines[3])
 check("a note is one line without markdown", lines[4] == "\u3000*a big ask @everyone*", lines[4])
-check("a two-way says so", "Jahmai Mashack · SG · two-way" in lines, lines)
-check("a name that matches nobody still shows", "Nobody Known" in lines)
+check("a two-way says so", "**Jahmai Mashack** · SG · two-way" in lines, lines)
+check("a name that matches nobody still shows", "**Nobody Known**" in lines)
 check("own pick, then an acquired one with its origin", "2027 1st" in lines and "2028 2nd (NYK)" in lines, lines)
 check("a used pick and a dealt one are left out", "2026" not in east and "2029" not in east, east)
 check("off limits never shows", "Secret" not in east)
 check("teams with nothing are named once", "*Nothing listed: ATL, BKN" in east and "WAS" not in lines[-1], lines[-1])
 west = text("West", BLOCK)
 check("a stance with no listings has a section, not a place in the empty list",
-      "**Utah Jazz** — Selling · wants any position" in west and "UTA" not in west, west)
+      "__**Utah Jazz**__ — Selling · wants any position" in west and "UTA" not in west, west)
 body = tb.render("West", BLOCK, BIOS, OVRS, SEASON, CLAIMS)
 check("the buttons are at the bottom of the board only",
       [b["url"] for b in body["components"][0]["components"]] == ["https://nbn.today/trade/#desk", "https://nbn.today/trade/#market"]
       and "components" not in tb.render("East", BLOCK, BIOS, OVRS, SEASON, CLAIMS))
 check("nobody can be pinged from a note", body["allowed_mentions"] == {"parse": []})
+
+check("salary is whole millions from $10M up",
+      [tb._dollars(n) for n in (850_000, 4_849_000, 9_949_000, 9_960_000, 50_100_000)] == ["$850K", "$4.8M", "$9.9M", "$10M", "$50M"])
+check("a note saved mid-sentence ends in …, a finished one doesn't",
+      tb._clip("Has to be", 200) == "Has to be…" and tb._clip("Picks or solid pf", 200) == "Picks or solid pf")
+check("a note too long is cut at a word", tb._clip("wants a starting center back", 20) == "wants a starting…", tb._clip("wants a starting center back", 20))
 
 print("\nfits Discord")
 

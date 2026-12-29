@@ -67,6 +67,8 @@ DIRECTION = {"buying": "Buying", "retooling": "Retooling", "selling": "Selling"}
 SALARY = {"take_on": "can take on salary", "shed": "shedding salary"}
 ASSETS = {"picks": "picks", "young": "young players", "vets": "vets",
           "expiring": "expiring deals", "cap_relief": "cap relief"}
+# A note ending on one of these stopped mid-sentence.
+UNFINISHED = {"a", "an", "the", "and", "or", "but", "to", "be", "of", "with", "is", "are", "if", "has", "than"}
 
 
 # ── What the board says ───────────────────────────────────────────────────────
@@ -78,11 +80,19 @@ def _clip(text, limit: int) -> str:
         text = text.replace(ch, "")
     if not limit or not text:
         return ""
-    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+    if len(text) > limit:
+        cut = text[:limit - 1]
+        # At a word, unless that would throw most of it away.
+        return (cut.rsplit(" ", 1)[0] if " " in cut[limit // 2:] else cut).rstrip(" ,;:-") + "…"
+    # Saved unfinished ("Has to be"): say so, or it reads as the board's mistake.
+    return text + "…" if text.rsplit(" ", 1)[-1].lower() in UNFINISHED else text
 
 
 def _dollars(n: int) -> str:
-    return f"${n / 1e6:.1f}M" if n >= 1_000_000 else f"${n / 1e3:.0f}K"
+    """"$50M", "$4.8M", "$850K": whole millions from $10M up."""
+    if n < 1_000_000:
+        return f"${n / 1e3:.0f}K"
+    return f"${n / 1e6:.1f}M" if n < 9_950_000 else f"${n / 1e6:.0f}M"
 
 
 def _roster_index(team: str, bios: dict) -> dict[str, str]:
@@ -138,7 +148,7 @@ def _team_section(team: str, block: dict, bios: dict, ovrs: dict, season: str,
         # The bio's spelling: a block can hold an old one ("Cj Mccollum").
         name = _display_name(bios[slug]["name"]) if slug else e.get("player") or ""
         players.append((-ovr, name, facts, e))
-    lines = [_line(name, facts, e, note_max) for _, name, facts, e in sorted(players, key=lambda p: p[:2])]
+    lines = [_line(f"**{name}**", facts, e, note_max) for _, name, facts, e in sorted(players, key=lambda p: p[:2])]
     for p in sorted(block["picks"], key=lambda p: (p["year"], str(p["round"]))):
         orig = _pick_orig(team, p.get("team"))
         lines.append(_line(f"{p['year']} {p['round']}" + (f" ({orig})" if orig != team else ""), [], p, note_max))
@@ -147,7 +157,7 @@ def _team_section(team: str, block: dict, bios: dict, ovrs: dict, season: str,
         return ""
     if len(lines) > most:
         lines = [*lines[:most], f"+{len(lines) - most} more on the site"]
-    head = f"**{TEAM_NAMES[team]}**" + (f" — {stand}" if stand else "")
+    head = f"__**{TEAM_NAMES[team]}**__" + (f" — {stand}" if stand else "")
     return "\n".join([head, *([f"\u3000*{note}*"] if note else []), *lines])
 
 
