@@ -12,6 +12,7 @@ from routers import auth, players, roster_picks, picks_structure, transactions, 
 from routers.picks_scheduler import start_picks_horizon_scheduler
 from routers.roster_log_relay import start_roster_log_relay
 from routers.youtube_vods import start_youtube_vods
+from routers.tradeblock_board import start_tradeblock_board
 from routers import odds_refresh
 
 logging.basicConfig(
@@ -35,6 +36,7 @@ async def lifespan(app: FastAPI):
     start_picks_horizon_scheduler()
     start_roster_log_relay()
     start_youtube_vods()
+    start_tradeblock_board()
     odds_refresh.enable()
     fo_notify.enable()
     fo_notify.start_fo_notify()

@@ -1,0 +1,200 @@
+"""The live tradeblock board (routers/tradeblock_board.py): what it says, that
+it fits Discord's limits, and that it posts once a day, edits only on a change
+and never leaves two boards up.
+
+Data files are a temp directory and Discord is a fake, so nothing is sent.
+
+    venv/bin/python -m tests.test_tradeblock_board
+"""
+from __future__ import annotations
+
+import itertools
+import re
+import sys
+import tempfile
+from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import routers.fo_channels as ch  # noqa: E402
+import routers.players as pl  # noqa: E402
+import routers.roster_picks as rp  # noqa: E402
+import routers.tradeblock_board as tb  # noqa: E402
+from routers.league_time import LEAGUE_TZ  # noqa: E402
+
+FAILS = []
+
+
+def check(name, cond, extra=""):
+    print(f"  [{'ok' if cond else 'FAIL'}] {name}{(' — ' + str(extra)) if extra else ''}")
+    if not cond:
+        FAILS.append(name)
+
+
+TMP = Path(tempfile.mkdtemp())
+tb.DATA_DIR, tb.BOARD_FILE = TMP, TMP / "tradeblock-board.json"
+tb.DISCORD_TRADEBLOCK_CHANNEL = "chan"
+SEASON = "26-27"
+BIOS = {
+    "mccollum-cj": {"name": "MCCOLLUM, CJ", "salaries": {SEASON: "$9,400,000"}, "position": {"primary": "PG"}},
+    "sarr-alex": {"name": "SARR, ALEX", "salaries": {SEASON: "$13,800,000"}, "position": {"primary": "C"}},
+    "mashack-jahmai": {"name": "MASHACK, JAHMAI", "type": "two-way", "position": {"primary": "SG"}},
+}
+OVRS = {"mccollum-cj": [{"date": "a", "ovr": 80}, {"date": "b", "ovr": 82}], "sarr-alex": [{"date": "a", "ovr": 85}]}
+(TMP / "was-roster.csv").write_text("SLUG\n" + "\n".join(BIOS) + "\n")
+CLAIMS = {(2027, 1, "WAS"): {"WAS"}, (2028, 2, "NYK"): {"WAS", "NYK"}, (2029, 1, "WAS"): {"BOS"}}
+
+
+def text(conf, blocks, claims=CLAIMS):
+    return "\n".join(e["description"] for e in tb.render(conf, blocks, BIOS, OVRS, SEASON, claims)["embeds"])
+
+
+print("\nwhat it says")
+BLOCK = {"WAS": {
+    "players": [{"player": "Cj Mccollum", "stance": "shopping", "notes": "a *big*\nask @everyone"},
+                {"player": "Alex Sarr"}, {"player": "Jahmai Mashack"}, {"player": "Nobody Known"}],
+    "picks": [{"year": 2027, "round": "1st", "team": "Own"}, {"year": 2028, "round": "2nd", "team": "from NYK"},
+              {"year": 2026, "round": "1st", "team": "Own"}, {"year": 2029, "round": "1st", "team": "Own"}],
+    "off_limits": {"players": [{"player": "Secret Star"}], "picks": []},
+    "motive": {"direction": "buying", "salary": "shed", "wants_positions": ["SF"], "wants_assets": ["young"], "note": "call me"}},
+    "UTA": {"players": [], "picks": [], "motive": {"direction": "selling", "wants_positions": ["PG", "SG", "SF", "PF", "C"]}}}
+east = text("East", BLOCK)
+lines = east.split("\n")
+check("direction, payroll and wants are on the team's line",
+      lines[0] == "**Washington Wizards** — Buying · shedding salary · wants SF, young players", lines[0])
+check("the team's note is under it", lines[1] == "\u3000*call me*", lines[1])
+check("best rating first, with position, OVR and salary", lines[2] == "Alex Sarr · C · 85 OVR · $13.8M", lines[2])
+check("latest OVR, the bio's spelling, and shopping marked", lines[3] == "🔥 CJ McCollum · PG · 82 OVR · $9.4M", lines[3])
+check("a note is one line without markdown", lines[4] == "\u3000*a big ask @everyone*", lines[4])
+check("a two-way says so", "Jahmai Mashack · SG · two-way" in lines, lines)
+check("a name that matches nobody still shows", "Nobody Known" in lines)
+check("own pick, then an acquired one with its origin", "2027 1st" in lines and "2028 2nd (NYK)" in lines, lines)
+check("a used pick and a dealt one are left out", "2026" not in east and "2029" not in east, east)
+check("off limits never shows", "Secret" not in east)
+check("teams with nothing are named once", "*Nothing listed: ATL, BKN" in east and "WAS" not in lines[-1], lines[-1])
+west = text("West", BLOCK)
+check("a stance with no listings has a section, not a place in the empty list",
+      "**Utah Jazz** — Selling · wants any position" in west and "UTA" not in west, west)
+body = tb.render("West", BLOCK, BIOS, OVRS, SEASON, CLAIMS)
+check("the buttons are at the bottom of the board only",
+      [b["url"] for b in body["components"][0]["components"]] == ["https://nbn.today/trade/#desk", "https://nbn.today/trade/#market"]
+      and "components" not in tb.render("East", BLOCK, BIOS, OVRS, SEASON, CLAIMS))
+check("nobody can be pinged from a note", body["allowed_mentions"] == {"parse": []})
+
+print("\nfits Discord")
+
+
+def size(b):
+    return sum(len(e["description"]) + len(e.get("title", "")) + len(e.get("footer", {}).get("text", "")) for e in b["embeds"])
+
+
+for n, note in ((6, "x" * 300), (18, "x" * 300), (45, "x" * 300)):
+    big = {t: {"players": [{"player": f"Some Longish Name{i}", "notes": note} for i in range(n)], "picks": [],
+               "motive": {"direction": "buying", "salary": "take_on", "wants_positions": ["PG", "SG", "SF", "PF"],
+                          "wants_assets": list(tb.ASSETS), "note": note}} for t in tb.CONFERENCES["East"]}
+    b = tb.render("East", big, BIOS, OVRS, SEASON, CLAIMS)
+    joined = "\n".join(e["description"] for e in b["embeds"])
+    check(f"{n} players a team with long notes stays under the limits",
+          size(b) <= 6000 and all(len(e["description"]) <= 4096 for e in b["embeds"]), size(b))
+    check("every team is still there", all(f"**{tb.TEAM_NAMES[t]}**" in joined for t in big))
+check("a shortened list says how many are missing", len(set(re.findall(r"\+(\d+) more on the site", joined))) == 1 and joined.count("more on the site") == 15)
+
+print("\nposting and editing")
+CALLS, MESSAGES, ERR, IDS = [], {}, {}, itertools.count(1)
+NOW = [datetime(2027, 1, 4, 8, 0, tzinfo=LEAGUE_TZ)]
+tb.league_now = lambda: NOW[0]
+
+
+def fake(method, path, body=None):
+    CALLS.append((method, path))
+    err = ERR.get(method)
+    if err and err[0] <= 0:
+        raise err[1]
+    if err:
+        err[0] -= 1
+    if method == "POST":
+        mid = f"m{next(IDS)}"
+        MESSAGES[mid] = body
+        return {"id": mid}
+    mid = path.rsplit("/", 1)[1]
+    if mid not in MESSAGES:
+        raise ch.DiscordError(404, tb.UNKNOWN_MESSAGE)
+    if method == "DELETE":
+        del MESSAGES[mid]
+    else:
+        MESSAGES[mid] = body
+    return {}
+
+
+def tick():
+    CALLS.clear()
+    try:
+        tb.tick()
+    except ch.DiscordError as exc:
+        return exc
+    return [m for m, _ in CALLS]
+
+
+ch._call = fake
+STORE = {"WAS": {"players": [{"player": "Alex Sarr"}], "picks": []}}
+rp.load_trading_block = lambda: STORE
+pl.player_bios_shared, pl.ovr_shared = lambda: BIOS, lambda: OVRS
+tb._pick_claims = lambda: CLAIMS
+tb.season_clock.current_season = lambda: SEASON
+
+check("the first run posts East then West", tick() == ["POST", "POST"]
+      and [m["embeds"][0]["title"] for m in MESSAGES.values()] == ["Tradeblock · East", "Tradeblock · West"])
+check("nothing changed, nothing sent", tick() == [])
+STORE["WAS"]["players"].append({"player": "Cj Mccollum"})
+check("a new listing edits only its conference", tick() == ["PATCH"])
+check("the edit is on the board", "CJ McCollum" in list(MESSAGES.values())[0]["embeds"][0]["description"])
+OVRS["sarr-alex"].append({"date": "c", "ovr": 86})
+check("so does a new rating", tick() == ["PATCH"])
+NOW[0] = datetime(2027, 1, 5, 8, 59, tzinfo=LEAGUE_TZ)
+check("the next day waits for 9am", tick() == [])
+NOW[0] = datetime(2027, 1, 5, 9, 0, tzinfo=LEAGUE_TZ)
+before = set(MESSAGES)
+check("then a new board goes up before the old one comes down", tick() == ["POST", "POST", "DELETE", "DELETE"])
+check("only the new one is left", len(MESSAGES) == 2 and not before & set(MESSAGES))
+check("once a day", tick() == [])
+
+MESSAGES.pop(list(MESSAGES)[0])
+STORE["WAS"]["players"].pop()
+tick()
+check("a board someone deleted is replaced whole", len(MESSAGES) == 2, MESSAGES.keys())
+
+NOW[0] = datetime(2027, 1, 6, 9, 0, tzinfo=LEAGUE_TZ)
+before = set(MESSAGES)
+ERR["POST"] = [1, ch.DiscordError(500)]
+r = tick()
+check("a post that fails halfway leaves the old board up", isinstance(r, ch.DiscordError) and before <= set(MESSAGES))
+ERR.clear()
+tick()
+check("the next try clears the half board and the old one", len(MESSAGES) == 2 and not before & set(MESSAGES), MESSAGES.keys())
+
+NOW[0] = datetime(2027, 1, 7, 9, 0, tzinfo=LEAGUE_TZ)
+ERR["DELETE"] = [0, ch.DiscordError(500)]
+tick()
+ERR.clear()
+tick()
+check("a delete that fails is tried again", len(MESSAGES) == 2, MESSAGES.keys())
+
+NOW[0] = datetime(2027, 1, 8, 9, 0, tzinfo=LEAGUE_TZ)
+real, tb._save_json = tb._save_json, lambda *a: (_ for _ in ()).throw(OSError("disk full"))
+CALLS.clear()
+try:
+    tb.tick()
+except OSError:
+    pass
+tb._save_json = real
+check("nothing is posted when its id couldn't be saved", CALLS == [], CALLS)
+
+tb.DISCORD_TRADEBLOCK_CHANNEL = ""
+tb.start_tradeblock_board()
+check("no channel, no thread", not tb._started)
+
+print()
+if FAILS:
+    print(f"{len(FAILS)} FAILED: {FAILS}")
+    sys.exit(1)
+print("ALL PASS")

@@ -178,6 +178,10 @@ Keyed by team abbreviation (uppercase). Each value is `{players, picks}`; an old
 
 `added_at` (league date) and `snoozed_until` (optional) are server-set, never taken from a caller: the date is stamped when a player goes on the block and kept through every later save, and the snooze is set by the nudge's "Still available" button. A player taken off and put back is a new listing. Both drive the weekly nudge (`routers/tradeblock_nudge.py`, see CLAUDE.md § "Trading block nudge"). Entries from before the fields existed get a date on the sweep's first run.
 
+## tradeblock-board.json
+
+The live Discord board's state (`routers/tradeblock_board.py`): `{channel, date, messages: {East: {id, hash}, West: {id, hash}}, stale: [{channel, id}]}`. `date` is the league day it was last posted, `hash` what each message last said, `stale` messages still to delete.
+
 ## tradeblock-nudges.json
 
 `{team: "YYYY-MM-DD"}` — the date each team was last sent the trading-block nudge, so it goes at most once every 7 days.
