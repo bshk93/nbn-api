@@ -34,6 +34,7 @@ def check(name, cond, extra=""):
 TMP = Path(tempfile.mkdtemp())
 tb.DATA_DIR, tb.BOARD_FILE = TMP, TMP / "tradeblock-board.json"
 tb.DISCORD_TRADEBLOCK_CHANNEL = "chan"
+tb.league_now = lambda: datetime(2026, 12, 29, 12, 0, tzinfo=LEAGUE_TZ)
 SEASON = "26-27"
 BIOS = {
     "mccollum-cj": {"name": "MCCOLLUM, CJ", "salaries": {SEASON: "$9,400,000"}, "position": {"primary": "PG"}},
@@ -68,8 +69,8 @@ check("latest OVR, the bio's spelling, and shopping marked", lines[3] == "🔥 *
 check("a note is one line without markdown", lines[4] == "\u3000*a big ask @everyone*", lines[4])
 NEW = {"ATL": {"players": [{"player": "Old Guy", "added_at": "2026-12-20"}], "picks": []},
        "BOS": {"players": [{"player": "Dated Today", "added_at": "2026-12-29"}], "picks": []},
-       "WAS": {"players": [{"player": "Alex Sarr", "added_at": "2026-12-01"}, {"player": "Cj Mccollum", "added_at": "2026-12-01"},
-                           {"player": "Jahmai Mashack", "added_at": "2026-12-01", "changed_at": "2026-12-29T09:00:00-05:00"}],
+       "WAS": {"players": [{"player": "Alex Sarr", "added_at": "2026-12-16"}, {"player": "Cj Mccollum", "added_at": "2026-12-16"},
+                           {"player": "Jahmai Mashack", "added_at": "2026-12-16", "changed_at": "2026-12-29T09:00:00-05:00"}],
                "picks": [{"year": 2027, "round": "1st", "team": "Own", "changed_at": "2026-12-29T10:00:00-05:00"}]},
        "MIA": {"players": [], "picks": [], "motive": {"direction": "selling", "updated_at": "2026-12-25"}}}
 new = text("East", NEW)
@@ -95,6 +96,31 @@ check("salary is whole millions from $10M up",
 check("a note saved mid-sentence ends in …, a finished one doesn't",
       tb._clip("Has to be", 200) == "Has to be…" and tb._clip("Picks or solid pf", 200) == "Picks or solid pf")
 check("a note too long is cut at a word", tb._clip("wants a starting center back", 20) == "wants a starting…", tb._clip("wants a starting center back", 20))
+
+print("\nplayers nobody has confirmed")
+
+
+def was(*players, picks=()):
+    out = text("East", {"WAS": {"players": [{"player": n, **kw} for n, kw in players], "picks": list(picks)}}).split("\n\n")[0]
+    return [ln.split(" · ")[0].strip("*") for ln in out.split("\n")[1:]]
+
+
+D = lambda d, **kw: {"added_at": d, **kw}  # noqa: E731
+FRESH = [("A", D("2026-12-20")), ("B", D("2026-12-19")), ("C", D("2026-12-18"))]
+check("over two weeks folds into the count at the bottom",
+      was(*FRESH, ("Old", D("2026-12-14")), ("Older", D("2026-10-22"))) == ["A", "B", "C", "+2 more"])
+check("two weeks to the day doesn't", was(*FRESH, ("D", D("2026-12-15"))) == ["A", "B", "C", "D"])
+check("three or fewer listed, nothing folds", was(*[(n, D("2026-10-22")) for n in "XYZ"]) == ["X", "Y", "Z"])
+check("all old, the newest three still show",
+      was(*[(f"P{i}", D(f"2026-10-{20 + i}")) for i in range(5)]) == ["P4", "P3", "P2", "+2 more"])
+check("Still available keeps him up, until it lapses",
+      was(*FRESH, ("Yes", D("2026-11-13", snoozed_until="2027-01-10"))) == ["A", "B", "C", "Yes"]
+      and was(*FRESH, ("No", D("2026-11-13", snoozed_until="2026-12-28"))) == ["A", "B", "C", "+1 more"])
+check("so does a new stance or note", len(was(*FRESH, ("S", D("2026-11-13", stance_at="2026-12-20")),
+      ("N", D("2026-11-13", changed_at="2026-12-28T10:00:00-05:00")))) == 5)
+check("a pick counts as listed but never folds",
+      was(*FRESH[:2], ("Old", D("2026-10-22")), picks=[{"year": 2027, "round": "1st", "team": "Own", "added_at": "2026-10-01"}])
+      == ["A", "B", "2027 1st", "+1 more"])
 
 print("\nteam logos")
 E = lambda name, id_="1", **kw: {"name": name, "id": id_, **kw}  # noqa: E731
@@ -126,7 +152,7 @@ for n, note in ((6, "x" * 300), (18, "x" * 300), (45, "x" * 300)):
     check(f"{n} players a team with long notes stays under the limits",
           size(b) <= 6000 and all(len(e["description"]) <= 4096 for e in b["embeds"]), size(b))
     check("every team is still there", all(f"**{tb.TEAM_NAMES[t]}**" in joined for t in big))
-check("a shortened list says how many are missing", len(set(re.findall(r"\+(\d+) more on the site", joined))) == 1 and joined.count("more on the site") == 15)
+check("a shortened list says how many are missing", len(set(re.findall(r"\+(\d+) more", joined))) == 1 and joined.count(" more") == 15)
 
 print("\nposting and editing")
 CALLS, MESSAGES, ERR, IDS = [], {}, {}, itertools.count(1)
