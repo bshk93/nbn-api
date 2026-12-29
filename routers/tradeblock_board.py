@@ -119,6 +119,17 @@ def _player_facts(slug: Optional[str], bios: dict, ovrs: dict, season: str) -> t
     return ovr, [f for f in facts if f]
 
 
+def _changed(entry: Optional[dict]) -> str:
+    """When a listing or a team's stance last changed. Entries from before
+    `changed_at` have only a date, which sorts before any time that day."""
+    e = entry or {}
+    return e.get("changed_at") or max(e.get("stance_at") or "", e.get("added_at") or "", e.get("updated_at") or "")
+
+
+def _newest(block: dict) -> str:
+    return max(map(_changed, [*block["players"], *block["picks"], block.get("motive")]))
+
+
 def _line(label: str, facts: list[str], entry: dict, note_max: int) -> str:
     fire = "🔥 " if entry.get("stance") == "shopping" else ""
     note = _clip(entry.get("notes"), note_max)
@@ -141,17 +152,21 @@ def _team_section(team: str, block: dict, bios: dict, ovrs: dict, season: str,
     from .players import _block_key, _display_name
     from .roster_picks import _pick_orig
     index = _roster_index(team, bios) if block["players"] else {}
-    players = []
+    # Newest change first, then players by rating, then picks by year.
+    items = []
     for e in block["players"]:
         slug = index.get(_block_key(e.get("player")))
         ovr, facts = _player_facts(slug, bios, ovrs, season)
         # The bio's spelling: a block can hold an old one ("Cj Mccollum").
         name = _display_name(bios[slug]["name"]) if slug else e.get("player") or ""
-        players.append((-ovr, name, facts, e))
-    lines = [_line(f"**{name}**", facts, e, note_max) for _, name, facts, e in sorted(players, key=lambda p: p[:2])]
-    for p in sorted(block["picks"], key=lambda p: (p["year"], str(p["round"]))):
+        items.append((_changed(e), (0, -ovr, name), _line(f"**{name}**", facts, e, note_max)))
+    for p in block["picks"]:
         orig = _pick_orig(team, p.get("team"))
-        lines.append(_line(f"{p['year']} {p['round']}" + (f" ({orig})" if orig != team else ""), [], p, note_max))
+        items.append((_changed(p), (1, p["year"], f"{p['round']} {orig}"),
+                      _line(f"{p['year']} {p['round']}" + (f" ({orig})" if orig != team else ""), [], p, note_max)))
+    items.sort(key=lambda i: i[1])
+    items.sort(key=lambda i: i[0], reverse=True)
+    lines = [i[2] for i in items]
     stand, note = _motive(block.get("motive"), note_max)
     if not lines and not stand and not note:
         return ""
@@ -209,15 +224,16 @@ def render(conf: str, blocks: dict, bios: dict, ovrs: dict, season: str, claims:
     norm = {t: _normalize_team_block(blocks.get(t) or []) for t in CONFERENCES[conf]}
     for t, b in norm.items():
         b["picks"] = [p for p in b["picks"] if _holds(t, p, claims)]
+    order = sorted(norm, key=lambda t: _newest(norm[t]), reverse=True)     # ties stay alphabetical
     # A team with a stance but no listings has its own section, so it isn't here.
     empty = [t for t, b in norm.items() if not b["players"] and not b["picks"] and not _motive(b["motive"], 1)[0]
              and not _clip((b["motive"] or {}).get("note"), 1)]
     tail = f"*Nothing listed: {', '.join(empty)}*" if empty else ""
     title = f"Tradeblock · {conf}"
-    footer = "🔥 actively shopping"
+    footer = "Newest changes first · 🔥 actively shopping"
     for note_max, most in TRIMS:
-        sections = [s for t, b in norm.items()
-                    if (s := _team_section(t, b, bios, ovrs, season, note_max, most))]
+        sections = [s for t in order
+                    if (s := _team_section(t, norm[t], bios, ovrs, season, note_max, most))]
         parts = _pack([*sections, *([tail] if tail else [])])
         if sum(map(len, parts)) + len(title) + len(footer) <= MESSAGE_MAX and all(len(p) <= EMBED_MAX for p in parts):
             break

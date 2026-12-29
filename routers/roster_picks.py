@@ -15,7 +15,7 @@ from .constants import (
 )
 from .storage import read_csv, write_csv, _load_json, _save_json, log_write, _current_league_year, _season_start
 from .auth import get_token_info, has_role, require_role
-from .league_time import league_today, league_today_str
+from .league_time import league_now, league_today, league_today_str
 from . import inbox, odds_refresh
 
 router = APIRouter()
@@ -475,6 +475,26 @@ class OffLimits(BaseModel):
     picks: list[OffLimitsPick] = []
 
 
+def _same_note(a, b) -> bool:
+    return " ".join(str(a or "").split()) == " ".join(str(b or "").split())
+
+
+def _carry_changed_at(entry: dict, old: Optional[dict]) -> None:
+    """`changed_at`: when the listing went up or its stance or note last
+    changed, to the second. It only orders the Discord board
+    (tradeblock_board.py), newest first. A save that changes nothing keeps it,
+    since the desk saves the whole block at once. How long a player has been
+    listed is still `added_at`, which no edit moves."""
+    if old and (old.get("stance") or DEFAULT_STANCE) == (entry.get("stance") or DEFAULT_STANCE) \
+            and _same_note(old.get("notes"), entry.get("notes")):
+        if old.get("changed_at"):
+            entry["changed_at"] = old["changed_at"]
+        else:
+            entry.pop("changed_at", None)
+    else:
+        entry["changed_at"] = league_now().isoformat(timespec="seconds")
+
+
 def _carry_stance_at(entry: dict, old: dict) -> None:
     """`stance_at`: the day the entry took its current stance. Kept while the
     stance holds, today when it changes. An entry from before stance dates
@@ -499,6 +519,7 @@ def _carry_block_fields(entry: dict, old: Optional[dict]) -> dict:
     old = old or {}
     entry["added_at"] = old.get("added_at") or league_today_str()
     _carry_stance_at(entry, old)
+    _carry_changed_at(entry, old)
     if old.get("snoozed_until"):
         entry["snoozed_until"] = old["snoozed_until"]
     else:
@@ -567,6 +588,7 @@ def put_trading_block(
             old = old_picks.get(pk(p)) or {}
             p["added_at"] = old.get("added_at") or league_today_str()
             _carry_stance_at(p, old if old else None)
+            _carry_changed_at(p, old)
 
         if body.off_limits is None:
             off = old_block["off_limits"]
@@ -718,10 +740,15 @@ def put_trading_block_motive(team: str, body: TeamMotiveIn, info: dict = Depends
         data = load_trading_block()
         block = _normalize_team_block(data.get(team, []))
         if body.direction or body.salary or positions or assets or note:
+            said = {"direction": body.direction, "salary": body.salary,
+                    "wants_positions": positions, "wants_assets": assets, "note": note}
+            old = block["motive"] or {}
+            same = all((old.get(k) or None) == (v or None) for k, v in said.items())
             block["motive"] = {
-                "direction": body.direction, "salary": body.salary,
-                "wants_positions": positions, "wants_assets": assets, "note": note,
-                "updated_at": league_today_str(),
+                **said, "updated_at": league_today_str(),
+                # When it last really changed: orders the Discord board.
+                "changed_at": (old.get("changed_at") or old.get("updated_at")) if same
+                else league_now().isoformat(timespec="seconds"),
             }
         else:
             block["motive"] = None

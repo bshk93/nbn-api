@@ -166,6 +166,35 @@ check("a traded off-limits player comes off", b["off_limits"]["players"] == [])
 check("the listing and motive are untouched",
       [e["player"] for e in b["players"]] == ["Isaac Okoro"] and b["motive"]["direction"] == "buying")
 
+print("\nchanged_at: what orders the Discord board")
+from datetime import datetime  # noqa: E402
+from routers.league_time import LEAGUE_TZ  # noqa: E402
+CLOCK = [9]
+rp.league_now = lambda: datetime(2026, 12, 29, CLOCK[0], tzinfo=LEAGUE_TZ)
+
+
+def save(note="", stance="listening", pick_note=""):
+    CLOCK[0] += 1
+    rp.put_trading_block("GSW", rp.TeamTradeBlock(
+        players=[{"player": "Jared McCain", "stance": stance, "notes": note}, {"player": "Isaac Okoro"}],
+        picks=[{"year": 2027, "round": "1st", "notes": pick_note}]), INFO)
+    b = gsw()
+    return [e.get("changed_at", "")[11:13] for e in (*b["players"], *b["picks"])]
+
+
+STORE.clear()
+STORE["GSW"] = {"players": [{"player": "Isaac Okoro", "added_at": "2026-12-01"}], "picks": []}
+check("a new listing is stamped, one already there isn't", save() == ["10", "", "10"])
+check("saving the same block moves nothing", save() == ["10", "", "10"])
+check("a note moves only its own listing", save(note="hi") == ["12", "", "10"])
+check("so does a stance", save(note="hi", stance="shopping") == ["13", "", "10"])
+check("and a pick's note", save(note="hi", stance="shopping", pick_note="x") == ["13", "", "14"])
+CLOCK[0] = 15
+rp.put_trading_block_motive("GSW", rp.TeamMotiveIn(direction="buying"), INFO)
+CLOCK[0] = 16
+rp.put_trading_block_motive("GSW", rp.TeamMotiveIn(direction="buying"), INFO)
+check("the motive too, only when it changes", gsw()["motive"]["changed_at"][11:13] == "15", gsw()["motive"])
+
 print()
 if FAILS:
     print(f"{len(FAILS)} FAILED: {FAILS}")

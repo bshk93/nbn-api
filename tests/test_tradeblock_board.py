@@ -66,6 +66,15 @@ check("the team's note is under it", lines[1] == "\u3000*call me*", lines[1])
 check("best rating first, with position, OVR and salary", lines[2] == "**Alex Sarr** · C · 85 OVR · $14M", lines[2])
 check("latest OVR, the bio's spelling, and shopping marked", lines[3] == "🔥 **CJ McCollum** · PG · 82 OVR · $9.4M", lines[3])
 check("a note is one line without markdown", lines[4] == "\u3000*a big ask @everyone*", lines[4])
+NEW = {"ATL": {"players": [{"player": "Old Guy", "added_at": "2026-12-20"}], "picks": []},
+       "BOS": {"players": [{"player": "Dated Today", "added_at": "2026-12-29"}], "picks": []},
+       "WAS": {"players": [{"player": "Alex Sarr", "added_at": "2026-12-01"}, {"player": "Cj Mccollum", "added_at": "2026-12-01"},
+                           {"player": "Jahmai Mashack", "added_at": "2026-12-01", "changed_at": "2026-12-29T09:00:00-05:00"}],
+               "picks": [{"year": 2027, "round": "1st", "team": "Own", "changed_at": "2026-12-29T10:00:00-05:00"}]},
+       "MIA": {"players": [], "picks": [], "motive": {"direction": "selling", "updated_at": "2026-12-25"}}}
+new = text("East", NEW)
+at = [new.index(x) for x in ("Wizards", "2027 1st", "Mashack", "Sarr", "McCollum", "Celtics", "Heat", "Hawks")]
+check("newest change first, for teams and within one; the same day goes by rating", at == sorted(at), new)
 check("a two-way says so", "**Jahmai Mashack** · SG · two-way" in lines, lines)
 check("a name that matches nobody still shows", "**Nobody Known**" in lines)
 check("own pick, then an acquired one with its origin", "2027 1st" in lines and "2028 2nd (NYK)" in lines, lines)
