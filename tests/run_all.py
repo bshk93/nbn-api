@@ -47,7 +47,7 @@ MODULES = [
     "test_team_option_sweep", "test_odds_refresh",
     "test_achievements", "test_nfl_accounts", "test_nfl_bets", "test_results_post", "test_fo_notify",
     "test_cup_final", "test_declined_rookie_option", "test_draft_pick_hold", "test_negotiation",
-    "test_player_of_week", "test_trade_fit", "test_tradeblock_stance", "test_clear_tradeblock_posts"]
+    "test_player_of_week", "test_trade_fit", "test_tradeblock_stance", "test_clear_tradeblock_posts", "test_staffing"]
 
 # Pytest-style modules (fixtures, parametrize), run through pytest.
 PYTEST_MODULES = ["test_secondary_pos"]

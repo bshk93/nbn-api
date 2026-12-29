@@ -717,6 +717,40 @@ def delete_trading_block_player(team: str, slug: str, info: dict = Depends(get_t
     return {"ok": True, "player": name, "on_block": False}
 
 
+class OffLimitsPlayerIn(BaseModel):
+    notes: str = ""
+
+
+@router.put("/api/trading-block/{team}/off-limits/{slug}")
+def put_trading_block_off_limits(
+    team: str, slug: str, body: OffLimitsPlayerIn,
+    info: dict = Depends(get_token_info),
+):
+    """Mark one player off limits, without rewriting the rest of the block —
+    the team page's Trade Block tab sets one player at a time, like the
+    player PUT above. Takes him off the listed players, since he can't be both.
+    Clearing it is the player DELETE, which drops him from both lists."""
+    team = _require_block_write(info, team)
+    name = _block_player_name(slug, team)
+    from .players import _block_key
+    k = _block_key(name)
+    with trading_block_lock:
+        data = load_trading_block()
+        block = _normalize_team_block(data.get(team, []))
+        block["players"] = [e for e in block["players"] if _block_key(e.get("player")) != k]
+        off = block["off_limits"]["players"]
+        entry = next((e for e in off if _block_key(e.get("player")) == k), None)
+        if entry:
+            entry["player"] = name
+            entry["notes"] = body.notes
+        else:
+            off.append({"player": name, "notes": body.notes, "added_at": league_today_str()})
+        data[team] = block
+        save_trading_block(data)
+    log_write(info, f"PUT trading-block/{team}/off-limits — {name}")
+    return {"ok": True, "player": name, "off_limits": True}
+
+
 class TeamMotiveIn(BaseModel):
     direction: Optional[Literal["buying", "retooling", "selling"]] = None
     salary: Optional[Literal["take_on", "shed"]] = None
