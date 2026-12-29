@@ -224,9 +224,17 @@ market** buttons. It replaced the desk's Post to Discord button (2026-12-29).
   him, changed his stance or note, or pressed the nudge's Still available button
   in over two weeks drops off when the team has more than three things listed.
   A team always shows at least three, newest first. Picks never fold.
-- **Picks are checked against `/api/picks`.** Nothing takes a traded or used
-  pick off `trading-block.json`, so the board leaves out any the team has no
-  stake in. Off-limits assets never show.
+- **Picks are checked against `/api/picks`.** A trade takes the picks a team
+  no longer has a stake in off its block, off limits included
+  (`players.drop_dealt_picks`). A draft or a ledger correction doesn't, so the
+  board still leaves out any the team has no stake in. Off-limits assets never
+  show.
+- **The channel's old hand-typed posts** go with `clear_tradeblock_posts.py`,
+  run once by hand. The first run only prints a plan; `--apply` lists on the
+  site any player a GM posted who isn't there, drops picks no longer held, then
+  deletes the posts. It never deletes the board or a pinned message. Its rules
+  are in the docstring; it needs Manage Messages. Pinned by
+  `tests/test_clear_tradeblock_posts.py`.
 - **Too long for Discord** (6,000 characters a message): notes shorten, then go,
   then long lists end in "+N more" too. Never a third message.
 - After Discord refuses something it waits 15 minutes before trying again.

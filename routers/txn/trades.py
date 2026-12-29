@@ -355,7 +355,8 @@ def _apply_trade(details: TradeIn, txn_date: str, info: dict,
         for asset in xfer.assets:
             if asset.type == "player":
                 trade_removals.setdefault(xfer.from_team, set()).add(asset.slug)
-    _scrub_trading_block(trade_removals, bios)
+    _scrub_trading_block(trade_removals, bios, pick_teams=sorted({
+        x.from_team for x in details.transfers for a in x.assets if a.type == "pick"}))
 
     # ── § 4.4 contagion: below-apron-2 aggregation hard-caps the team ──────────
     # Mirrors _validate_trade's aggregation check (per outgoing leg's salary
