@@ -1,10 +1,9 @@
-"""IRL feed — real-world game logs for the players on a fantasy roster.
+"""IRL feed — real-world game logs for the players on an NBN roster.
 
 Kept apart from NBN's own stats on purpose: its own data files, its own
-routes, its own tab (the IRL tab on `/nbnfl`, drawn by `nbn-today/irl-feed.js`).
-Nothing here reads or writes a box score, a roster CSV or a bio, and nothing in
-the stats build reads this. The rosters are hand-kept in `irl-rosters.json`
-rather than derived — the NBNFL has no roster model on the site at all.
+routes, its own tab (the IRL tab on team pages, drawn by `nbn-today/irl-feed.js`).
+Nothing here writes a box score, a roster CSV or a bio, and nothing in the
+stats build reads this.
 
 Source: ESPN's public JSON (site.web.api.espn.com). It is unofficial: no key,
 no SLA. site.api.espn.com serves the same paths but has 403'd this server since
@@ -13,22 +12,17 @@ server's IP (checked 2026-10-03), so ESPN is the free source that works from
 here. If it changes shape or blocks us, this page goes stale; fetch_irl.py posts
 to #nbn-today after three failed runs in a row.
 
-Rosters come from one of two places, per sport (`SPORTS[...]["rosters"]`):
+Rosters are NBN's own `{abbr}-roster.csv`, read live, so a trade or signing
+moves a player's IRL feed with them and nothing here needs editing. Slugs map
+to ESPN ids in irl-ids.json ({"nba": {slug: espn_id}}). A rostered player with
+no id is matched automatically on each fetch, but only on an exact name AND
+date of birth against ESPN's NBA rosters; anything looser (a nickname, a twin —
+Cody and Caleb Martin share a birthday) is added to the file by hand. An id is
+matched once and stored, never re-matched at read time, so a second "Elijah
+Jones" can't be picked up by accident later.
 
-- "file" (NFL): hand-kept in irl-rosters.json, since the NBNFL has no roster
-  model on the site.
-      {"nfl": {"CIN": {"league": "NBNFL", "label": "Bengals",
-                       "players": [{"name": "Ja'Marr Chase", "espn_id": "4362628"}]}}}
-  `name` is a reminder for whoever edits the file; the page shows ESPN's.
-- "nbn" (NBA): NBN's own `{abbr}-roster.csv`, read live, so a trade or signing
-  moves a player's IRL feed with them and nothing here needs editing. Slugs map
-  to ESPN ids in irl-ids.json ({"nba": {slug: espn_id}}). A rostered player
-  with no id is matched automatically on each fetch, but only on an exact name
-  AND date of birth against ESPN's NBA rosters; anything looser (a nickname, a
-  twin — Cody and Caleb Martin share a birthday) is added to the file by hand.
-
-Either way an id is matched once and stored, never re-matched at read time, so
-a second "Elijah Jones" can't be picked up by accident later.
+(An NFL feed for the NBNFL's Bengals, from a hand-kept irl-rosters.json, was
+removed 2026-12-29 with the /nbnfl page: the NBNFL has its own site now.)
 
 irl/{sport}/{espn_id}.json (fetch_irl.py, one per player):
     {"espn_id", "sport", "fetched_at", "bio": {...},
@@ -51,23 +45,20 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from .constants import (DATA_DIR, IRL_DIR, IRL_IDS_FILE, IRL_ROSTERS_FILE, PLAYER_BIOS_FILE,
-                        VALID_TEAMS, logger)
+from .constants import (DATA_DIR, IRL_DIR, IRL_IDS_FILE, PLAYER_BIOS_FILE, VALID_TEAMS,
+                        logger)
 from .auth import require_role
 from .storage import _atomic_write, _load_json, log_write
 
 router = APIRouter()
 
-# `rosters`: "file" (hand-kept irl-rosters.json) or "nbn" (NBN's roster CSVs).
 # `seasons`: how many ESPN seasons to keep, current one included.
 # `max_games`: the newest N games the endpoint returns across them (None = all).
 # `refresh_minutes`: how stale a player's file may get before a run refetches
 # it. The timer is hourly; NBA's ~510 players are two requests each, so they go
 # every third run rather than every run.
 SPORTS = {
-    "nfl": {"espn": "football/nfl", "label": "NFL", "rosters": "file",
-            "seasons": 2, "max_games": None, "refresh_minutes": 50},
-    "nba": {"espn": "basketball/nba", "label": "NBA", "rosters": "nbn",
+    "nba": {"espn": "basketball/nba", "label": "NBA",
             "seasons": 2, "max_games": 50, "refresh_minutes": 170,
             # ESPN search league ids worth matching against (uid "~l:46~"), and
             # where each league's athlete record lives. One ESPN id spans them.
@@ -156,8 +147,7 @@ def normalize_gamelog(raw: dict, sport: str, year: int, closed: bool) -> dict:
         if stype is None:
             continue
         # Basketball splits a season type into one category per month or
-        # playoff round; football has one. Either way each `event` category
-        # is a list of games.
+        # playoff round. Each `event` category is a list of games.
         for cat in st.get("categories") or []:
             if cat.get("type") != "event":
                 continue
@@ -238,10 +228,6 @@ def player_path(sport: str, espn_id: str) -> Path:
     return IRL_DIR / sport / f"{espn_id}.json"
 
 
-def load_rosters() -> dict:
-    return _load_json(IRL_ROSTERS_FILE, {})
-
-
 def load_ids() -> dict:
     return _load_json(IRL_IDS_FILE, {})
 
@@ -260,29 +246,20 @@ def _nbn_display_name(bio: dict, slug: str) -> str:
 
 
 def roster_keys(sport: str) -> list:
-    if SPORTS[sport]["rosters"] == "nbn":
-        return sorted(VALID_TEAMS)
-    return list(load_rosters().get(sport, {}))
+    return sorted(VALID_TEAMS)
 
 
 def roster_players(sport: str, key: str):
     """(meta, [{name, espn_id, slug?}]) for one roster, or None if there is no
     such roster. `key` is matched case-insensitively."""
-    if SPORTS[sport]["rosters"] == "nbn":
-        team = key.upper()
-        if team not in VALID_TEAMS:
-            return None
-        bios = _load_json(PLAYER_BIOS_FILE, {})
-        ids = load_ids().get(sport, {})
-        players = [{"slug": s, "name": _nbn_display_name(bios.get(s) or {}, s),
-                    "espn_id": ids.get(s)} for s in _nbn_roster_slugs(team)]
-        return {"key": team, "league": "NBN", "label": team}, players
-    by_key = load_rosters().get(sport, {})
-    found = next((k for k in by_key if k.upper() == key.upper()), None)
-    if found is None:
+    team = key.upper()
+    if team not in VALID_TEAMS:
         return None
-    r = by_key[found]
-    return {"key": found, "league": r.get("league"), "label": r.get("label")}, r.get("players", [])
+    bios = _load_json(PLAYER_BIOS_FILE, {})
+    ids = load_ids().get(sport, {})
+    players = [{"slug": s, "name": _nbn_display_name(bios.get(s) or {}, s),
+                "espn_id": ids.get(s)} for s in _nbn_roster_slugs(team)]
+    return {"key": team, "league": "NBN", "label": team}, players
 
 
 def _norm_name(s: str) -> str:
@@ -355,8 +332,6 @@ def auto_map(client: httpx.Client, sport: str) -> dict:
     have no NBA games. A player neither finds is listed in unmapped-{sport}.json
     and retried after UNMAPPED_RETRY_HOURS; a slug set to null in irl-ids.json
     is never tried (someone decided there is no ESPN record)."""
-    if SPORTS[sport]["rosters"] != "nbn":
-        return {"added": {}, "unmapped": []}
     bios = _load_json(PLAYER_BIOS_FILE, {})
     all_ids = load_ids()
     ids = all_ids.setdefault(sport, {})
@@ -529,8 +504,8 @@ def list_unmapped(sport: str):
     """Rostered players with no ESPN id, as of the last fetch. Shown on the
     Rosters committee page, where `rosters` can set one by hand."""
     sport = sport.lower()
-    if sport not in SPORTS or SPORTS[sport]["rosters"] != "nbn":
-        raise HTTPException(status_code=404, detail=f"No NBN-roster IRL feed for {sport!r}")
+    if sport not in SPORTS:
+        raise HTTPException(status_code=404, detail=f"No IRL feed for {sport!r}")
     rows = [{"slug": slug, **row} for slug, row in _load_json(unmapped_path(sport), {}).items()]
     rows.sort(key=lambda r: (r.get("team") or "", r["slug"]))   # slugs are last-name first
     return {"sport": sport, "players": rows}
@@ -545,8 +520,8 @@ class IdIn(BaseModel):
 @router.put("/api/irl/ids/{sport}/{slug}")
 def set_id(sport: str, slug: str, body: IdIn, info: dict = Depends(require_role("rosters"))):
     sport = sport.lower()
-    if sport not in SPORTS or SPORTS[sport]["rosters"] != "nbn":
-        raise HTTPException(status_code=404, detail=f"No NBN-roster IRL feed for {sport!r}")
+    if sport not in SPORTS:
+        raise HTTPException(status_code=404, detail=f"No IRL feed for {sport!r}")
     if slug not in _load_json(PLAYER_BIOS_FILE, {}):
         raise HTTPException(status_code=404, detail=f"No player {slug!r}")
     espn_id = (body.espn_id or "").strip() or None
@@ -593,8 +568,8 @@ def get_roster(sport: str, roster: str):
         seasons = sorted((cached.get("seasons") or {}).values(), key=lambda s: s["year"], reverse=True)
         if cached.get("fetched_at"):
             fetched.append(cached["fetched_at"])
-        # A lineman or long snapper has games but never a stat column, and an
-        # unmapped or unfetched player has nothing. The page leaves them out.
+        # A player can have games but no stat column, and an unmapped or
+        # unfetched player has nothing. The page leaves them out.
         has_stats = any(s.get("columns") for s in seasons)
         players.append({"espn_id": espn_id, "slug": p.get("slug"), "name": p.get("name"), "bio": cached.get("bio"),
                         "fetched_at": cached.get("fetched_at"), "has_stats": has_stats,

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Refresh the IRL feed's game logs. Run by `nbn-irl.timer`.
 
-    venv/bin/python fetch_irl.py              # every sport in irl-rosters.json
-    venv/bin/python fetch_irl.py --sport nfl  # one sport
+    venv/bin/python fetch_irl.py              # every sport in routers/irl.py SPORTS
+    venv/bin/python fetch_irl.py --sport nba  # one sport
     venv/bin/python fetch_irl.py --force      # refetch closed seasons too
 
 A thin wrapper so the timer does not have to know the module layout. The work

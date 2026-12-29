@@ -50,7 +50,6 @@ def check(name, cond):
 
 TMP = Path(tempfile.mkdtemp(prefix="nbn-irl-test-"))
 irl.IRL_DIR = TMP / "irl"
-irl.IRL_ROSTERS_FILE = TMP / "irl-rosters.json"
 irl.REQUEST_GAP_SECONDS = 0
 irl.DATA_DIR = TMP
 irl.PLAYER_BIOS_FILE = TMP / "player-bios.json"
@@ -74,7 +73,7 @@ def ev(eid, date, home_id, away_id, hs, as_, team_id, note=None):
     return e
 
 
-FOOTBALL = {
+GAMELOG = {
     "names": ["receptions", "receivingYards", "fumbles"],
     "labels": ["REC", "YDS\t", "FUM"],
     "categories": [{"displayName": "Receiving", "count": 2}, {"displayName": "Fumbles", "count": 1}],
@@ -96,8 +95,8 @@ FOOTBALL = {
     ],
 }
 
-print("normalize_gamelog — football")
-s = irl.normalize_gamelog(FOOTBALL, "nfl", 2025, closed=True)
+print("normalize_gamelog — stat groups, season types, scores")
+s = irl.normalize_gamelog(GAMELOG, "nba", 2025, closed=True)
 check("columns carry their group and a stripped label",
       s["columns"][1] == {"key": "receivingYards", "label": "YDS", "group": "Receiving"}
       and s["columns"][2]["group"] == "Fumbles")
@@ -108,13 +107,13 @@ check("score is own team's first when away", (s["games"][1]["team_score"], s["ga
 check("score is own team's first when home", (s["games"][2]["team_score"], s["games"][2]["opp_score"]) == (24, 20))
 check("totals kept with their type", s["totals"] == [{"type": "reg", "label": "Totals",
                                                      "stats": {"receptions": "12", "receivingYards": "162", "fumbles": "1"}}])
-check("label", s["label"] == "2025" and s["closed"] is True)
+check("label", s["label"] == "2024-25" and s["closed"] is True)
 
-print("normalize_gamelog — a lineman: games, no stats")
+print("normalize_gamelog — games, no stats")
 lineman = {"events": {"5": ev("5", "2026-01-11T17:00Z", "4", "23", 19, 23, "4", note="NFC Wild Card Playoffs"),
                       "6": ev("6", "2025-12-28T17:00Z", "4", "23", 19, 23, "4")},
            "seasonTypes": [{"displayName": "2025 Regular Season", "categories": [{"type": "event", "events": []}]}]}
-s = irl.normalize_gamelog(lineman, "nfl", 2025, closed=True)
+s = irl.normalize_gamelog(lineman, "nba", 2025, closed=True)
 check("games kept with empty stats", [(g["id"], g["type"], g["stats"]) for g in s["games"]]
       == [("5", "post", {}), ("6", "reg", {})])
 check("no columns", s["columns"] == [])
@@ -164,26 +163,26 @@ calls = []
 def fake_get(client, url, **params):
     calls.append((url.rsplit("/", 1)[-1], params.get("season")))
     if url.endswith("/gamelog"):
-        return FOOTBALL
+        return GAMELOG
     return {"athlete": {"displayName": "Ja'Marr Chase"}}
 
 
 irl._get = fake_get
-irl.fetch_player(None, "nfl", "100", current=2026)
+irl.fetch_player(None, "nba", "100", current=2026)
 check("first fetch asks for both seasons and the bio",
       calls == [("gamelog", 2026), ("gamelog", 2025), ("100", None)])
-saved = json.loads(irl.player_path("nfl", "100").read_text())
+saved = json.loads(irl.player_path("nba", "100").read_text())
 check("closed flag", saved["seasons"]["2025"]["closed"] is True and saved["seasons"]["2026"]["closed"] is False)
 calls.clear()
-irl.fetch_player(None, "nfl", "100", current=2026)
+irl.fetch_player(None, "nba", "100", current=2026)
 check("second fetch skips the closed season", calls == [("gamelog", 2026), ("100", None)])
 calls.clear()
-irl.fetch_player(None, "nfl", "100", current=2027)
+irl.fetch_player(None, "nba", "100", current=2027)
 check("a rollover refetches the season that was current", calls == [("gamelog", 2027), ("gamelog", 2026), ("100", None)])
 check("a season past the window is dropped",
-      sorted(json.loads(irl.player_path("nfl", "100").read_text())["seasons"]) == ["2026", "2027"])
+      sorted(json.loads(irl.player_path("nba", "100").read_text())["seasons"]) == ["2026", "2027"])
 calls.clear()
-irl.fetch_player(None, "nfl", "100", current=2027, force=True)
+irl.fetch_player(None, "nba", "100", current=2027, force=True)
 check("--force refetches closed seasons", ("gamelog", 2026) in calls)
 
 print("fetch_player — no record in this league")
@@ -202,31 +201,30 @@ check("a 404 bio is stored as None, not a failure", out["bio"] is None and set(o
 irl._get = fake_get
 
 print("routes")
-irl.IRL_ROSTERS_FILE.write_text(json.dumps({
-    "nfl": {"CIN": {"league": "NBNFL", "label": "Bengals",
-                    "players": [{"name": "Chase", "espn_id": "100"}, {"name": "Lineman", "espn_id": "200"},
-                                {"name": "Unfetched", "espn_id": "300"}]}},
-    "cricket": {"X": {"players": []}},
-}))
-lineman_season = irl.normalize_gamelog(lineman, "nfl", 2025, closed=True)
-irl.player_path("nfl", "200").write_text(json.dumps({"fetched_at": "2026-10-03T00:00:00+00:00", "bio": {},
+(TMP / "lal-roster.csv").write_text("SLUG\nchase-a\nlineman-b\nunfetched-c\n")
+irl.PLAYER_BIOS_FILE.write_text(json.dumps({"chase-a": {"name": "CHASE, A"}, "lineman-b": {"name": "LINEMAN, B"},
+                                            "unfetched-c": {"name": "UNFETCHED, C"}}))
+irl.IRL_IDS_FILE.write_text(json.dumps({"nba": {"chase-a": "100", "lineman-b": "200", "unfetched-c": "300"}}))
+lineman_season = irl.normalize_gamelog(lineman, "nba", 2025, closed=True)
+irl.player_path("nba", "200").write_text(json.dumps({"fetched_at": "2026-10-03T00:00:00+00:00", "bio": {},
                                                      "seasons": {"2025": lineman_season}}))
 app = FastAPI()
 app.include_router(irl.router)
 c = TestClient(app)
 r = c.get("/api/irl/rosters").json()
-check("rosters list skips unknown sports and empty NBN rosters", list(r) == ["nfl"])
-check("roster summary", r["nfl"]["rosters"] == [{"key": "CIN", "league": "NBNFL", "label": "Bengals", "count": 3}])
-r = c.get("/api/irl/nfl/cin")
-check("roster key is case-insensitive", r.status_code == 200 and r.json()["roster"] == "CIN")
+check("rosters list skips empty NBN rosters", list(r) == ["nba"])
+check("roster summary", r["nba"]["rosters"] == [{"key": "LAL", "league": "NBN", "label": "LAL", "count": 3}])
+r = c.get("/api/irl/nba/lal")
+check("roster key is case-insensitive", r.status_code == 200 and r.json()["roster"] == "LAL")
 players = r.json()["players"]
-check("roster order kept", [p["name"] for p in players] == ["Chase", "Lineman", "Unfetched"])
+check("roster order kept", [p["name"] for p in players] == ["A Chase", "B Lineman", "C Unfetched"])
 check("has_stats", [p["has_stats"] for p in players] == [True, False, False])
 check("seasons newest first", [s["year"] for s in players[0]["seasons"]] == [2027, 2026])
 check("unfetched player is empty, not an error", players[2]["bio"] is None and players[2]["seasons"] == [])
-check("unknown roster 404s", c.get("/api/irl/nfl/XYZ").status_code == 404)
-check("unknown sport 404s", c.get("/api/irl/mlb/CIN").status_code == 404)
+check("unknown roster 404s", c.get("/api/irl/nba/XYZ").status_code == 404)
+check("unknown sport 404s", c.get("/api/irl/nfl/CIN").status_code == 404)
 
+(TMP / "lal-roster.csv").unlink()   # the sections below start from no rosters
 print("NBN-sourced rosters (NBA)")
 (TMP / "bos-roster.csv").write_text("SLUG\noubre-kelly\nmartin-cody\nnew-guy\nrights-only\nno-dob\n")
 irl.PLAYER_BIOS_FILE.write_text(json.dumps({
@@ -335,7 +333,7 @@ P = {"Authorization": "Bearer " + PLAIN_TOKEN}
 check("no role → 403", c.put("/api/irl/ids/nba/martin-cody", json={"espn_id": "3138161"}, headers=P).status_code == 403)
 check("not digits → 400", c.put("/api/irl/ids/nba/martin-cody", json={"espn_id": "espn.com/x"}, headers=R).status_code == 400)
 check("unknown player → 404", c.put("/api/irl/ids/nba/nobody", json={"espn_id": "1"}, headers=R).status_code == 404)
-check("a hand-kept sport has no ids → 404", c.put("/api/irl/ids/nfl/martin-cody", json={"espn_id": "1"}, headers=R).status_code == 404)
+check("an unknown sport → 404", c.put("/api/irl/ids/nfl/martin-cody", json={"espn_id": "1"}, headers=R).status_code == 404)
 r = c.put("/api/irl/ids/nba/martin-cody", json={"espn_id": "3138161"}, headers=R)
 check("rosters sets an id", r.status_code == 200 and json.loads(irl.IRL_IDS_FILE.read_text())["nba"]["martin-cody"] == "3138161")
 r = c.put("/api/irl/ids/nba/lost-guy", json={"espn_id": None}, headers=R)
@@ -394,26 +392,28 @@ fi.STATE = TMP / "state" / "irl-fetch.json"
 fi.irl.logger.exception = lambda *a, **k: None
 sys.argv = ["fetch_irl.py"]
 ran = []
+# Two sports, so one being down can be seen not to stop the other.
+irl.SPORTS = {"wnba": {**irl.SPORTS["nba"], "label": "WNBA"}, "nba": irl.SPORTS["nba"]}
 
 
-def run(nfl):
+def run(down_sport):
     def fetch_all(sports=None, force=False):
         ran.append(sports[0])
-        if sports == ["nfl"] and isinstance(nfl, Exception):
-            raise nfl
-        return {sports[0]: nfl if sports == ["nfl"] else {"ok": 1, "failed": []}}
+        if sports == ["wnba"] and isinstance(down_sport, Exception):
+            raise down_sport
+        return {sports[0]: down_sport if sports == ["wnba"] else {"ok": 1, "failed": []}}
     irl.fetch_all = fetch_all
     return fi.main()
 
 
 down = RuntimeError("403 Forbidden")
 check("a down sport exits 1", run(down) == 1)
-check("and the other sport still ran", ran == ["nfl", "nba"])
+check("and the other sport still ran", ran == ["wnba", "nba"])
 run(down)
 check("two failed runs say nothing", posts == [])
 delivered = False
 run(down)
-check("the third posts, naming the reason", len(posts) == 1 and "NFL" in posts[0] and "403" in posts[0])
+check("the third posts, naming the reason", len(posts) == 1 and "WNBA" in posts[0] and "403" in posts[0])
 delivered = True
 run(down)
 check("an undelivered post is retried", len(posts) == 2)

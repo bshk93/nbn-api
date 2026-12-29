@@ -151,7 +151,6 @@ NBNFL_LEAGUE_MEMBERS_FILE = Path(os.environ.get(
 # entirely apart from NBN's own stats. The rosters are hand-kept (sport →
 # roster key → players with their ESPN id); the cache is one file per player,
 # written by fetch_irl.py and refetchable at any time. See routers/irl.py.
-IRL_ROSTERS_FILE = DATA_DIR / "irl-rosters.json"
 # NBN slug → ESPN id for sports whose rosters are NBN's own (NBA):
 # {"nba": {slug: espn_id}}. Auto-filled on an exact name + DOB match, hand-
 # edited otherwise. Not regenerable as a whole, so it is backed up.
