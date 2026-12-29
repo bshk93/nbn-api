@@ -220,11 +220,15 @@ market** buttons. It replaced the desk's Post to Discord button (2026-12-29).
 - **Team logos are the server's own emojis**, looked up once a day by name
   (`match_emojis`: "lakers", "LAL", "lakers_logo"). A team with no emoji so
   named shows without one, and the log says which.
+- **Unconfirmed players fold into "+N more".** A player whose team hasn't listed
+  him, changed his stance or note, or pressed the nudge's Still available button
+  in over two weeks drops off when the team has more than three things listed.
+  A team always shows at least three, newest first. Picks never fold.
 - **Picks are checked against `/api/picks`.** Nothing takes a traded or used
   pick off `trading-block.json`, so the board leaves out any the team has no
   stake in. Off-limits assets never show.
 - **Too long for Discord** (6,000 characters a message): notes shorten, then go,
-  then long lists end in "+N more on the site". Never a third message.
+  then long lists end in "+N more" too. Never a third message.
 - After Discord refuses something it waits 15 minutes before trying again.
 
 `tradeblock-board.json` holds the message ids and what each last said. Lose it

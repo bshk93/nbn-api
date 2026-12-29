@@ -20,6 +20,8 @@ Rules that must hold:
 - **Two messages, always.** A third could only be added below whatever was said
   in the channel since. A board that outgrows Discord's limits drops notes, then
   shortens long lists with "+N more" (`TRIMS`).
+- **A player nobody has vouched for in two weeks is folded into "+N more"**, but
+  only while his team has more than `KEEP` things listed (`_unconfirmed`).
 - **No ids, no post.** Message ids are saved before anything relies on them, and
   the state file is written before the first post, so a disk that can't be
   written to doesn't get a new board every minute.
@@ -36,7 +38,7 @@ import json
 import os
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
 import season_clock
@@ -63,6 +65,8 @@ EMBED_MAX = 4000        # Discord: 4,096 in one description
 MESSAGE_MAX = 5800      # Discord: 6,000 over a message's embeds
 # (longest note, most assets per team), loosest first. The first that fits wins.
 TRIMS = ((200, 99), (100, 99), (50, 99), (0, 99), (0, 12), (0, 8), (0, 5), (0, 3))
+
+KEEP = 3                # a team always shows this many, however old
 
 DIRECTION = {"buying": "Buying", "retooling": "Retooling", "selling": "Selling"}
 SALARY = {"take_on": "can take on salary", "shed": "shedding salary"}
@@ -127,6 +131,24 @@ def _changed(entry: Optional[dict]) -> str:
     return e.get("changed_at") or max(e.get("stance_at") or "", e.get("added_at") or "", e.get("updated_at") or "")
 
 
+def _unconfirmed(entry: dict, today: date) -> bool:
+    """Has his team left him there for over two weeks without a word? Listing
+    him, changing his stance or note, and the nudge's Still available button
+    (which sets `snoozed_until` SNOOZE_DAYS ahead) all count as a word. Players
+    only: picks are never nudged, so nobody is asked to confirm one."""
+    from .roster_picks import SNOOZE_DAYS
+
+    def day(key: str) -> Optional[date]:
+        try:
+            return date.fromisoformat((entry.get(key) or "")[:10])
+        except ValueError:
+            return None
+    until = day("snoozed_until")
+    said = [d for d in (day("added_at"), day("stance_at"), day("changed_at"),
+                        until and until - timedelta(days=SNOOZE_DAYS)) if d]
+    return bool(said) and (today - max(said)).days > SNOOZE_DAYS
+
+
 def _newest(block: dict) -> str:
     return max(map(_changed, [*block["players"], *block["picks"], block.get("motive")]))
 
@@ -160,19 +182,27 @@ def _team_section(team: str, block: dict, bios: dict, ovrs: dict, season: str,
         ovr, facts = _player_facts(slug, bios, ovrs, season)
         # The bio's spelling: a block can hold an old one ("Cj Mccollum").
         name = _display_name(bios[slug]["name"]) if slug else e.get("player") or ""
-        items.append((_changed(e), (0, -ovr, name), _line(f"**{name}**", facts, e, note_max)))
+        items.append((_changed(e), (0, -ovr, name), _line(f"**{name}**", facts, e, note_max),
+                      _unconfirmed(e, league_now().date())))
     for p in block["picks"]:
         orig = _pick_orig(team, p.get("team"))
         items.append((_changed(p), (1, p["year"], f"{p['round']} {orig}"),
-                      _line(f"{p['year']} {p['round']}" + (f" ({orig})" if orig != team else ""), [], p, note_max)))
+                      _line(f"{p['year']} {p['round']}" + (f" ({orig})" if orig != team else ""), [], p, note_max), False))
     items.sort(key=lambda i: i[1])
     items.sort(key=lambda i: i[0], reverse=True)
-    lines = [i[2] for i in items]
+    room = max(KEEP - sum(not i[3] for i in items), 0)      # for the newest of the old ones
+    lines = []
+    for _, _, line, old in items:
+        if old and not room:
+            continue
+        room -= old
+        lines.append(line)
+    lines = lines[:most]
+    if len(lines) < len(items):
+        lines.append(f"+{len(items) - len(lines)} more")
     stand, note = _motive(block.get("motive"), note_max)
     if not lines and not stand and not note:
         return ""
-    if len(lines) > most:
-        lines = [*lines[:most], f"+{len(lines) - most} more on the site"]
     head = (f"{logo} " if logo else "") + f"__**{TEAM_NAMES[team]}**__" + (f" — {stand}" if stand else "")
     return "\n".join([head, *([f"\u3000*{note}*"] if note else []), *lines])
 
