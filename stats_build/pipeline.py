@@ -471,8 +471,12 @@ def _total(values: list[float | None]) -> int | None:
     return int(round(math.fsum(present))) if present else None
 
 
-def team_players(reg: list[dict], team: str, limit: int = 100):
+def team_players(reg: list[dict], team: str):
     """One team's all-time per-player career lines, best game score first.
+
+    Every player who appeared, uncapped: the page sorts by totals too, and a
+    blocks or steals leader can sit outside the top 100 by game score. The
+    biggest team has about 130.
 
     Regular season only. GP counts rows, so a player who appeared for two
     teams in a season is counted under each — that is what a franchise record
@@ -499,7 +503,7 @@ def team_players(reg: list[dict], team: str, limit: int = 100):
             *(_total([_stat(g, c) for g in games]) for c in TEAM_PLAYER_STATS),
         ])
     rows.sort(key=lambda r: -(r[2] or 0.0))
-    return TEAM_PLAYER_COLS, rows[:limit]
+    return TEAM_PLAYER_COLS, rows
 
 
 # --------------------------------------------------------------------------
