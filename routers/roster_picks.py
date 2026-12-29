@@ -3,7 +3,7 @@ import re
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Literal, Optional, Union
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -15,8 +15,8 @@ from .constants import (
 )
 from .storage import read_csv, write_csv, _load_json, _save_json, log_write, _current_league_year, _season_start
 from .auth import get_token_info, has_role, require_role
-from .league_time import league_today, league_today_str
-from . import inbox, odds_refresh, tradeblock_notify
+from .league_time import league_now, league_today, league_today_str
+from . import inbox, odds_refresh
 
 router = APIRouter()
 
@@ -475,6 +475,26 @@ class OffLimits(BaseModel):
     picks: list[OffLimitsPick] = []
 
 
+def _same_note(a, b) -> bool:
+    return " ".join(str(a or "").split()) == " ".join(str(b or "").split())
+
+
+def _carry_changed_at(entry: dict, old: Optional[dict]) -> None:
+    """`changed_at`: when the listing went up or its stance or note last
+    changed, to the second. It only orders the Discord board
+    (tradeblock_board.py), newest first. A save that changes nothing keeps it,
+    since the desk saves the whole block at once. How long a player has been
+    listed is still `added_at`, which no edit moves."""
+    if old and (old.get("stance") or DEFAULT_STANCE) == (entry.get("stance") or DEFAULT_STANCE) \
+            and _same_note(old.get("notes"), entry.get("notes")):
+        if old.get("changed_at"):
+            entry["changed_at"] = old["changed_at"]
+        else:
+            entry.pop("changed_at", None)
+    else:
+        entry["changed_at"] = league_now().isoformat(timespec="seconds")
+
+
 def _carry_stance_at(entry: dict, old: dict) -> None:
     """`stance_at`: the day the entry took its current stance. Kept while the
     stance holds, today when it changes. An entry from before stance dates
@@ -499,6 +519,7 @@ def _carry_block_fields(entry: dict, old: Optional[dict]) -> dict:
     old = old or {}
     entry["added_at"] = old.get("added_at") or league_today_str()
     _carry_stance_at(entry, old)
+    _carry_changed_at(entry, old)
     if old.get("snoozed_until"):
         entry["snoozed_until"] = old["snoozed_until"]
     else:
@@ -512,9 +533,6 @@ class TeamTradeBlock(BaseModel):
     # None keeps what is stored, so a client that predates off-limits can't
     # wipe them by saving its block.
     off_limits: Optional[OffLimits] = None
-    # Not persisted — see the diff/notify block below. Off by default: most
-    # tradeblock edits are routine roster management, not news.
-    notify_discord: bool = False
 
 
 @router.get("/api/trading-block")
@@ -550,7 +568,7 @@ def put_trading_block(
     with trading_block_lock:
         data = load_trading_block()
         old_block = _normalize_team_block(data.get(team, []))
-        new_block = body.model_dump(exclude={"notify_discord", "off_limits"})
+        new_block = body.model_dump(exclude={"off_limits"})
         # A pick's `team` is its orig, written "Own", the team's own abbr or
         # "from NYK" over the years. One pick, one key, whichever form it came in.
         def pk(p) -> tuple:
@@ -570,6 +588,7 @@ def put_trading_block(
             old = old_picks.get(pk(p)) or {}
             p["added_at"] = old.get("added_at") or league_today_str()
             _carry_stance_at(p, old if old else None)
+            _carry_changed_at(p, old)
 
         if body.off_limits is None:
             off = old_block["off_limits"]
@@ -604,64 +623,7 @@ def put_trading_block(
     n_players = len(new_block["players"])
     n_picks   = len(body.picks)
     log_write(info, f"PUT trading-block/{team} — {n_players} players, {n_picks} picks")
-
-    if body.notify_discord:
-        tradeblock_notify.notify_tradeblock_change(
-            member=info.get("name"), team=team,
-            listed_players=new_block["players"],
-            **_block_diff(team, old_block["players"], old_block["picks"], new_block),
-        )
     return {"ok": True}
-
-
-def _block_diff(team: str, before_players: list, before_picks: list, after: dict) -> dict:
-    """What a team listed, took off and changed between two states of its
-    block, as `notify_tradeblock_change`'s keyword arguments. Off-limits
-    assets are not listings, so they count as off the block on both sides.
-
-    A listing on both sides is changed when its stance or note differs. A
-    before-entry that doesn't say its stance (an announce from a page that
-    sent only names) can't be compared, so it never reads as changed."""
-    from .players import _block_key
-
-    def pk(p) -> tuple:
-        get = (lambda k: getattr(p, k)) if hasattr(p, "year") else (lambda k: p.get(k))
-        return (int(get("year")), str(get("round")), _pick_orig(team, get("team")))
-
-    def pdict(p) -> dict:
-        return p.model_dump() if hasattr(p, "model_dump") else dict(p)
-
-    def known(p) -> dict:
-        """Only the fields the entry actually carries."""
-        return p.model_dump(exclude_unset=True) if hasattr(p, "model_dump") else dict(p)
-
-    def note(e) -> str:
-        return " ".join(str(e.get("notes") or "").split())
-
-    def changed(was: dict, now: dict) -> bool:
-        if "stance" not in was:
-            return False
-        return ((was.get("stance") or DEFAULT_STANCE) != (now.get("stance") or DEFAULT_STANCE)
-                or note(was) != note(now))
-
-    def with_was(now: dict, was: dict) -> dict:
-        return {**pdict(now), "was_stance": was.get("stance") or DEFAULT_STANCE}
-
-    before = {_block_key(e.get("player")): e for e in before_players}
-    now = {_block_key(e.get("player")): e for e in after["players"]}
-    before_p = {pk(p): known(p) for p in before_picks}
-    after_keys = {pk(p) for p in after["picks"]}
-    return {
-        "added_players": sorted(e.get("player") for k, e in now.items() if k not in before),
-        "removed_players": sorted(e.get("player") for k, e in before.items() if k not in now),
-        "added_picks": [pdict(p) for p in after["picks"] if pk(p) not in before_p],
-        "removed_picks": [pdict(p) for p in before_picks if pk(p) not in after_keys],
-        "changed_players": sorted((with_was(e, before[k]) for k, e in now.items()
-                                   if k in before and changed(before[k], e)),
-                                  key=lambda e: e.get("player") or ""),
-        "changed_picks": [with_was(p, before_p[pk(p)]) for p in after["picks"]
-                          if pk(p) in before_p and changed(before_p[pk(p)], p)],
-    }
 
 
 class TradingBlockPlayerIn(BaseModel):
@@ -778,10 +740,15 @@ def put_trading_block_motive(team: str, body: TeamMotiveIn, info: dict = Depends
         data = load_trading_block()
         block = _normalize_team_block(data.get(team, []))
         if body.direction or body.salary or positions or assets or note:
+            said = {"direction": body.direction, "salary": body.salary,
+                    "wants_positions": positions, "wants_assets": assets, "note": note}
+            old = block["motive"] or {}
+            same = all((old.get(k) or None) == (v or None) for k, v in said.items())
             block["motive"] = {
-                "direction": body.direction, "salary": body.salary,
-                "wants_positions": positions, "wants_assets": assets, "note": note,
-                "updated_at": league_today_str(),
+                **said, "updated_at": league_today_str(),
+                # When it last really changed: orders the Discord board.
+                "changed_at": (old.get("changed_at") or old.get("updated_at")) if same
+                else league_now().isoformat(timespec="seconds"),
             }
         else:
             block["motive"] = None
@@ -789,47 +756,6 @@ def put_trading_block_motive(team: str, body: TeamMotiveIn, info: dict = Depends
         save_trading_block(data)
     log_write(info, f"PUT trading-block/{team}/motive — {body.direction or '-'} / {body.salary or '-'}")
     return {"ok": True, "motive": block["motive"]}
-
-
-class BlockSincePlayer(BaseModel):
-    player: str
-    stance: Optional[Literal["shopping", "listening"]] = None
-    notes: str = ""
-
-
-class BlockSince(BaseModel):
-    # A bare name is the old form: it can say a player was listed, not how.
-    players: list[Union[str, BlockSincePlayer]] = []
-    picks: list[PickEntry] = []
-
-
-class BlockAnnounceIn(BaseModel):
-    since: BlockSince
-
-
-@router.post("/api/trading-block/{team}/announce")
-def announce_trading_block(team: str, body: BlockAnnounceIn, info: dict = Depends(get_token_info)):
-    """Post what a team has listed and taken off since `since` (its listed
-    players and picks as the page last announced or loaded them) to the
-    tradeblock channel. The trade hub's desk saves every change as it is made,
-    so a per-save `notify_discord` would post once per click; this posts the
-    session's changes once, when the team asks. Added and removed come from
-    the stored block, so only what is really listed now can be announced as
-    added. When `since` carries each listing's stance and note, a listing
-    whose stance or note changed is announced too."""
-    team = _require_block_write(info, team)
-    block = _normalize_team_block(load_trading_block().get(team, []))
-    since_players = [{"player": e} if isinstance(e, str)
-                     else e.model_dump(exclude_none=True) for e in body.since.players]
-    diff = _block_diff(team, since_players, body.since.picks, block)
-    if not any(diff.values()):
-        return {"ok": True, "posted": False, **diff}
-    tradeblock_notify.notify_tradeblock_change(member=info.get("name"), team=team,
-                                                listed_players=block["players"], **diff)
-    log_write(info, f"POST trading-block/{team}/announce — +{len(diff['added_players']) + len(diff['added_picks'])} "
-                    f"-{len(diff['removed_players']) + len(diff['removed_picks'])} "
-                    f"~{len(diff['changed_players']) + len(diff['changed_picks'])}")
-    return {"ok": True, "posted": True, **diff}
 
 
 # ── Stale-block nudge buttons ─────────────────────────────────────────────────

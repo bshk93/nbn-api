@@ -166,48 +166,34 @@ check("a traded off-limits player comes off", b["off_limits"]["players"] == [])
 check("the listing and motive are untouched",
       [e["player"] for e in b["players"]] == ["Isaac Okoro"] and b["motive"]["direction"] == "buying")
 
-print("\nannounce: what changed since the desk loaded")
-SENT = []
-rp.tradeblock_notify.notify_tradeblock_change = lambda **kw: SENT.append(kw)
-STORE.clear()
-STORE["GSW"] = {"players": [{"player": "Isaac Okoro"}], "picks": [{"year": 2028, "round": "2nd", "team": "NYK"}],
-                "off_limits": {"players": [{"player": "Jared McCain"}], "picks": []}}
-since = rp.BlockSince(players=["jared mccain"], picks=[rp.PickEntry(year=2027, round="1st", team="Own")])
-r = rp.announce_trading_block("gsw", rp.BlockAnnounceIn(since=since), INFO)
-check("posts once", r["posted"] and len(SENT) == 1)
-check("the new listing is added", r["added_players"] == ["Isaac Okoro"], r)
-check("a player moved to off limits reads as removed", r["removed_players"] == ["jared mccain"], r)
-check("the new pick is added and the old one removed",
-      [p["year"] for p in r["added_picks"]] == [2028] and [p["year"] for p in r["removed_picks"]] == [2027], r)
-since = rp.BlockSince(players=["isaac okoro"], picks=[rp.PickEntry(year=2028, round="2nd", team="from NYK")])
-r = rp.announce_trading_block("GSW", rp.BlockAnnounceIn(since=since), INFO)
-check("nothing changed (any casing, any orig form) posts nothing", not r["posted"] and len(SENT) == 1, r)
+print("\nchanged_at: what orders the Discord board")
+from datetime import datetime  # noqa: E402
+from routers.league_time import LEAGUE_TZ  # noqa: E402
+CLOCK = [9]
+rp.league_now = lambda: datetime(2026, 12, 29, CLOCK[0], tzinfo=LEAGUE_TZ)
 
-print("\nannounce: stance and note changes")
-STORE["GSW"] = {"players": [{"player": "Isaac Okoro", "stance": "shopping", "notes": "salary filler"},
-                            {"player": "Buddy Hield", "stance": "listening", "notes": ""}],
-                "picks": [{"year": 2028, "round": "2nd", "team": "NYK", "stance": "listening", "notes": "ask"}]}
-since = rp.BlockSince(
-    players=[{"player": "isaac okoro", "stance": "listening", "notes": "salary filler"},
-             {"player": "Buddy Hield", "stance": "listening", "notes": "  "}],
-    picks=[rp.PickEntry(year=2028, round="2nd", team="from NYK", stance="listening", notes="")])
-r = rp.announce_trading_block("GSW", rp.BlockAnnounceIn(since=since), INFO)
-check("a stance change posts", r["posted"] and len(SENT) == 2, r)
-check("the changed player carries his old stance",
-      [(e["player"], e["stance"], e["was_stance"]) for e in r["changed_players"]]
-      == [("Isaac Okoro", "shopping", "listening")], r["changed_players"])
-check("a blank note against no note is no change", all(e["player"] != "Buddy Hield" for e in r["changed_players"]))
-check("a pick whose note changed is changed", [p["notes"] for p in r["changed_picks"]] == ["ask"], r["changed_picks"])
-check("the post was handed the changes", SENT[-1]["changed_players"] and SENT[-1]["changed_picks"])
-since = rp.BlockSince(players=["Isaac Okoro", "Buddy Hield"],
-                      picks=[rp.PickEntry(year=2028, round="2nd", team="NYK")])
-r = rp.announce_trading_block("GSW", rp.BlockAnnounceIn(since=since), INFO)
-check("names alone (an old page) never read as changed", not r["posted"] and len(SENT) == 2, r)
-try:
-    rp.announce_trading_block("GSW", rp.BlockAnnounceIn(since=since), {"name": "X", "roles": ["bos"]})
-    check("another team's member can't announce", False)
-except HTTPException as e:
-    check("another team's member can't announce", e.status_code == 403)
+
+def save(note="", stance="listening", pick_note=""):
+    CLOCK[0] += 1
+    rp.put_trading_block("GSW", rp.TeamTradeBlock(
+        players=[{"player": "Jared McCain", "stance": stance, "notes": note}, {"player": "Isaac Okoro"}],
+        picks=[{"year": 2027, "round": "1st", "notes": pick_note}]), INFO)
+    b = gsw()
+    return [e.get("changed_at", "")[11:13] for e in (*b["players"], *b["picks"])]
+
+
+STORE.clear()
+STORE["GSW"] = {"players": [{"player": "Isaac Okoro", "added_at": "2026-12-01"}], "picks": []}
+check("a new listing is stamped, one already there isn't", save() == ["10", "", "10"])
+check("saving the same block moves nothing", save() == ["10", "", "10"])
+check("a note moves only its own listing", save(note="hi") == ["12", "", "10"])
+check("so does a stance", save(note="hi", stance="shopping") == ["13", "", "10"])
+check("and a pick's note", save(note="hi", stance="shopping", pick_note="x") == ["13", "", "14"])
+CLOCK[0] = 15
+rp.put_trading_block_motive("GSW", rp.TeamMotiveIn(direction="buying"), INFO)
+CLOCK[0] = 16
+rp.put_trading_block_motive("GSW", rp.TeamMotiveIn(direction="buying"), INFO)
+check("the motive too, only when it changes", gsw()["motive"]["changed_at"][11:13] == "15", gsw()["motive"])
 
 print()
 if FAILS:

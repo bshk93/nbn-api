@@ -198,6 +198,40 @@ adds to the count (`unlinked`). Never stores a Discord id.
 `GET /api/trade-votes` is public; `PUT /api/trade-votes/{txn_id}` (`{choice}`)
 needs a member token. Pinned by `tests/test_trade_votes.py`.
 
+## Tradeblock board (`routers/tradeblock_board.py`)
+
+Every team's block in `DISCORD_TRADEBLOCK_CHANNEL`: an East message and a West
+one, posted at 11am ET each day and edited in place between posts. The old board
+is deleted once the new one is up. It shows each listed player's position, OVR,
+salary and note, listed picks, and the team's direction and wants, with **Update
+my block** (`/trade/#desk`, which opens on the clicker's own team) and **Full
+market** buttons. It replaced the desk's Post to Discord button (2026-12-29).
+
+- **It polls, nothing calls it.** Once a minute it rebuilds the board from the
+  data files and edits a message only if it differs from what was last sent. So
+  every path that changes a block, a roster, a rating or a pick is covered, and
+  a new one needs no hook.
+- **Edits are silent.** Discord doesn't notify or mark a channel unread for one,
+  which is why it is reposted daily rather than pinned.
+- **Newest change first** (`changed_at`): the team that changed something last
+  is at the top of its conference, and within a team its newest listing. A new
+  listing, a stance, a note or the team's direction counts; taking someone off
+  doesn't. Entries older than the field sort by their date.
+- **Team logos are the server's own emojis**, looked up once a day by name
+  (`match_emojis`: "lakers", "LAL", "lakers_logo"). A team with no emoji so
+  named shows without one, and the log says which.
+- **Picks are checked against `/api/picks`.** Nothing takes a traded or used
+  pick off `trading-block.json`, so the board leaves out any the team has no
+  stake in. Off-limits assets never show.
+- **Too long for Discord** (6,000 characters a message): notes shorten, then go,
+  then long lists end in "+N more on the site". Never a third message.
+- After Discord refuses something it waits 15 minutes before trying again.
+
+`tradeblock-board.json` holds the message ids and what each last said. Lose it
+and a new board goes up beside the old one, which has to be deleted by hand. The
+bot needs View Channel, Send Messages and Embed Links there. Pinned by
+`tests/test_tradeblock_board.py`.
+
 ## Front office notifications (`routers/fo_*.py`)
 
 A team's own feed in a private Discord thread, one per team, all under
