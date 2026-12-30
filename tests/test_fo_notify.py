@@ -375,7 +375,36 @@ print("daily jobs")
 rp = fo_jobs.roster_problems
 check("in season over 15", rp({"roster": 16, "two_way": 2}, in_season=True, days_to_opening=None))
 check("15 is fine", not rp({"roster": 15, "two_way": 2}, in_season=True, days_to_opening=None))
-check("13 is short", rp({"roster": 13, "two_way": 0}, in_season=False, days_to_opening=90))
+check("13 is roster_minimum's to say", not rp({"roster": 13, "two_way": 0}, in_season=False, days_to_opening=90))
+hist = lambda *v: [{"date": d, "roster": n} for d, n in v]
+rel = lambda at, team="BOS": {"type": "release", "created_at": at, "details": {"team": team}}
+since = lambda rows, led, today="2026-12-30": fo_jobs.short_since("BOS", rows, led, date.fromisoformat(today)).isoformat()
+late = hist(("2026-12-26", 15), ("2026-12-27", 15), ("2026-12-28", 13), ("2026-12-29", 13))
+check("an evening move counts from its own day", since(late, [rel("2026-12-27T23:46:01Z")]) == "2026-12-27")
+check("another team's move doesn't", since(late, [rel("2026-12-27T23:46:01Z", "NOP")]) == "2026-12-28")
+check("short again after a fix starts over", since(hist(("2026-12-01", 13), ("2026-12-05", 14), ("2026-12-06", 13)), []) == "2026-12-06")
+check("short since the last snapshot", since(hist(("2026-12-29", 14)), []) == "2026-12-30")
+strikes = [str(fo_jobs.next_strike(date(2026, 12, 27), d)) for d in (date(2027, 1, 2), date(2027, 1, 3), date(2027, 1, 16), date(2027, 1, 17))]
+check("strikes at 1, 2 and 3 weeks, then none", strikes == ["2027-01-03", "2027-01-10", "2027-01-17", "None"], strikes)
+
+from routers import cap_history  # noqa: E402
+real = (cap_history._roster_counts, cap_history.read_history, fo_jobs._bios, fo_jobs._today, fo_jobs._load_json)
+SIZE, DAY = {"n": 13}, {}
+cap_history._roster_counts = lambda t, b, s=None: {"roster": SIZE["n"] if t == "SAS" else 14}
+cap_history.read_history = lambda t: hist(("2026-12-26", 14), ("2026-12-27", 13))
+fo_jobs._bios, fo_jobs._today, fo_jobs._load_json = dict, lambda: DAY["d"], lambda p, d: d
+heard = []
+for i in range(30):
+    DAY["d"] = date(2026, 12, 27).fromordinal(date(2026, 12, 27).toordinal() + i)
+    fo_jobs.roster_minimum()
+    if fo._pending():
+        heard.append(i)
+        clear()
+check("told at once, 2 days before each strike, on the date, then weekly", heard == [0, 5, 7, 12, 14, 19, 21, 28], heard)
+SIZE["n"] = 14
+fo_jobs.roster_minimum()
+check("fixed: silent and forgotten", not fo._pending() and not fo.with_state(lambda s: s["roster_min"]))
+(cap_history._roster_counts, cap_history.read_history, fo_jobs._bios, fo_jobs._today, fo_jobs._load_json) = real
 check("offseason 17 is fine until opening night is near",
       not rp({"roster": 17, "two_way": 0}, in_season=False, days_to_opening=60)
       and rp({"roster": 17, "two_way": 0}, in_season=False, days_to_opening=10))

@@ -291,6 +291,11 @@ Rules that must hold:
   so it calls `fo_hooks.left_roster`; the check runs on the ticker thread after
   the transaction lets go of `_txn_lock`, so an undone one says nothing. It goes
   to the inbox too, and saving coaching settings clears both.
+- **`roster_minimum` is its own option because it pings by default.** Strike
+  dates count from the day the team dropped under 14 (§ 2.1). `short_since`
+  finds it in the cap history, then takes the exact day from the ledger, since
+  the 23:40 UTC snapshot files an evening move a day late. The notice only
+  warns: strikes are still given by hand.
 - **Opting in never posts a backlog.** The first look only takes a baseline.
 - **Being in the thread isn't permission to click.** The Discord account must be
   linked to a member who holds that team's role, and the click acts for that
