@@ -15,9 +15,14 @@ Decided 2026-12-28:
 Trades before the buttons carry the emoji reactions on their posts, brought in
 once by `import_trade_votes.py` (`imported`, with `unlinked` counts).
 
-A Discord click redraws the card in its own reply. A site vote edits the post
-through `discord_transport.edit`, which needs the message id: it is saved when
-the post is delivered, and again from any click, in case a restart lost it.
+Discord shows everyone the same card, so your own vote is shown in a private
+reply (`_panel`) with your pick locked. Voting on the card opens it, and so does
+the card's My vote button, which changes nothing.
+
+Every vote, from Discord or the site, then edits the post through
+`discord_transport.edit`, which needs the message id: it is saved when the post
+is delivered, and again from any click on the card, in case a restart lost it.
+Never from a click on the private reply, whose message id is its own.
 
 Team logos are the server's own emojis, as the tradeblock board last found them;
 a team without one shows as its abbreviation.
@@ -57,7 +62,8 @@ router = APIRouter()
 TRADE_VOTES_FILE = DATA_DIR / "trade-ballots.json"  # {txn_id: record}
 VOTE_DAYS = 30
 EVEN = "even"
-PREFIX = "trade_won"            # custom_id: trade_won:{choice}:{txn_id}
+PREFIX = "trade_won"            # custom_id: trade_won:{choice}:{txn_id}, plus :me on the private reply
+MINE = "mine"                   # the My vote button, in place of a choice
 UPDATE_MESSAGE = 7
 BAR_CELLS = 10
 FIELD_LIMIT = 1024              # Discord's ceiling on one embed field
@@ -182,6 +188,16 @@ def _button_emoji(choice: str, logos: dict[str, str]) -> dict:
     return {"emoji": {"name": m[2], "id": m[3], "animated": bool(m[1])}} if m else {}
 
 
+def _choice_button(choice: str, txn_id: str, logos: dict[str, str]) -> dict:
+    return {"type": 2, "style": 2, "label": "Even" if choice == EVEN else choice, **_button_emoji(choice, logos),
+            "custom_id": f"{PREFIX}:{choice}:{txn_id}"}
+
+
+def _rows(buttons: list[dict]) -> list[dict]:
+    """Five buttons to a row is Discord's limit; a big trade needs two."""
+    return [{"type": 1, "components": buttons[i:i + 5]} for i in range(0, len(buttons), 5)]
+
+
 def card(rec: dict) -> dict:
     """The whole message: embed and buttons. Buttons go once voting closes."""
     logos = tradeblock_board.saved_logos()
@@ -199,17 +215,45 @@ def card(rec: dict) -> dict:
     fields.append({"name": f"Who won? · {total} vote{'' if total == 1 else 's'}", "inline": False,
                    "value": f"{_bars(counts, logos)}\n" + (
                        f"Voting ends <t:{int(_closes(rec).timestamp())}:D>" if open_ else "Voting has closed")})
-    buttons = [{"type": 2, "style": 2, "label": "Even" if c == EVEN else c, **_button_emoji(c, logos),
-                "custom_id": f"{PREFIX}:{c}:{rec['txn_id']}"}
-               for c in [*_teams(rec), EVEN]] if open_ else []
+    buttons = [*(_choice_button(c, rec["txn_id"], logos) for c in [*_teams(rec), EVEN]),
+               {"type": 2, "style": 2, "label": "My vote",
+                "custom_id": f"{PREFIX}:{MINE}:{rec['txn_id']}"}] if open_ else []
     url = f"{SITE}/trades/?id={rec['txn_id']}"
     buttons.append({"type": 2, "style": 5, "label": "View trade", "url": url})
     return {
         "embeds": [{"title": f"Trade {rec['number']} · {' ⇄ '.join(named.values())}",
                     "color": TYPE_COLORS["trade"], "url": url, "fields": fields}],
-        # Five buttons to a row is Discord's limit; a five-team trade needs two.
-        "components": [{"type": 1, "components": buttons[i:i + 5]} for i in range(0, len(buttons), 5)],
+        "components": _rows(buttons),
     }
+
+
+def _panel(rec: dict, member: str, before: Optional[str] = None) -> dict:
+    """The private reply: this member's vote, their pick locked, the rest to
+    switch to. `before` is the choice a click just replaced."""
+    logos = tradeblock_board.saved_logos()
+
+    def named(c: str) -> str:
+        return "⚖️ **Even**" if c == EVEN else f"{logos[c]} **{c}**" if logos.get(c) else f"**{c}**"
+    mine = (rec["votes"].get(member) or {}).get("choice")
+    trade, open_ = f"Trade {rec['number']}", is_open(rec)
+    if not mine:
+        text = f"You haven't voted on {trade} yet. Who won?" if open_ else f"You didn't vote on {trade}."
+    elif before and before != mine:
+        text = f"You changed your vote on {trade} from {named(before)} to {named(mine)}."
+    else:
+        text = f"You voted {named(mine)} on {trade}."
+    if not open_:
+        text += " Voting has closed."
+    elif mine:
+        text += f" You can change it until <t:{int(_closes(rec).timestamp())}:D>."
+    buttons = []
+    for c in [*_teams(rec), EVEN] if open_ else []:
+        b = _choice_button(c, rec["txn_id"], logos)
+        b["custom_id"] += ":me"
+        if c == mine:
+            b |= {"style": 3, "disabled": True, "emoji": {"name": "✅"}}
+        buttons.append(b)
+    return {"content": text, "components": _rows(buttons), "flags": 1 << 6}
 
 
 def _remember_message(txn_id: str, message: dict) -> None:
@@ -248,7 +292,8 @@ def post_trade(item: dict, number: int, txn_id: str) -> bool:
 
 # ── voting ────────────────────────────────────────────────────────────────────
 
-def _vote(txn_id: str, choice: str, member: str, via: str) -> dict:
+def _vote(txn_id: str, choice: str, member: str, via: str) -> tuple[dict, Optional[str]]:
+    """Record a vote. Returns the record and the member's earlier choice."""
     with _lock:
         store = _load()
         rec = store.get(txn_id)
@@ -258,11 +303,19 @@ def _vote(txn_id: str, choice: str, member: str, via: str) -> dict:
             raise HTTPException(409, "Voting on this trade has closed.")
         if choice not in _counts(rec):
             raise HTTPException(422, "That isn't one of the choices.")
-        if (rec["votes"].get(member) or {}).get("choice") != choice:
+        before = (rec["votes"].get(member) or {}).get("choice")
+        if before != choice:
             rec["votes"][member] = {"choice": choice, "via": via,
                                     "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
             _save(store)
-    return rec
+    return rec, before
+
+
+def _redraw(rec: dict) -> None:
+    """Edit the #transactions post to match the record."""
+    message = rec.get("message")
+    if message:
+        transport.edit(message["channel"], message["id"], card(rec))
 
 
 def _reply(text: str) -> dict:
@@ -270,23 +323,36 @@ def _reply(text: str) -> dict:
 
 
 def handle_component(payload: dict) -> dict:
-    """A click on the card: record it and redraw the card with the new count."""
+    """A click on the card or on the private reply it opened. Answers privately
+    with the member's vote; the card's new count follows as an edit."""
     from .trc_discord import _member
     parts = str((payload.get("data") or {}).get("custom_id", "")).split(":")
-    if len(parts) != 3 or parts[0] != PREFIX:
+    private = parts[3:] == ["me"]
+    if parts[0] != PREFIX or len(parts) != (4 if private else 3):
         return _reply("Unsupported button.")
-    _, choice, txn_id = parts
+    choice, txn_id = parts[1:3]
     name, _info = _member(payload)
     if not name:
         return _reply("Your Discord account isn't linked to an NBN member yet — run `/link` first.")
-    try:
-        rec = _vote(txn_id, choice, name, "discord")
-    except HTTPException as exc:
-        if exc.status_code == 409:      # closed: redraw, which takes the buttons off
-            return {"type": UPDATE_MESSAGE, "data": card(_load()[txn_id])}
-        return _reply(str(exc.detail))
-    _remember_message(txn_id, payload.get("message") or {})
-    return {"type": UPDATE_MESSAGE, "data": card(rec)}
+    if not private and txn_id in _load():
+        _remember_message(txn_id, payload.get("message") or {})
+    before = None
+    if choice == MINE:
+        rec = _load().get(txn_id)
+        if not rec:
+            return _reply("There's no vote on this trade.")
+        redraw = not is_open(rec)
+    else:
+        try:
+            rec, before = _vote(txn_id, choice, name, "discord")
+        except HTTPException as exc:
+            if exc.status_code != 409:
+                return _reply(str(exc.detail))
+            rec = _load()[txn_id]
+        redraw = True
+    if redraw:      # once voting has closed, this takes the buttons off
+        _redraw(rec)
+    return {"type": UPDATE_MESSAGE if private else 4, "data": _panel(rec, name, before)}
 
 
 # ── the site ──────────────────────────────────────────────────────────────────
@@ -311,9 +377,7 @@ def list_trade_votes():
 
 @router.put("/api/trade-votes/{txn_id}")
 def put_trade_vote(txn_id: str, body: VoteBody, info: dict = Depends(get_token_info)):
-    rec = _vote(txn_id, body.choice, info["name"], "site")
+    rec, _ = _vote(txn_id, body.choice, info["name"], "site")
     log_write(info, f"PUT trade-votes/{txn_id} — {body.choice}")
-    message = rec.get("message")
-    if message:
-        transport.edit(message["channel"], message["id"], card(rec))
+    _redraw(rec)
     return _public(rec)
