@@ -370,7 +370,7 @@ def _bio_line(slug: str, bio: dict) -> str:
     return " · ".join(bits)
 
 
-def _news_card(slug: str, text: str, title: str, color: int,
+def news_card(slug: str, text: str, title: str, color: int,
                fields: Optional[list[tuple[str, str]]] = None) -> dict:
     """The embed for a public post. Everything the caller didn't write comes off
     the player's own bio, so no offer can reach it."""
@@ -381,8 +381,9 @@ def _news_card(slug: str, text: str, title: str, color: int,
     try:
         bio = load_player_bios().get(slug) or {}
         if bio.get("photo_url"):
-            # Our cached copy, not the scraped URL, which may refuse a hotlink.
-            card["thumbnail"] = {"url": f"{SITE}/api/players/{slug}/headshot"}
+            # Our copy, not the scraped URL, which may refuse a hotlink, and
+            # with no white box behind the head.
+            card["thumbnail"] = {"url": f"{SITE}/api/players/{slug}/cutout?clear=1"}
         line = _bio_line(slug, bio)
         if line:
             card["footer"] = {"text": line}
@@ -391,12 +392,14 @@ def _news_card(slug: str, text: str, title: str, color: int,
     return card
 
 
+def link_button(label: str, url: str) -> list[dict]:
+    return [{"type": 1, "components": [{"type": 2, "style": 5, "label": label, "url": url}]}]
+
+
 def _offer_button(slug: str) -> list[dict]:
     """"Make an offer", to the player's row on /free-agency, where the form
     opens for a member with one team. The link names no team."""
-    return [{"type": 1, "components": [
-        {"type": 2, "style": 5, "label": "Make an offer",
-         "url": f"{SITE}/free-agency/?player={slug}"}]}]
+    return link_button("Make an offer", f"{SITE}/free-agency/?player={slug}")
 
 
 def _news(slug: str, text: str, *, title: Optional[str] = None,
@@ -416,7 +419,7 @@ def _news(slug: str, text: str, *, title: Optional[str] = None,
     try:
         # A callable, so a post the burst cap refuses never loads the bios.
         return transport.send(DISCORD_FA_NEWS_CHANNEL,
-                              lambda: ({"embeds": [_news_card(slug, text, title, color, fields)],
+                              lambda: ({"embeds": [news_card(slug, text, title, color, fields)],
                                         **({"components": _offer_button(slug)}
                                            if offers_open else {})}
                                        if title else {"content": text}),

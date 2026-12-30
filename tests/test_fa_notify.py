@@ -167,8 +167,8 @@ check("...in named league time, across DST, with a countdown",
       == "**Fri, Jan 1, 9:30 AM ET** (<t:1798813800:R>)"
       and "Thu, Jul 1, 12:05 PM ET" in fn._deadline("2027-07-01T16:05:00Z"),
       fn._deadline("2027-01-01T14:30:00+00:00"))
-check("...the headshot from our cache, not the scraped URL",
-      start["thumbnail"]["url"].endswith("/api/players/curry-stephen/headshot"), start)
+check("...the headshot from our own copy, with no white behind it",
+      start["thumbnail"]["url"].endswith("/api/players/curry-stephen/cutout?clear=1"), start)
 check("...and position, age and OVR in the footer",
       re.fullmatch(r"PG/SG · \d+ years old · 91 OVR", start["footer"]["text"]), start["footer"])
 _payloads = [p for c, p in SENT if c == "news-chan"]
@@ -178,6 +178,33 @@ check("an open window links to the offer form, naming no team",
 check("...and a closed one has no offer button", "components" not in _payloads[1])
 check("a closed window is a different colour from an open one",
       start["color"] != closed["color"])
+
+print("\n#waivers — a release opens the claim window")
+import routers.roster_log_relay as rl  # noqa: E402
+import routers.waiver_notify as wn  # noqa: E402
+wn.DISCORD_WAIVERS_CHANNEL = "waivers-chan"
+wn.notify_waived("curry-stephen", "UTA", "2026-12-27T23:46:00Z")
+[waived] = [p for c, p in SENT if c == "waivers-chan"]
+card = waived["embeds"][0]
+check("the title says the whole move", card["title"] == "📋 Stephen Curry: waived by UTA", card)
+check("...claims close 48 hours after the release",
+      field(card, "Claims close").startswith("**Tue, Dec 29, 6:46 PM ET** (<t:"), card)
+check("...and a button goes to the claim form",
+      waived["components"][0]["components"][0]["url"].endswith("/free-agency/?claim=curry-stephen"))
+relayed = rl.render({"embeds": [card]})
+check("#roster-log still gets the player, the team and the deadline, and no link or footer",
+      relayed.startswith("**📋 Stephen Curry: waived by UTA**\nWaiver claims are open")
+      and "Dec 29" in relayed and "http" not in relayed and "OVR" not in relayed, relayed)
+SENT.clear()
+wn.notify_waived("curry-stephen", "UTA")
+check("a release with no timestamp still posts",
+      len(SENT) == 1 and "fields" not in SENT[0][1]["embeds"][0], SENT)
+SENT.clear()
+wn.notify_window_closed("curry-stephen", True, "MEM")
+wn.notify_window_closed("curry-stephen", False)
+won, cleared = news_cards()
+check("a closed window names the winner", won["description"] == "Claimed by **MEM**.", won)
+check("...and nobody when unclaimed", not ABBR_RE.search(cleared["description"]), cleared)
 
 _ovr, fn.ovr_shared = fn.ovr_shared, lambda: 1 / 0
 reset()

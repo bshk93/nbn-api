@@ -42,23 +42,43 @@ WAIVERS_MAX_BURST = 60
 WAIVERS_BURST_WINDOW = 900
 
 
-def _waivers_post(text: str) -> bool:
+def _waivers_post(payload) -> bool:
     if not transport.configured(DISCORD_WAIVERS_CHANNEL):
         return False
     try:
-        return transport.send(DISCORD_WAIVERS_CHANNEL, {"content": text},
+        return transport.send(DISCORD_WAIVERS_CHANNEL, payload,
                               max_burst=WAIVERS_MAX_BURST, burst_window=WAIVERS_BURST_WINDOW)
     except Exception as exc:
         logger.warning("waivers channel post failed: %s", exc)
         return False
 
 
-def notify_waived(player_slug: str, team: str) -> None:
+def _claims_close(waived_at: Optional[str]) -> Optional[str]:
+    from .waivers import _waiver_deadline      # at call time: waivers imports this module
+    deadline = _waiver_deadline({"created_at": waived_at})
+    return deadline.isoformat() if deadline else None
+
+
+def notify_waived(player_slug: str, team: str, waived_at: Optional[str] = None) -> None:
     """#waivers only (roster-log-relayed). A transaction posts to exactly one
     Discord channel; fa-news previously got a second, near-duplicate post for
-    the same event, which is what this was fixed away from 2026-08-12."""
-    name = fa_notify._name(player_slug)
-    _waivers_post(f"**{name}** has been waived by **{team}**. Waiver claims are open for 48 hours.")
+    the same event, which is what this was fixed away from 2026-08-12.
+
+    A card like the FFA clock's. The relay turns it back into text, so the title
+    has to say the whole move: that is the line #roster-log reads.
+    `waived_at` is the release's `created_at`, which the window runs from."""
+    def build():
+        closes = _claims_close(waived_at)
+        return {
+            "embeds": [fa_notify.news_card(
+                player_slug, "Waiver claims are open for 48 hours.",
+                f"📋 {fa_notify._name(player_slug)}: waived by {team}",
+                fa_notify.COLOR_CLOCK_OPEN,
+                [("Claims close", fa_notify._deadline(closes))] if closes else None)],
+            "components": fa_notify.link_button(
+                "Make a claim", f"{fa_notify.SITE}/free-agency/?claim={player_slug}"),
+        }
+    _waivers_post(build)
 
 
 def notify_window_closed(player_slug: str, claimed: bool, claimed_by: Optional[str] = None) -> None:
@@ -68,10 +88,11 @@ def notify_window_closed(player_slug: str, claimed: bool, claimed_by: Optional[s
     #roster-log through `discord_notify` (see `waivers._fire_waiver_notification`)."""
     name = fa_notify._name(player_slug)
     if claimed:
-        who = f"**{claimed_by}**" if claimed_by else "a team"
-        fa_notify._news(player_slug, f"Waiver claims on **{name}** have closed — claimed by {who}.")
+        text = f"Claimed by {f'**{claimed_by}**' if claimed_by else 'a team'}."
     else:
-        fa_notify._news(player_slug, f"Waiver claims on **{name}** have closed.")
+        text = "No further claims are being accepted."
+    fa_notify._news(player_slug, text, title=f"🔒 {name}: waiver claims closed",
+                    color=fa_notify.COLOR_CLOCK_CLOSED)
 
 
 def notify_claim_submitted(player_slug: str, team: str, signing_method: Optional[str]) -> None:

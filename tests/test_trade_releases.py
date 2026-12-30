@@ -120,7 +120,7 @@ t.notify_transaction = lambda txn, forced, relay_to_roster_log=False: EVENTS.app
 t._apply_release = lambda details, date, info: (EVENTS.append(("release", details.player)),
                                                  ("UTA", {"26-27": "$5,000,000"}, "$5,000,000", {"x": 1}))[1]
 WAIVED = []
-wn.notify_waived = lambda slug, team: WAIVED.append((slug, team))
+wn.notify_waived = lambda slug, team, waived_at=None: WAIVED.append((slug, team))
 
 
 

@@ -761,7 +761,7 @@ def announce_release(txn: dict, forced_checks: Optional[list[str]] = None, *,
         # natural direction, and transactions.py is what waivers.py itself
         # imports from, so a top-level import here would be circular.
         from .waiver_notify import notify_waived
-        notify_waived(stored_details["player"], team)
+        notify_waived(stored_details["player"], team, txn["created_at"])
         fo_hooks.released(team, stored_details["player"])
 
 
@@ -1632,7 +1632,7 @@ def self_release(body: SelfReleaseIn, info: dict = Depends(get_token_info)):
     notify_transaction(txn)
     if snapshot:
         from .waiver_notify import notify_waived
-        notify_waived(player, applied_team)
+        notify_waived(player, applied_team, txn["created_at"])
     return {"ok": True, "transaction": txn, "checks": [c.model_dump() for c in checks]}
 
 
