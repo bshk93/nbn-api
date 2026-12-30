@@ -308,6 +308,11 @@ Rules that must hold:
   finds it in the cap history, then takes the exact day from the ledger, since
   the 23:40 UTC snapshot files an evening move a day late. The notice only
   warns: strikes are still given by hand.
+- **A pending offer pauses the strike clock** (§ 2.1). `pending_spans` collects
+  the days a team had an FA offer, waiver claim or offer sheet out for a
+  standard contract, and `strike_clock` counts only the other days. An FA offer
+  counts while it is submitted: not as a draft, and not after the PDC returns
+  it. A decided offer still reads `submitted`, so its end is `archived_at`.
 - **Opting in never posts a backlog.** The first look only takes a baseline.
 - **Being in the thread isn't permission to click.** The Discord account must be
   linked to a member who holds that team's role, and the click acts for that
