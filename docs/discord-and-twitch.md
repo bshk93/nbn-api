@@ -276,6 +276,9 @@ board's thread, after the board.
 - **Once in 7 days and 3 times a season** per player and team (`REPEAT`,
   `PER_SEASON`), so relisting can't be used to bump him. Going from listening
   to shopped counts too; inside the 7 days it only edits the post that is up.
+- **Taken off and put back within 12 hours** (`COMEBACK`), his post comes back
+  for the rest of its 24 hours without counting again. Once per post, so it
+  can't be used to bump him either.
 - **Only a change under a day old counts** (`changed_at`), so a data file that
   fails to read for a minute can't announce the whole league again. The first
   run posts nothing.
