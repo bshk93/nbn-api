@@ -23,6 +23,9 @@ Rules that must hold:
 - **It stays short.** `TOP` names a list and `PER_TEAM` from any one team, or
   the two teams shopping half their roster would be all anyone sees. Detail
   belongs behind the dropdown, not in the message.
+- **A player nobody has vouched for in two weeks isn't in the top lists**
+  (`_unconfirmed`), or the same stale star heads the board every day. The
+  dropdown still shows him.
 - **No ids, no post.** Message ids are saved before anything relies on them, and
   the state file is written before the first post, so a disk that can't be
   written to doesn't get a new board every minute.
@@ -134,6 +137,24 @@ def _changed(entry: Optional[dict]) -> str:
     return e.get("changed_at") or max(e.get("stance_at") or "", e.get("added_at") or "", e.get("updated_at") or "")
 
 
+def _unconfirmed(entry: dict, today: date) -> bool:
+    """Has his team left him there for over two weeks without a word? Listing
+    him, changing his stance or note, and the nudge's Still available button
+    (which sets `snoozed_until` SNOOZE_DAYS ahead) all count as a word. Players
+    only: picks are never nudged, so nobody is asked to confirm one."""
+    from .roster_picks import SNOOZE_DAYS
+
+    def day(key: str) -> Optional[date]:
+        try:
+            return date.fromisoformat((entry.get(key) or "")[:10])
+        except ValueError:
+            return None
+    until = day("snoozed_until")
+    said = [d for d in (day("added_at"), day("stance_at"), day("changed_at"),
+                        until and until - timedelta(days=SNOOZE_DAYS)) if d]
+    return bool(said) and (today - max(said)).days > SNOOZE_DAYS
+
+
 def _line(label: str, facts: list[str], entry: dict, note_max: int) -> str:
     fire = "🔥 " if entry.get("stance") == "shopping" else ""
     note = _clip(entry.get("notes"), note_max)
@@ -179,9 +200,11 @@ def _held(team: str, raw, claims: dict) -> dict:
 
 
 def _top(items: dict[str, list[dict]], stance: str, logos: dict) -> list[str]:
-    """The best players league-wide with this stance, `PER_TEAM` a team at most."""
+    """The best players league-wide with this stance, `PER_TEAM` a team at most.
+    One his team has said nothing about in two weeks is left to its card."""
+    today = league_now().date()
     ranked = sorted(((-i["ovr"], i["name"], t, i) for t, its in items.items() for i in its
-                     if i["known"] and (i["entry"].get("stance") == "shopping") == (stance == "shopping")),
+                     if i["known"] and not _unconfirmed(i["entry"], today) and (i["entry"].get("stance") == "shopping") == (stance == "shopping")),
                     key=lambda r: r[:3])
     lines, used = [], Counter()
     for _, name, team, i in ranked:

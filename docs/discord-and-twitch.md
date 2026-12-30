@@ -228,6 +228,9 @@ picked. `/team block` gives the same card. **Update my block** opens
   than that field. New listings are named, best two first; else the listings
   edited; else it says the team updated what it wants. Taking someone off isn't
   a change.
+- **Unconfirmed players stay out of the top lists.** That is one whose team
+  hasn't listed him, changed his stance or note, or pressed the nudge's Still
+  available button in over two weeks. His team's card still shows him.
 - **A player on no roster by that name isn't in the lists.** His team's card
   still shows him.
 - **Team logos are the server's own emojis**, looked up once a day by name

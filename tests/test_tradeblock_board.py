@@ -128,6 +128,20 @@ check("who is buying and selling", "**Buying:** WAS\n**Selling:** UTA" in got, g
 check("off limits never shows", "Secret" not in str(message(BLOCK)))
 check("a league with nothing listed says so", message({})["embeds"][0]["description"] == "Nothing listed.")
 
+
+print("\nplayers nobody has confirmed")
+top = lambda **kw: section({"WAS": L("Alex Sarr", **kw)}, "listening") != []  # noqa: E731
+check("two weeks to the day is in the list, a day more isn't", top(added_at="2026-12-15") and not top(added_at="2026-12-14"))
+check("Still available keeps him in, until it lapses",
+      top(added_at="2026-11-13", snoozed_until="2027-01-10") and not top(added_at="2026-11-13", snoozed_until="2026-12-28"))
+check("so does a new stance or note", top(added_at="2026-11-13", stance_at="2026-12-20")
+      and top(added_at="2026-11-13", changed_at="2026-12-28T10:00:00-05:00"))
+STORE["WAS"] = L("Alex Sarr", added_at="2026-10-01")
+check("his team's card still shows him", "Alex Sarr" in tb.team_card("WAS")["description"])
+STORE["WAS"] = BLOCK["WAS"]
+check("his place goes to the next best", section({"LAC": L("Al One", added_at="2026-10-01"), "OKC": L("Cy One")}, "listening")
+      == ["**Cy One** · PF 84 · OKC"])
+
 print("\nlatest changes")
 squad("GSW", ("Bo One", 87), ("Bo Two", 86), ("Bo Three", 70))
 NEW = {"GSW": L("Bo Three", "Bo Two", "Bo One", added_at="2026-12-28"),
