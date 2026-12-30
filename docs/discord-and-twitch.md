@@ -260,6 +260,24 @@ and a new board goes up beside the old one, which has to be deleted by hand. The
 bot needs View Channel, Send Messages and Embed Links there. Pinned by
 `tests/test_tradeblock_board.py`.
 
+### Big names (`routers/tradeblock_alerts.py`)
+
+A separate post in the same channel when a player rated 81 or better
+(`MIN_OVR`) is newly listed, or goes from listening to being shopped. It has
+the player, the note, what the team wants and a link to its roster page, pings
+nobody, and is deleted after 24 hours, or as soon as none of its players is
+listed any more. Runs on the board's thread, after the board.
+
+- **A minute passes first** (`WAIT`), so a misclick undone at once is never
+  announced. A note typed later is edited in. Everyone a team
+  lists in that time goes in one post.
+- **Once a week per player and team**, except listening then shopped, which
+  replaces the first post.
+- **Only a change under a day old counts** (`changed_at`), so a data file that
+  fails to read for a minute can't announce the whole league again. The first
+  run posts nothing.
+- State is `tradeblock-alerts.json`. Pinned by `tests/test_tradeblock_alerts.py`.
+
 ## Front office notifications (`routers/fo_*.py`)
 
 A team's own feed in a private Discord thread, one per team, all under

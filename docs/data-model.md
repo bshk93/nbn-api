@@ -182,6 +182,10 @@ Keyed by team abbreviation (uppercase). Each value is `{players, picks}`; an old
 
 The live Discord board's state (`routers/tradeblock_board.py`): `{channel, date, messages: {board: {id, hash}}, stale: [{channel, id}], emojis: {team: tag}, emoji_date}`. `date` is the league day it was last posted, `hash` what it last said, `stale` messages still to delete.
 
+## tradeblock-alerts.json
+
+The 24-hour big-name posts (`routers/tradeblock_alerts.py`), keyed `TEAM:slug`: `{seen: {key: stance}, waiting: {key: {at, kind}}, posted: {key: {at, stance}}, posts: [{id, channel, team, keys, kind, at, hash}]}`. `seen` is everyone listed on the last pass, `posted` who was announced in the last week, `posts` what is up now.
+
 ## tradeblock-nudges.json
 
 `{team: "YYYY-MM-DD"}` — the date each team was last sent the trading-block nudge, so it goes at most once every 7 days.
