@@ -204,12 +204,19 @@ needs a member token. Pinned by `tests/test_trade_votes.py`.
 
 ## Tradeblock board (`routers/tradeblock_board.py`)
 
-Every team's block in `DISCORD_TRADEBLOCK_CHANNEL`: an East message and a West
-one, posted at 11am ET each day and edited in place between posts. The old board
-is deleted once the new one is up. It shows each listed player's position, OVR,
-salary and note, listed picks, and the team's direction and wants, with **Update
-my block** (`/trade/#desk`, which opens on the clicker's own team) and **Full
-market** buttons. It replaced the desk's Post to Discord button (2026-12-29).
+One short message in `DISCORD_TRADEBLOCK_CHANNEL`, posted at 11am ET each day
+and edited in place between posts. The old board is deleted once the new one is
+up. It lists the five best players being shopped, the five best being listened
+on (two a team at most in each), what the last four teams to change something
+in the past week did, and who is buying, retooling and selling. Most GMs read it
+on a phone, so it stays short: until 2026-12-30 it was an East and a West
+message with every listing, about 170 lines.
+
+Everything else is a tap away. Two dropdowns, East and West (Discord allows 25
+choices in one), answer with a team's whole block (`team_card`: stance, every
+player with position, OVR, salary and note, picks), shown only to whoever
+picked. `/team block` gives the same card. **Update my block** opens
+`/trade/#desk` on the clicker's own team, and **Full market** the trade hub.
 
 - **It polls, nothing calls it.** Once a minute it rebuilds the board from the
   data files and edits a message only if it differs from what was last sent. So
@@ -217,17 +224,18 @@ market** buttons. It replaced the desk's Post to Discord button (2026-12-29).
   a new one needs no hook.
 - **Edits are silent.** Discord doesn't notify or mark a channel unread for one,
   which is why it is reposted daily rather than pinned.
-- **Newest change first** (`changed_at`): the team that changed something last
-  is at the top of its conference, and within a team its newest listing. A new
-  listing, a stance, a note or the team's direction counts; taking someone off
-  doesn't. Entries older than the field sort by their date.
+- **Latest changes** goes by `changed_at`, or the entry's date when it is older
+  than that field. New listings are named, best two first; else the listings
+  edited; else it says the team updated what it wants. Taking someone off isn't
+  a change.
+- **Unconfirmed players stay out of the top lists.** That is one whose team
+  hasn't listed him, changed his stance or note, or pressed the nudge's Still
+  available button in over two weeks. His team's card still shows him.
+- **A player on no roster by that name isn't in the lists.** His team's card
+  still shows him.
 - **Team logos are the server's own emojis**, looked up once a day by name
   (`match_emojis`: "lakers", "LAL", "lakers_logo"). A team with no emoji so
   named shows without one, and the log says which.
-- **Unconfirmed players fold into "+N more".** A player whose team hasn't listed
-  him, changed his stance or note, or pressed the nudge's Still available button
-  in over two weeks drops off when the team has more than three things listed.
-  A team always shows at least three, newest first. Picks never fold.
 - **Picks are checked against `/api/picks`.** A trade takes the picks a team
   no longer has a stake in off its block, off limits included
   (`players.drop_dealt_picks`). A draft or a ledger correction doesn't, so the
@@ -239,8 +247,7 @@ market** buttons. It replaced the desk's Post to Discord button (2026-12-29).
   deletes the posts. It never deletes the board or a pinned message. Its rules
   are in the docstring; it needs Manage Messages. Pinned by
   `tests/test_clear_tradeblock_posts.py`.
-- **Too long for Discord** (6,000 characters a message): notes shorten, then go,
-  then long lists end in "+N more" too. Never a third message.
+- **A card too long for Discord** shortens its notes, then drops them.
 - After Discord refuses something it waits 15 minutes before trying again.
 
 `tradeblock-board.json` holds the message ids and what each last said. Lose it

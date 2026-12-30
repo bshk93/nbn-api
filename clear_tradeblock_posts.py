@@ -130,7 +130,7 @@ def read_post(content: str, roster: dict[str, str], everyone: list[str]) -> tupl
 def is_board(msg: dict, board_ids: set[str]) -> bool:
     """The live board: by its saved ids, and by its title in case those were lost."""
     return msg["id"] in board_ids or (bool((msg.get("author") or {}).get("bot")) and any(
-        (e.get("title") or "").startswith("Tradeblock · ") for e in msg.get("embeds") or []))
+        (e.get("title") or "").split(" · ")[0] == "Tradeblock" for e in msg.get("embeds") or []))
 
 
 def build_plan(messages: list[dict], board_ids: set[str], blocks: dict, rosters: dict[str, dict[str, str]],

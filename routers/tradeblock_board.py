@@ -1,9 +1,11 @@
-"""The live tradeblock board: every team's block, posted daily and kept current.
+"""The live tradeblock board: one short message, posted daily and kept current.
 
-Two messages in `DISCORD_TRADEBLOCK_CHANNEL`, East then West, with a button to
-the trade hub's desk. A new board goes up each morning (`POST_AT`, ET), which is
-what marks the channel unread, and the old one is deleted once the new one is
-up, so there is only ever one.
+One message in `DISCORD_TRADEBLOCK_CHANNEL`, made to fit a phone screen or two:
+the best players being shopped, the best being listened on, what changed lately
+and who is buying or selling. Two dropdowns (`PREFIX`) answer with any team's
+whole block, shown only to whoever asked. A new board goes up each morning
+(`POST_AT`, ET), which is what marks the channel unread, and the old one is
+deleted once the new one is up, so there is only ever one.
 
 Between posts the board is edited in place. Nothing reports changes to it: once
 a minute it is rebuilt from the same files the site reads and compared with what
@@ -18,18 +20,18 @@ Rules that must hold:
   picks it moves off the block (`players.drop_dealt_picks`), but a draft or a
   correction to the pick ledger doesn't, so a used pick can still be listed in
   `trading-block.json`.
-- **Two messages, always.** A third could only be added below whatever was said
-  in the channel since. A board that outgrows Discord's limits drops notes, then
-  shortens long lists with "+N more" (`TRIMS`).
-- **A player nobody has vouched for in two weeks is folded into "+N more"**, but
-  only while his team has more than `KEEP` things listed (`_unconfirmed`).
+- **It stays short.** `TOP` names a list and `PER_TEAM` from any one team, or
+  the two teams shopping half their roster would be all anyone sees. Detail
+  belongs behind the dropdown, not in the message.
+- **A player nobody has vouched for in two weeks isn't in the top lists**
+  (`_unconfirmed`), or the same stale star heads the board every day. The
+  dropdown still shows him.
 - **No ids, no post.** Message ids are saved before anything relies on them, and
   the state file is written before the first post, so a disk that can't be
   written to doesn't get a new board every minute.
 
-`tradeblock-board.json`: `{channel, date, messages: {East: {id, hash}, West:
-{…}}, stale: [ids still to delete], emojis: {team: tag},
-emoji_date}`. Losing it leaves the current board up, no
+`tradeblock-board.json`: `{channel, date, messages: {board: {id, hash}}, stale:
+[ids still to delete], emojis: {team: tag}, emoji_date}`. Losing it leaves the current board up, no
 longer updated, beside a new one: delete the old one by hand.
 """
 from __future__ import annotations
@@ -37,8 +39,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import threading
 import time
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
@@ -60,14 +64,15 @@ RETRY_SECONDS = 15 * 60  # after Discord refuses something
 UNKNOWN_MESSAGE = 10008
 
 CONFERENCES = {"East": sorted(EAST), "West": sorted(VALID_TEAMS - EAST)}
-COLORS = {"East": 0x1D428A, "West": 0xC8102E}
+COLOR = 0x1D428A
 
-EMBED_MAX = 4000        # Discord: 4,096 in one description
-MESSAGE_MAX = 5800      # Discord: 6,000 over a message's embeds
-# (longest note, most assets per team), loosest first. The first that fits wins.
-TRIMS = ((200, 99), (100, 99), (50, 99), (0, 99), (0, 12), (0, 8), (0, 5), (0, 3))
-
-KEEP = 3                # a team always shows this many, however old
+PREFIX = "tradeblock"   # custom_id: tradeblock:{East or West}, the value is the team
+TOP = 5                 # names in each list
+PER_TEAM = 2            # of them from any one team
+RECENT_TEAMS = 4        # teams under Latest changes
+RECENT_DAYS = 7         # and how far back that looks
+NAME_MAX = 40
+CARD_MAX = 4000         # Discord: 4,096 in one description
 
 DIRECTION = {"buying": "Buying", "retooling": "Retooling", "selling": "Selling"}
 SALARY = {"take_on": "can take on salary", "shed": "shedding salary"}
@@ -111,13 +116,13 @@ def _roster_index(team: str, bios: dict) -> dict[str, str]:
 
 
 def _player_facts(slug: Optional[str], bios: dict, ovrs: dict, season: str) -> tuple[int, list[str]]:
-    """(OVR for sorting, ["SG", "84 OVR", "$12.3M"]). An unknown fact is left out."""
+    """(OVR for sorting, ["SG 84", "$12M"]). An unknown fact is left out."""
     from .players import _primary_pos
     bio = bios.get(slug) or {}
     history = ovrs.get(slug) or []
     ovr = history[-1]["ovr"] if history else 0
     salary = _parse_dollar((bio.get("salaries") or {}).get(season))
-    facts = [_primary_pos(slug, {}, bio) if bio else None, f"{ovr} OVR" if ovr else None]
+    facts = [" ".join(str(x) for x in (_primary_pos(slug, {}, bio) if bio else None, ovr) if x)]
     if bio.get("type") in ("two-way", "draft-rights"):
         facts.append(bio["type"].replace("-", " " if bio["type"] == "draft-rights" else "-"))
     elif salary:
@@ -150,10 +155,6 @@ def _unconfirmed(entry: dict, today: date) -> bool:
     return bool(said) and (today - max(said)).days > SNOOZE_DAYS
 
 
-def _newest(block: dict) -> str:
-    return max(map(_changed, [*block["players"], *block["picks"], block.get("motive")]))
-
-
 def _line(label: str, facts: list[str], entry: dict, note_max: int) -> str:
     fire = "🔥 " if entry.get("stance") == "shopping" else ""
     note = _clip(entry.get("notes"), note_max)
@@ -170,53 +171,75 @@ def _motive(motive: Optional[dict], note_max: int) -> tuple[str, str]:
     return " · ".join(b for b in bits if b), _clip(m.get("note"), note_max)
 
 
-def _team_section(team: str, block: dict, bios: dict, ovrs: dict, season: str,
-                  note_max: int, most: int, logo: str = "") -> str:
-    """One team's part of the board, or "" when it has said nothing."""
+def _items(team: str, block: dict, bios: dict, ovrs: dict, season: str) -> list[dict]:
+    """A team's listings, best player first, then picks by year:
+    {name, facts, ovr, entry, known}. `known` is a player found on the roster."""
     from .players import _block_key, _display_name
     from .roster_picks import _pick_orig
     index = _roster_index(team, bios) if block["players"] else {}
-    # Newest change first, then players by rating, then picks by year.
-    items = []
+    out = []
     for e in block["players"]:
         slug = index.get(_block_key(e.get("player")))
         ovr, facts = _player_facts(slug, bios, ovrs, season)
         # The bio's spelling: a block can hold an old one ("Cj Mccollum").
-        name = _display_name(bios[slug]["name"]) if slug else e.get("player") or ""
-        items.append((_changed(e), (0, -ovr, name), _line(f"**{name}**", facts, e, note_max),
-                      _unconfirmed(e, league_now().date())))
-    for p in block["picks"]:
+        name = _display_name(bios[slug]["name"]) if slug else _clip(e.get("player"), NAME_MAX)
+        out.append({"name": name, "facts": facts, "ovr": ovr, "entry": e, "known": bool(slug)})
+    out.sort(key=lambda i: (-i["ovr"], i["name"]))
+    for p in sorted(block["picks"], key=lambda p: (p["year"], str(p["round"]), _pick_orig(team, p.get("team")))):
         orig = _pick_orig(team, p.get("team"))
-        items.append((_changed(p), (1, p["year"], f"{p['round']} {orig}"),
-                      _line(f"{p['year']} {p['round']}" + (f" ({orig})" if orig != team else ""), [], p, note_max), False))
-    items.sort(key=lambda i: i[1])
-    items.sort(key=lambda i: i[0], reverse=True)
-    room = max(KEEP - sum(not i[3] for i in items), 0)      # for the newest of the old ones
-    lines = []
-    for _, _, line, old in items:
-        if old and not room:
-            continue
-        room -= old
-        lines.append(line)
-    lines = lines[:most]
-    if len(lines) < len(items):
-        lines.append(f"+{len(items) - len(lines)} more")
-    stand, note = _motive(block.get("motive"), note_max)
-    if not lines and not stand and not note:
-        return ""
-    head = (f"{logo} " if logo else "") + f"__**{TEAM_NAMES[team]}**__" + (f" — {stand}" if stand else "")
-    return "\n".join([head, *([f"\u3000*{note}*"] if note else []), *lines])
-
-
-def _pack(sections: list[str]) -> list[str]:
-    """Sections joined into as few descriptions as fit, never splitting a team."""
-    out: list[str] = []
-    for s in sections:
-        if out and len(out[-1]) + 2 + len(s) <= EMBED_MAX:
-            out[-1] += "\n\n" + s
-        else:
-            out.append(s)
+        out.append({"name": f"{p['year']} {p['round']}" + (f" ({orig})" if orig != team else ""),
+                    "facts": [], "ovr": 0, "entry": p, "known": False})
     return out
+
+
+def _held(team: str, raw, claims: dict) -> dict:
+    """A stored block, without the picks the team has no stake in."""
+    from .roster_picks import _normalize_team_block
+    block = _normalize_team_block(raw or [])
+    return {**block, "picks": [p for p in block["picks"] if _holds(team, p, claims)]}
+
+
+def _top(items: dict[str, list[dict]], stance: str, logos: dict) -> list[str]:
+    """The best players league-wide with this stance, `PER_TEAM` a team at most.
+    One his team has said nothing about in two weeks is left to its card."""
+    today = league_now().date()
+    ranked = sorted(((-i["ovr"], i["name"], t, i) for t, its in items.items() for i in its
+                     if i["known"] and not _unconfirmed(i["entry"], today) and (i["entry"].get("stance") == "shopping") == (stance == "shopping")),
+                    key=lambda r: r[:3])
+    lines, used = [], Counter()
+    for _, name, team, i in ranked:
+        if len(lines) < TOP and used[team] < PER_TEAM:
+            used[team] += 1
+            logo = f"{logos[team]} " if team in logos else ""
+            lines.append(logo + " · ".join([f"**{name}**", *i["facts"][:1], team]))
+    return lines
+
+
+def _last_names(items: list[dict]) -> str:
+    """"Bane, Kuzma +11". Picks keep their whole name."""
+    def short(i: dict) -> str:
+        words = i["name"].split()
+        if not i["known"] or len(words) < 2:
+            return i["name"]
+        return " ".join(words[-2:] if words[-1] in ("Jr.", "Sr.", "II", "III", "IV") else words[-1:])
+    more = len(items) - 2
+    return ", ".join(short(i) for i in items[:2]) + (f" +{more}" if more > 0 else "")
+
+
+def _latest(blocks: dict[str, dict], items: dict[str, list[dict]], today: date) -> list[str]:
+    """What the last few teams to change something did, newest first. A new
+    listing is named ahead of an edit to an old one."""
+    since = (today - timedelta(days=RECENT_DAYS)).isoformat()
+    when = {t: max(map(_changed, [*(i["entry"] for i in items[t]), b.get("motive")])) for t, b in blocks.items()}
+    lines = []
+    for t in sorted(when, key=lambda t: when[t], reverse=True)[:RECENT_TEAMS]:      # ties stay alphabetical
+        if when[t][:10] < since:
+            break
+        new = [i for i in items[t] if (i["entry"].get("added_at") or "") >= since]
+        edited = [i for i in items[t] if _changed(i["entry"])[:10] >= since]
+        lines.append(f"**{t}:** " + (f"listed {_last_names(new)}" if new else
+                                     f"updated {_last_names(edited)}" if edited else "updated what they want"))
+    return lines
 
 
 _claims_cache: tuple = (None, {})
@@ -250,44 +273,83 @@ def _holds(team: str, pick: dict, claims: dict) -> bool:
     return team in claims.get((int(pick["year"]), int(str(pick["round"])[0]), _pick_orig(team, pick.get("team"))), ())
 
 
-def render(conf: str, blocks: dict, bios: dict, ovrs: dict, season: str, claims: dict,
-           logos: Optional[dict] = None) -> dict:
-    """One conference's message."""
-    from .roster_picks import _normalize_team_block
-    norm = {t: _normalize_team_block(blocks.get(t) or []) for t in CONFERENCES[conf]}
-    for t, b in norm.items():
-        b["picks"] = [p for p in b["picks"] if _holds(t, p, claims)]
-    order = sorted(norm, key=lambda t: _newest(norm[t]), reverse=True)     # ties stay alphabetical
-    # A team with a stance but no listings has its own section, so it isn't here.
-    empty = [t for t, b in norm.items() if not b["players"] and not b["picks"] and not _motive(b["motive"], 1)[0]
-             and not _clip((b["motive"] or {}).get("note"), 1)]
-    tail = f"*Nothing listed: {', '.join(empty)}*" if empty else ""
-    title = f"Tradeblock · {conf}"
-    footer = "Newest changes first · 🔥 actively shopping"
-    for note_max, most in TRIMS:
-        sections = [s for t in order
-                    if (s := _team_section(t, norm[t], bios, ovrs, season, note_max, most, (logos or {}).get(t, "")))]
-        parts = _pack([*sections, *([tail] if tail else [])])
-        if sum(map(len, parts)) + len(title) + len(footer) <= MESSAGE_MAX and all(len(p) <= EMBED_MAX for p in parts):
-            break
-    embeds = [{"description": p, "color": COLORS[conf]} for p in parts]
-    embeds[0].update(title=title, url=f"{SITE}/trade/#market")
-    embeds[-1]["footer"] = {"text": footer}
-    body = {"embeds": embeds, "allowed_mentions": {"parse": []}}
-    if conf == "West":      # the bottom of the board
-        body["components"] = [{"type": 1, "components": [
+def _emoji(tag: Optional[str]) -> dict:
+    m = re.fullmatch(r"<(a?):(\w+):(\d+)>", tag or "")
+    return {"emoji": {"id": m[3], "name": m[2], "animated": bool(m[1])}} if m else {}
+
+
+def _picker(conf: str, blocks: dict[str, dict], logos: dict) -> dict:
+    """A conference's dropdown. Two, because Discord allows 25 choices in one."""
+    options = []
+    for t in sorted(CONFERENCES[conf], key=TEAM_NAMES.get):
+        b = blocks[t]
+        n = len(b["players"]) + len(b["picks"])
+        says = [f"{n} listed" if n else "Nothing listed", DIRECTION.get((b["motive"] or {}).get("direction"))]
+        options.append({"label": TEAM_NAMES[t], "value": t, "description": " · ".join(s for s in says if s),
+                        **_emoji(logos.get(t))})
+    return {"type": 1, "components": [{"type": 3, "custom_id": f"{PREFIX}:{conf}", "options": options,
+                                       "placeholder": f"See a team's block: {conf}"}]}
+
+
+def render(blocks: dict, bios: dict, ovrs: dict, season: str, claims: dict, logos: Optional[dict] = None) -> dict:
+    """The message."""
+    logos = logos or {}
+    held = {t: _held(t, blocks.get(t), claims) for t in sorted(VALID_TEAMS)}
+    items = {t: _items(t, b, bios, ovrs, season) for t, b in held.items()}
+    sections = [("🔥 Being shopped", _top(items, "shopping", logos)),
+                ("👂 Biggest names listening", _top(items, "listening", logos)),
+                ("🆕 Latest changes", _latest(held, items, league_now().date()))]
+    parts = ["\n".join([f"**{head}**", *lines]) for head, lines in sections if lines]
+    going = [(label, [t for t, b in held.items() if (b["motive"] or {}).get("direction") == way])
+             for way, label in DIRECTION.items()]
+    if any(teams for _, teams in going):
+        parts.append("\n".join(f"**{label}:** {', '.join(teams)}" for label, teams in going if teams))
+    return {
+        "embeds": [{"title": "Tradeblock", "url": f"{SITE}/trade/#market", "color": COLOR,
+                    "description": "\n\n".join(parts) or "Nothing listed.",
+                    "footer": {"text": "Pick a team for its whole block"}}],
+        "allowed_mentions": {"parse": []},
+        "components": [*(_picker(c, held, logos) for c in CONFERENCES), {"type": 1, "components": [
             {"type": 2, "style": 5, "label": "Update my block", "url": f"{SITE}/trade/#desk"},
-            {"type": 2, "style": 5, "label": "Full market", "url": f"{SITE}/trade/#market"}]}]
-    return body
+            {"type": 2, "style": 5, "label": "Full market", "url": f"{SITE}/trade/#market"}]}]}
+
+
+def _data() -> tuple:
+    from .players import ovr_shared, player_bios_shared
+    from .roster_picks import load_trading_block
+    return load_trading_block(), player_bios_shared(), ovr_shared(), season_clock.current_season(), _pick_claims()
 
 
 def board(logos: Optional[dict] = None) -> dict[str, dict]:
-    from .players import ovr_shared, player_bios_shared
-    from .roster_picks import load_trading_block
-    blocks, bios, ovrs = load_trading_block(), player_bios_shared(), ovr_shared()
-    season = season_clock.current_season()
-    claims = _pick_claims()
-    return {c: render(c, blocks, bios, ovrs, season, claims, logos) for c in CONFERENCES}
+    return {"board": render(*_data(), logos)}
+
+
+# ── One team's block, for the dropdowns and /team block ───────────────────────
+
+def team_card(team: str) -> dict:
+    """The embed: where the team stands, then everything it has listed."""
+    from .discord_league import _color
+    blocks, bios, ovrs, season, claims = _data()
+    block = _held(team, blocks.get(team), claims)
+    items = _items(team, block, bios, ovrs, season)
+    for note_max in (200, 100, 50, 0):      # the first that fits
+        stand, note = _motive(block["motive"], note_max)
+        lines = [_line(f"**{i['name']}**", i["facts"], i["entry"], note_max) for i in items] or ["Nothing listed."]
+        text = "\n".join([*([stand] if stand else []), *([f"*{note}*"] if note else []),
+                          *([""] if stand or note else []), *lines])
+        if len(text) <= CARD_MAX:
+            break
+    if len(text) > CARD_MAX:
+        text = text[:CARD_MAX].rsplit("\n", 1)[0] + "\n…"
+    return {"title": f"{TEAM_NAMES[team]} — trading block", "url": f"{SITE}/trade/#market", "color": _color(team),
+            "description": text, **({"footer": {"text": "🔥 actively shopping"}} if "🔥" in text else {})}
+
+
+def handle_component(payload: dict) -> dict:
+    """A team picked from a dropdown. Only whoever picked it sees the answer."""
+    team = str(((payload.get("data") or {}).get("values") or [""])[0])
+    data = {"embeds": [team_card(team)]} if team in VALID_TEAMS else {"content": "I don't know that team."}
+    return {"type": 4, "data": {**data, "flags": 64, "allowed_mentions": {"parse": []}}}
 
 
 # ── Team logos ────────────────────────────────────────────────────────────────
@@ -372,8 +434,8 @@ def _clear_stale(state: dict) -> None:
 
 
 def _post_new(state: dict, bodies: dict, today: str) -> None:
-    """Both messages up first, then the old two come down. Until both are up
-    the new ones count as stale, so a half-posted board is what gets removed."""
+    """The new one up first, then the old comes down. The old may be two: until
+    2026-12-30 the board was an East message and a West one."""
     channel = DISCORD_TRADEBLOCK_CHANNEL
     stale = state.setdefault("stale", [])
     _save_json(BOARD_FILE, state)       # can't record the ids, don't post
@@ -415,7 +477,7 @@ def tick() -> None:
         except DiscordError as exc:
             if exc.code != UNKNOWN_MESSAGE:
                 raise
-            # Someone deleted it. Put a whole board up, so East stays above West.
+            # Someone deleted it.
             _post_new(state, bodies, state["date"])
             _clear_stale(state)
             return
