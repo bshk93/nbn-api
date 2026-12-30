@@ -392,10 +392,20 @@ def _news_card(slug: str, text: str, title: str, color: int,
     return card
 
 
+def _offer_button(slug: str) -> list[dict]:
+    """"Make an offer", to the player's row on /free-agency, where the form
+    opens for a member with one team. The link names no team."""
+    return [{"type": 1, "components": [
+        {"type": 2, "style": 5, "label": "Make an offer",
+         "url": f"{SITE}/free-agency/?player={slug}"}]}]
+
+
 def _news(slug: str, text: str, *, title: Optional[str] = None,
           color: int = COLOR_CLOCK_OPEN,
-          fields: Optional[list[tuple[str, str]]] = None) -> bool:
+          fields: Optional[list[tuple[str, str]]] = None,
+          offers_open: bool = False) -> bool:
     """Post to the **public** channel: a card when given a `title`, else a line.
+    `offers_open` adds the "Make an offer" button to the card.
 
     This is the only function in the module that can reach `fa-news`, and it
     takes a player and finished strings — never an offer, never a team, never a
@@ -407,7 +417,9 @@ def _news(slug: str, text: str, *, title: Optional[str] = None,
     try:
         # A callable, so a post the burst cap refuses never loads the bios.
         return transport.send(DISCORD_FA_NEWS_CHANNEL,
-                              lambda: ({"embeds": [_news_card(slug, text, title, color, fields)]}
+                              lambda: ({"embeds": [_news_card(slug, text, title, color, fields)],
+                                        **({"components": _offer_button(slug)}
+                                           if offers_open else {})}
                                        if title else {"content": text}),
                               max_burst=NEWS_MAX_BURST, burst_window=NEWS_BURST_WINDOW)
     except Exception as exc:
@@ -602,7 +614,7 @@ def notify_ffa_started(slug: str, ffa: dict) -> None:
     _news(slug, f"First offer received. A {_window_label(ffa)}clock is now running "
                 f"for other teams to submit offers.",
           title=f"🕐 {_name(slug)}: FFA clock started",
-          fields=[("Offers close", _deadline(deadline))])
+          fields=[("Offers close", _deadline(deadline))], offers_open=True)
 
 
 def notify_ffa_extended(slug: str, ffa: dict, added_hours: float,
@@ -637,7 +649,7 @@ def notify_ffa_extended(slug: str, ffa: dict, added_hours: float,
     _news(slug, f"The window has been **{verb}** by {_hours(added_hours)} hours.",
           title=f"🕐 {_name(slug)}: FFA window {verb}",
           fields=[("Offers now close", _deadline(deadline)),
-                  ("Reason", _truncate(reason, 1000) or "—")])
+                  ("Reason", _truncate(reason, 1000) or "—")], offers_open=True)
 
 
 def _hours(h: float) -> str:

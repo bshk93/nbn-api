@@ -171,6 +171,11 @@ check("...the headshot from our cache, not the scraped URL",
       start["thumbnail"]["url"].endswith("/api/players/curry-stephen/headshot"), start)
 check("...and position, age and OVR in the footer",
       re.fullmatch(r"PG/SG · \d+ years old · 91 OVR", start["footer"]["text"]), start["footer"])
+_payloads = [p for c, p in SENT if c == "news-chan"]
+check("an open window links to the offer form, naming no team",
+      _payloads[0]["components"][0]["components"][0]["url"].endswith(
+          "/free-agency/?player=curry-stephen"), _payloads[0].get("components"))
+check("...and a closed one has no offer button", "components" not in _payloads[1])
 check("a closed window is a different colour from an open one",
       start["color"] != closed["color"])
 
