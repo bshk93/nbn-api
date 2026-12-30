@@ -371,15 +371,17 @@ def _bio_line(slug: str, bio: dict) -> str:
 
 
 def news_card(slug: str, text: str, title: str, color: int,
-               fields: Optional[list[tuple[str, str]]] = None) -> dict:
-    """The embed for a public post. Everything the caller didn't write comes off
+               fields: Optional[list[tuple[str, str]]] = None, bio: Optional[dict] = None) -> dict:
+    """The embed for a public post, here and in `tradeblock_alerts.py` (which
+    passes the `bio` it already has). Everything the caller didn't write comes off
     the player's own bio, so no offer can reach it."""
     card = {"title": title, "description": text, "color": color,
             "url": f"{SITE}/players/?p={slug}"}
     if fields:
         card["fields"] = [{"name": n, "value": v, "inline": False} for n, v in fields]
     try:
-        bio = load_player_bios().get(slug) or {}
+        if bio is None:
+            bio = load_player_bios().get(slug) or {}
         if bio.get("photo_url"):
             # Our copy, not the scraped URL, which may refuse a hotlink, and
             # with no white box behind the head.

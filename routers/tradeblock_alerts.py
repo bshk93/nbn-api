@@ -14,13 +14,17 @@ compares every block with what it last saw. Rules that must hold:
 - **Only a fresh change counts** (`changed_at` within `FRESH`). Otherwise a
   block or roster that failed to read for a minute would come back as a league
   full of new listings.
-- **Not twice in `REPEAT`** for one player on one team, except that a player
-  announced as listening can be announced once more as shopped. The new post
-  then takes him off the old one.
+- **One post in `REPEAT` and `PER_SEASON` a season** for one player on one
+  team, so taking him off and listing him again can't be used to bump him.
+  Going from listening to shopped counts too: inside `REPEAT` it only edits
+  the post that is up.
+- **Taken off and put back within `COMEBACK`, his post comes back** for what
+  was left of its 24 hours and counts as the same one, so a slip costs
+  nothing. Once a post: more would be a way to bump him.
 - **Off-limits players never appear**, and nobody is pinged.
 
 `tradeblock-alerts.json`: `{seen: {"OKC:embiid-joel": stance}, waiting: {key:
-{at, kind}}, posted: {key: {at, stance}}, posts: [{id, channel, team, keys,
+{at, kind}}, posted: {key: {at, season, times, kind, off, back}}, posts: [{id, channel, team, keys,
 kind, at, hash}]}`. Losing it leaves any alert that is up to be deleted by hand.
 """
 from __future__ import annotations
@@ -39,9 +43,11 @@ MIN_OVR = 81
 WAIT = timedelta(minutes=1)
 UP_FOR = timedelta(hours=24)
 REPEAT = timedelta(days=7)
+PER_SEASON = 3
+COMEBACK = timedelta(hours=12)
 FRESH = timedelta(hours=24)
-TITLES = {"new": "🚨 New on the block", "shopped": "🔥 Now being shopped"}
-NAMES = 10              # in one post; the daily board's dropdown has the rest
+TITLES = {"new": " is on the block", "shopped": " is being shopped"}    # after his name
+NAMES = 10              # cards Discord allows in one post
 
 
 def _listed(data: tuple) -> dict[str, dict]:
@@ -55,7 +61,7 @@ def _listed(data: tuple) -> dict[str, dict]:
         for item in board._items(team, {**block, "picks": []}, bios, ovrs, season):
             slug = index.get(_block_key(item["entry"].get("player")))
             if slug:
-                out[f"{team}:{slug}"] = item
+                out[f"{team}:{slug}"] = {**item, "slug": slug, "bio": bios[slug]}
     return out
 
 
@@ -70,29 +76,54 @@ def _fresh(item: dict, now: datetime) -> bool:
         return False
 
 
-def render(team: str, items: list[dict], kind: str, motive: dict | None, logo: str = "") -> dict:
+def render(team: str, items: list[dict], kind: str, motive: dict | None) -> dict:
+    """A card a player, in the #fa-news style, and one roster button."""
     from .discord_league import _color
-    lines = [board._line(f"**{i['name']}**", [*i["facts"], _stance(i)], i["entry"], 200) for i in items[:NAMES]]
-    if len(items) > NAMES:
-        lines.append(f"+{len(items) - NAMES} more")
-    stand, _ = board._motive(motive, 0)
-    lines += ["", (f"{logo} " if logo else "") + " · ".join(s for s in (TEAM_NAMES[team], stand) if s)]
-    return {
-        "embeds": [{"title": TITLES[kind],
-                    "url": f"{board.SITE}/trade/#market", "color": _color(team), "description": "\n".join(lines)}],
-        "components": [{"type": 1, "components": [
-            {"type": 2, "style": 5, "label": f"{TEAM_NAMES[team]} roster",
-             "url": f"{board.SITE}/teams/rosters/#{team.lower()}"}]}],
-        "allowed_mentions": {"parse": []}}
+    from .fa_notify import link_button, news_card
+    plan, _ = board._motive(motive, 0)
+    cards = []
+    for item in items[:NAMES]:
+        doing = "shopping him" if _stance(item) == "shopping" else "listening to offers"
+        text = f"The {TEAM_NAMES[team]} are {doing}."
+        note = board._clip(item["entry"].get("notes"), 200)
+        if note:
+            text += f"\n*{note}*"
+        card = news_card(item["slug"], text, item["name"] + TITLES[kind], _color(team),
+                         [("Their plan", plan)] if plan else None, bio=item["bio"])
+        # The salary is the only money in `facts`, and a player can have none.
+        pay = [f for f in item["facts"] if f.startswith("$")]
+        foot = " · ".join(filter(None, [(card.get("footer") or {}).get("text"), *pay]))
+        if foot:
+            card["footer"] = {"text": foot}
+        cards.append(card)
+    more = len(items) - NAMES
+    return {"content": f"+{more} more on their block" if more > 0 else "",
+            "embeds": cards,
+            "components": link_button(f"{TEAM_NAMES[team]} roster", f"{board.SITE}/teams/rosters/#{team.lower()}"),
+            "allowed_mentions": {"parse": []}}
 
 
-def _notice(state: dict, listed: dict[str, dict], now: datetime) -> None:
+def _used_up(last: dict | None, season: str, now: datetime) -> bool:
+    """Whether this team has had its posts for this player: one in `REPEAT`,
+    `PER_SEASON` in a season. An entry from before the count was kept is one."""
+    if not last:
+        return False
+    return (now - datetime.fromisoformat(last["at"]) < REPEAT
+            or (last.get("season", season) == season and last.get("times", 1) >= PER_SEASON))
+
+
+def _comes_back(last: dict | None, now: datetime) -> bool:
+    """Whether a relisted player gets his own post back: it came down because
+    he was taken off, under `COMEBACK` ago, and still had time to run."""
+    return bool(last and last.get("off") and now - datetime.fromisoformat(last["off"]) < COMEBACK
+                and now + 2 * WAIT < datetime.fromisoformat(last["at"]) + UP_FOR)
+
+
+def _notice(state: dict, listed: dict[str, dict], season: str, now: datetime) -> None:
     """Put new big names in `waiting`, and forget the ones who came off."""
     seen, waiting, posted = state["seen"], state["waiting"], state["posted"]
     for key in [k for k in waiting if k not in listed]:
         del waiting[key]
-    for key in [k for k, p in posted.items() if now - datetime.fromisoformat(p["at"]) >= REPEAT]:
-        del posted[key]
     for key, item in listed.items():
         stance, before = _stance(item), seen.get(key)
         shopped = before == "listening" and stance == "shopping"
@@ -100,32 +131,44 @@ def _notice(state: dict, listed: dict[str, dict], now: datetime) -> None:
             if key in waiting and waiting[key]["kind"] == "shopped" and stance == "listening":
                 del waiting[key]        # changed his mind before it went out
             continue
+        last = posted.get(key)
+        if before is None and key not in waiting and _comes_back(last, now):
+            up = next((p for p in state["posts"] if p["at"] == last["at"] and p["team"] == key[:3]), None)
+            if up:                      # it's still there for his teammate
+                up["keys"] = sorted({*up["keys"], key})
+                del last["off"]
+            elif not last.get("back"):  # once a post, or it could be bumped all day
+                kind = last.get("kind", "new") if stance == "shopping" else "new"
+                waiting[key] = {"at": now.isoformat(), "kind": kind, "back": last["at"]}
+            continue
         if item["ovr"] < MIN_OVR or not _fresh(item, now) or key in waiting:
             continue
-        last = posted.get(key)
-        if last and not (last["stance"] == "listening" and stance == "shopping"):
+        if _used_up(last, season, now):
             continue
         waiting[key] = {"at": now.isoformat(), "kind": "shopped" if shopped else "new"}
     state["seen"] = {k: _stance(i) for k, i in listed.items()}
 
 
-def _body(post: dict, listed: dict, blocks: dict, logos: dict) -> dict:
+def _body(post: dict, listed: dict, blocks: dict) -> dict:
     from .roster_picks import _normalize_team_block
     items = sorted((listed[k] for k in post["keys"]), key=lambda i: (-i["ovr"], i["name"]))
     motive = _normalize_team_block(blocks.get(post["team"]) or [])["motive"]
-    return render(post["team"], items, post["kind"], motive, logos.get(post["team"], ""))
+    return render(post["team"], items, post["kind"], motive)
 
 
-def _keep_up(state: dict, listed: dict, blocks: dict, logos: dict, now: datetime) -> None:
+def _keep_up(state: dict, listed: dict, blocks: dict, now: datetime) -> None:
     """Take down what has had its day or lost its players, edit what changed."""
     from .fo_channels import DiscordError
     for post in list(state["posts"]):
-        post["keys"] = [k for k in post["keys"] if k in listed]
+        for k in [k for k in post["keys"] if k not in listed]:
+            post["keys"].remove(k)
+            if k in state["posted"]:
+                state["posted"][k]["off"] = now.isoformat()
         if not post["keys"] or now - datetime.fromisoformat(post["at"]) >= UP_FOR:
             board._delete(post["channel"], post["id"])
             state["posts"].remove(post)
         else:
-            body = _body(post, listed, blocks, logos)
+            body = _body(post, listed, blocks)
             if board._hash(body) == post["hash"]:
                 continue
             try:
@@ -138,21 +181,28 @@ def _keep_up(state: dict, listed: dict, blocks: dict, logos: dict, now: datetime
         _save_json(ALERTS_FILE, state)
 
 
-def _announce(state: dict, listed: dict, blocks: dict, logos: dict, now: datetime) -> None:
+def _announce(state: dict, listed: dict, blocks: dict, season: str, now: datetime) -> None:
     waiting = state["waiting"]
-    due = sorted({k.split(":")[0] for k, w in waiting.items() if now - datetime.fromisoformat(w["at"]) >= WAIT})
-    for team in due:
-        mine = {k: waiting[k] for k in list(waiting) if k.startswith(team + ":")}
+    # A post coming back keeps its first clock, so it never mixes with new names.
+    due = sorted({(k.split(":")[0], w.get("back", "")) for k, w in waiting.items()
+                  if now - datetime.fromisoformat(w["at"]) >= WAIT})
+    for team, back in due:
+        mine = {k: w for k, w in waiting.items() if k.startswith(team + ":") and w.get("back", "") == back}
         kind = "shopped" if all(w["kind"] == "shopped" for w in mine.values()) else "new"
         post = {"channel": board.DISCORD_TRADEBLOCK_CHANNEL, "team": team, "keys": sorted(mine),
-                "kind": kind, "at": now.isoformat()}
-        body = _body(post, listed, blocks, logos)
+                "kind": kind, "at": back or now.isoformat()}
+        body = _body(post, listed, blocks)
         # Marked as done before it is sent: a crash in between loses one
         # alert, where the other way round would repeat it every minute.
         before = {k: state["posted"].get(k) for k in mine}
         for k in mine:
             del waiting[k]
-            state["posted"][k] = {"at": now.isoformat(), "stance": _stance(listed[k])}
+            was = before[k] or {}
+            if back:
+                state["posted"][k] = {**{f: v for f, v in was.items() if f != "off"}, "back": True}
+                continue
+            times = was.get("times", 1) if was and was.get("season", season) == season else 0
+            state["posted"][k] = {"at": now.isoformat(), "season": season, "times": times + 1, "kind": kind}
         _save_json(ALERTS_FILE, state)
         try:
             post["id"] = str(board._call("POST", f"/channels/{post['channel']}/messages", body)["id"])
@@ -166,8 +216,6 @@ def _announce(state: dict, listed: dict, blocks: dict, logos: dict, now: datetim
             _save_json(ALERTS_FILE, state)
             raise
         post["hash"] = board._hash(body)
-        for old in state["posts"]:      # the next pass edits or deletes these
-            old["keys"] = [k for k in old["keys"] if k not in mine]
         state["posts"].append(post)
         _save_json(ALERTS_FILE, state)
 
@@ -182,12 +230,11 @@ def tick() -> None:
                                  "waiting": {}, "posted": {}, "posts": []})
         return
     was = board._hash(state)
-    _notice(state, listed, now)
+    _notice(state, listed, data[3], now)
     if board._hash(state) != was:
         _save_json(ALERTS_FILE, state)
-    logos = board.saved_logos()
-    _announce(state, listed, data[0], logos, now)
-    _keep_up(state, listed, data[0], logos, now)
+    _announce(state, listed, data[0], data[3], now)
+    _keep_up(state, listed, data[0], now)
 
 
 _next_try = 0.0

@@ -184,7 +184,11 @@ The live Discord board's state (`routers/tradeblock_board.py`): `{channel, date,
 
 ## tradeblock-alerts.json
 
-The 24-hour big-name posts (`routers/tradeblock_alerts.py`), keyed `TEAM:slug`: `{seen: {key: stance}, waiting: {key: {at, kind}}, posted: {key: {at, stance}}, posts: [{id, channel, team, keys, kind, at, hash}]}`. `seen` is everyone listed on the last pass, `posted` who was announced in the last week, `posts` what is up now.
+The 24-hour big-name posts (`routers/tradeblock_alerts.py`), keyed `TEAM:slug`: `{seen: {key: stance}, waiting: {key: {at, kind}}, posted: {key: {at, season, times, kind, off?, back?}}, posts: [{id, channel, team, keys, kind, at, hash}]}`. `seen` is everyone listed on the last pass, `posted` when each was last announced and how many times that season (`off`: when he came off while his post was up; `back`: that post has already come back once), `posts` what is up now.
+
+## tradeblock-howto.json
+
+The pinned how-to in the Discord tradeblock channel (`routers/tradeblock_howto.py`): `{channel, id, hash, pinned, pin_tried}`. `id` is null only while the first post is being sent.
 
 ## tradeblock-nudges.json
 

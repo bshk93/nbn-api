@@ -18,7 +18,7 @@ MODULES = [
     "test_season_start_rules", "test_restructure_picks", "test_poext", "test_extend_and_trade",
     "test_poext_notify", "test_contract_shorthand", "test_rulebook_coverage",
     "test_themes", "test_roster_log_relay", "test_minimum_contract_trade_exception",
-    "test_minimum_contract_raises", "test_tradeblock_board", "test_tradeblock_alerts", "test_tradeblock_nudge",
+    "test_minimum_contract_raises", "test_tradeblock_board", "test_tradeblock_alerts", "test_tradeblock_howto", "test_tradeblock_nudge",
     "test_roster_move_notify", "test_waivers", "test_picks_undo", "test_save_locks", "test_one_year_min_cap_hit_consistency",
     "test_inbox", "test_inbox_wiring", "test_discord_lineups", "test_discord_commands", "test_schedule",
     "test_stream_sim", "test_coaching_settings", "test_coaching_history",
