@@ -26,7 +26,8 @@ DEN/IND"), `slot` for a draft-night "#14" (with the `orig` that slot was),
 
 `GET /api/pick-history` is public. With `year`, `round` and `orig` it also
 merges that pick's structured ledger moves (2026-02-06 on), so one call is
-the pick's whole chain. Each move carries `trade_text`, its trade's post. `PUT` replaces the file (admin): the backfill is
+the pick's whole chain. Each move carries `trade_text`, its trade's post (or,
+for a trade entered without one, a summary of its transfers). `PUT` replaces the file (admin): the backfill is
 regenerated whole, never edited a move at a time.
 """
 from __future__ import annotations
@@ -39,7 +40,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from .auth import require_admin
-from .constants import PICK_HISTORY_FILE, TRANSACTIONS_FILE, VALID_TEAMS
+from .constants import PICK_HISTORY_FILE, PLAYER_BIOS_FILE, TRANSACTIONS_FILE, VALID_TEAMS
+from .names import player_name
 from .storage import _load_json_shared, _save_json, log_write
 
 router = APIRouter()
@@ -87,6 +89,30 @@ def _check_move(i: int, m: dict, trade_ids: set) -> None:
         bad("pick needs an orig, origs or a slot")
 
 
+def _asset_text(a: dict, bios: dict) -> str:
+    rnd = "2nd" if a.get("round") == 2 else "1st"
+    if a.get("type") == "player":
+        raw = (bios.get(a.get("slug")) or {}).get("name")
+        return player_name(raw) if raw else (a.get("slug") or "a player")
+    if a.get("type") == "swap":
+        return f"{a.get('year')} {a.get('orig')}/{a.get('swap_orig')} {rnd} swap"
+    if a.get("type") == "pick":
+        prot = f" (protected {a['protection']})" if a.get("protection") else ""
+        return f"{a.get('year')} {a.get('orig')} {rnd}{prot}"
+    return a.get("type") or "an asset"
+
+
+def _summary(t: dict, bios: dict) -> str:
+    """A trade with no post (entered as structured transfers only) described
+    from its transfers, in the posts' own "X receives: ..." shape."""
+    lines = []
+    for tr in (t.get("details") or {}).get("transfers") or []:
+        got = [_asset_text(a, bios) for a in tr.get("assets") or []]
+        if got:
+            lines.append(f"{tr.get('to_team')} receives: {', '.join(got)}")
+    return "\n".join(lines)
+
+
 @router.get("/api/pick-history")
 def get_pick_history(year: Optional[int] = None, round: Optional[int] = None,
                      orig: Optional[str] = None, trade: Optional[str] = None):
@@ -118,7 +144,17 @@ def get_pick_history(year: Optional[int] = None, round: Optional[int] = None,
         out.sort(key=lambda m: m.get("date") or "")
     # The trade's own post, so a page can show what was agreed without a
     # second fetch: most of these trades have no page of their own.
-    text = {t["id"]: (t.get("description") or "")[:600] for t in txns if t.get("type") == "trade"}
+    # A trade entered without a post gets one written from its transfers.
+    ids = {m.get("trade_id") for m in out}
+    bios = None
+    text = {}
+    for t in txns:
+        if t.get("type") == "trade" and t["id"] in ids:
+            d = (t.get("description") or "").strip()
+            if not d:
+                bios = bios if bios is not None else _load_json_shared(PLAYER_BIOS_FILE, {})
+                d = _summary(t, bios)
+            text[t["id"]] = d[:600]
     for m in out:
         m["trade_text"] = text.get(m.get("trade_id"))
     return {"updated_at": data.get("updated_at"), "moves": out}

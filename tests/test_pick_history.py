@@ -44,6 +44,7 @@ def main():
     tmp = Path(tempfile.mkdtemp())
     ph.PICK_HISTORY_FILE = tmp / "pick-history.json"
     ph.TRANSACTIONS_FILE = tmp / "transactions.json"
+    ph.PLAYER_BIOS_FILE = tmp / "player-bios.json"
     ph.TRANSACTIONS_FILE.write_text(json.dumps([
         {"id": "t-old", "type": "trade", "date": "2021-07-24", "description": "Trade 11: CHI receives: SAC 2nd", "details": {"teams": ["CHI", "MEM"]}},
         {"id": "t-new", "type": "trade", "date": "2026-06-21", "details": {"transfers": [
@@ -73,6 +74,7 @@ def main():
     check("ledger move has its trade", chain[-1]["trade_id"] == "t-new" and chain[-1]["to"] == "SAC")
     check("moves carry their trade's post", chain[0]["trade_text"] == "Trade 11: CHI receives: SAC 2nd" or chain[1]["trade_text"] == "Trade 11: CHI receives: SAC 2nd")
     check("a founding move has no post", any(m["trade_id"] is None and m["trade_text"] is None for m in chain))
+    check("a trade with no post gets a summary", chain[-1]["trade_text"] == "SAC receives: 2026 SAC 2nd")
 
     by_trade = ph.get_pick_history(year=None, round=None, orig=None, trade="t-old")["moves"]
     check("filter by trade, no ledger merge", len(by_trade) == 2 and all(m["source"] == "backfill" for m in by_trade))
