@@ -85,3 +85,13 @@ returns the whole chain: these moves plus the ledger's structured ones, in date 
   say which.
 - `PUT` replaces the whole file (admin). It is regenerated from the backfill work, not
   edited a move at a time.
+
+## Trade trees (`routers/trade_tree.py`)
+
+`GET /api/trade-tree/{txn_id}?team=DAL` follows everything DAL received in that trade:
+a player to his next move away from DAL (traded → what DAL got back, recursively;
+released, renounced, claimed or signed elsewhere → the end), a pick to its next move out
+of DAL or, if DAL drafted with it, the player. Picks come from the ledger and
+`pick-history.json` (including its `drafts` list, the only record of who was drafted with
+each pick before 2026), with the backfill's `confidence`. One side per tree; capped at
+depth 8 and 250 trades, and a trade already drawn is marked `repeat`.

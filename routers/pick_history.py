@@ -6,7 +6,7 @@ which pick. `pick-history.json` is that missing half, read off the posts,
 Discord and the draft results (the work is in ~/nbn-pick-backfill). It never
 rewrites a ledger entry: each move points at its trade by id.
 
-    {"updated_at", "updated_by", "moves": [move, ...]}
+    {"updated_at", "updated_by", "moves": [move, ...], "drafts": [draft, ...]}
 
 A move:
 
@@ -54,6 +54,10 @@ MAX_MOVES = 5000
 
 class PickHistoryBody(BaseModel):
     moves: list[dict]
+    # Who was drafted with each pick: [{year, round, slot, orig, team, player}].
+    # The draft order before 2026 lives only in the backfill (lottery draws and
+    # out-of-order picks), so trade trees read it from here.
+    drafts: list[dict] = []
 
 
 def _team_ok(t) -> bool:
@@ -169,8 +173,12 @@ def put_pick_history(body: PickHistoryBody, info: dict = Depends(require_admin))
     trade_ids = {t["id"] for t in _load_json_shared(TRANSACTIONS_FILE, []) if t.get("type") == "trade"}
     for i, m in enumerate(body.moves):
         _check_move(i, m, trade_ids)
+    for i, d in enumerate(body.drafts):
+        if not (isinstance(d.get("year"), int) and d.get("round") in (1, 2) and isinstance(d.get("slot"), int)
+                and d.get("orig") in VALID_TEAMS and d.get("team") in VALID_TEAMS and isinstance(d.get("player"), str)):
+            raise HTTPException(422, f"draft {i}: needs int year and slot, round 1 or 2, orig and team abbreviations, a player slug")
     data = {"updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "updated_by": info.get("name"), "moves": body.moves}
+            "updated_by": info.get("name"), "moves": body.moves, "drafts": body.drafts}
     with _lock:
         _save_json(PICK_HISTORY_FILE, data)
     log_write(info, f"pick history replaced — {len(body.moves)} moves")
