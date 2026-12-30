@@ -81,6 +81,9 @@ def main():
     check("titled by its summary", s["title"] == "" and s["text"].startswith("LAL receives: 2030 BOS 2nd"))
     check("a future pick is still held", s["got"][0]["outcome"]["how"] == "still held by LAL")
 
+    print("no team given")
+    check("the first team in the trade", tt.get_trade_tree("t1")["team"] == "BOS")
+
     print("refusals")
     for name, args in (("unknown trade", ("zz", "BOS")), ("team not in it", ("t1", "LAL")), ("bad team", ("t1", "XXX")), ("not a trade", ("r1", "BOS"))):
         try:

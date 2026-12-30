@@ -240,16 +240,30 @@ class _Tree:
         return out
 
 
+    def teams_of(self, txn_id: str) -> list:
+        t = self.txns[txn_id]
+        d = t.get("details") or {}
+        out = {x for tr in d.get("transfers") or [] for x in (tr.get("from_team"), tr.get("to_team")) if x} | set(d.get("teams") or [])
+        out |= {x for ms in self.pick_moves.values() for m in ms if m.get("trade_id") == txn_id for x in (m.get("from"), m.get("to")) if x}
+        return sorted(out)
+
+
 @router.get("/api/trade-tree/{txn_id}")
-def get_trade_tree(txn_id: str, team: str):
-    """What `team` turned this trade into, asset by asset."""
-    team = team.upper()
-    if team not in VALID_TEAMS:
-        raise HTTPException(400, f"Unknown team '{team}'.")
+def get_trade_tree(txn_id: str, team: Optional[str] = None):
+    """What `team` turned this trade into, asset by asset. No team: the first
+    team in the trade, alphabetically."""
     tree = _Tree()
     t = tree.txns.get(txn_id)
     if not t or t.get("type") != "trade":
         raise HTTPException(404, "Trade not found")
+    if not team:
+        teams = tree.teams_of(txn_id)
+        if not teams:
+            raise HTTPException(400, "No team is named in this trade.")
+        team = teams[0]
+    team = team.upper()
+    if team not in VALID_TEAMS:
+        raise HTTPException(400, f"Unknown team '{team}'.")
     root = tree.trade(txn_id, team, 0)
     if team not in root["teams"]:
         raise HTTPException(400, f"{team} isn't in this trade.")
