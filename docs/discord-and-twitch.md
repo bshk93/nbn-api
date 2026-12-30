@@ -185,7 +185,11 @@ id, with the trade as it stood that day, so later ratings never rewrite the card
 - **Discord shows counts, the site shows names** (decided 2026-12-28).
 - A Discord click redraws the card in its reply; a site vote edits the post
   (`discord_transport.edit`), using the message id saved on delivery.
-- **#roster-log's copy** has no votes, ratings or contracts. The relay drops the
+- **Team logos** (title, sides, buttons, bars) are the server's own emojis, read
+  from what the tradeblock board saved (`tradeblock_board.saved_logos`). A team
+  without one shows its abbreviation. The bars are emoji squares, not an image:
+  a chart image would have to be redrawn and refetched on every vote.
+- **#roster-log's copy** has no logos, votes, ratings or contracts. The relay drops the
   italic tail of each line, so anything the committee must enter (a pick's
   protection) belongs in the asset's name, never in `detail`.
 

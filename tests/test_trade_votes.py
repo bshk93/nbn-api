@@ -31,6 +31,8 @@ STORE, QUEUE = {}, []
 tv._load = lambda: STORE
 tv._save = lambda s: None
 tv.log_write = lambda *a: None
+LOGOS = {"BOS": "<:Celtics:11>", "UTA": "<a:jazz:22>"}
+tv.tradeblock_board.saved_logos = lambda: LOGOS
 tv.season_clock.current_season = lambda: "26-27"
 tv.load_ovr = lambda: {"irving-kyrie": [{"date": "x", "ovr": 80}, {"date": "y", "ovr": 86}]}
 tv.load_player_bios = lambda: {
@@ -53,7 +55,11 @@ ITEM = {"parties": ["BOS", "UTA"], "finalized": {"league_year": "26-27"}, "trade
 
 
 def field(message, name):
-    return next((f["value"] for f in message["embeds"][0]["fields"] if f["name"] == name), None)
+    return next((f["value"] for f in message["embeds"][0]["fields"] if f["name"].startswith(name)), None)
+
+
+def bar(logo, n, cells, pct):
+    return f"{logo} {'🟦' * cells}{'⬜' * (10 - cells)} **{n}** · {pct}%"
 
 
 def labels(message):
@@ -68,13 +74,24 @@ def click(did, choice, txn="t1"):
 print("the card")
 check("it posts", tv.post_trade(ITEM, 59, "t1") and len(QUEUE) == 1)
 msg = QUEUE[-1]["payload"]
-check("titled by number and teams", msg["embeds"][0]["title"] == "Trade 59 · BOS ⇄ UTA")
+check("titled by number and teams", msg["embeds"][0]["title"] == "Trade 59 · <:Celtics:11> BOS ⇄ <a:jazz:22> UTA")
 check("a player shows his rating and what is left on his deal",
-      field(msg, "BOS receives") == "Kyrie Irving (UTA) · *86 OVR · 1 yr · $57.2M*", field(msg, "BOS receives"))
+      field(msg, "<:Celtics:11> BOS receives") == "Kyrie Irving (UTA) · *86 OVR · 1 yr · $57.2M*", field(msg, "<:Celtics:11> BOS receives"))
 check("draft rights and picks read right",
-      field(msg, "UTA receives") == "Dennis Schroder (BOS) · *draft rights*\nSAS '31 1st (top-10 protected) (BOS)", field(msg, "UTA receives"))
-check("releases are listed", field(msg, "UTA releases") == "Kam Jones")
+      field(msg, "<a:jazz:22> UTA receives") == "Dennis Schroder (BOS) · *draft rights*\nSAS '31 1st (top-10 protected) (BOS)", field(msg, "<a:jazz:22> UTA receives"))
+check("releases are listed", field(msg, "<a:jazz:22> UTA releases") == "Kam Jones")
 check("a button per team, Even, and the link", labels(msg) == ["BOS", "UTA", "Even", "View trade"], labels(msg))
+check("the buttons carry the logos", [b.get("emoji") for b in msg["components"][0]["components"]] == [
+    {"name": "Celtics", "id": "11", "animated": False}, {"name": "jazz", "id": "22", "animated": True}, {"name": "⚖️"}, None])
+check("no votes yet: empty bars, no percent", "<:Celtics:11> " + "⬜" * 10 + " **0**\n" in field(msg, "Who won? · 0 votes"))
+check("bars show each share, and any vote fills a cell",
+      tv._bars({"BOS": 24, "UTA": 1, "even": 0}, LOGOS).split("\n") ==
+      [bar("<:Celtics:11>", 24, 10, 96), bar("<a:jazz:22>", 1, 1, 4), bar("⚖️", 0, 0, 0)])
+LOGOS.clear()
+bare = tv.card(STORE["t1"])
+check("without logos it falls back to the abbreviations", bare["embeds"][0]["title"] == "Trade 59 · BOS ⇄ UTA"
+      and field(bare, "Who won?").startswith("**BOS** ") and "emoji" not in bare["components"][0]["components"][0])
+LOGOS.update({"BOS": "<:Celtics:11>", "UTA": "<a:jazz:22>"})
 
 P = lambda slug: {"type": "player", "slug": slug}
 mixed = [{"type": "pick", "year": 2030, "round": 2}, P("none"), {"type": "pick", "year": 2027, "round": 2}, P("low"), P("top")]
@@ -91,11 +108,12 @@ check("one asset to a line, with its old team and protection, no votes, ratings 
 print("\nvoting from Discord")
 r = click("1", "BOS")
 check("a click redraws the card with the count (a trade's own team may vote)",
-      r["type"] == 7 and "BOS **1** · UTA **0** · Even **0**" in field(r["data"], "Who won?"))
+      r["type"] == 7 and bar("<:Celtics:11>", 1, 10, 100) in field(r["data"], "Who won? · 1 vote"))
 check("no names on Discord", "Ann" not in str(r["data"]))
 click("1", "BOS")
 r = click("1", "even")
-check("one vote per member, and it can change", "BOS **0** · UTA **0** · Even **1**" in field(r["data"], "Who won?"))
+check("one vote per member, and it can change", field(r["data"], "Who won? · 1 vote").startswith("\n".join(
+          [bar("<:Celtics:11>", 0, 0, 0), bar("<a:jazz:22>", 0, 0, 0), bar("⚖️", 1, 10, 100)])))
 r = click("9", "UTA")
 check("an unlinked account is told to /link, privately", "/link" in r["data"]["content"] and r["data"]["flags"] == 64)
 check("a made-up choice is refused", click("2", "LAL")["type"] == 4 and "Bob" not in STORE["t1"]["votes"])
@@ -106,7 +124,7 @@ QUEUE.clear()
 pub = tv.put_trade_vote("t1", tv.VoteBody(choice="UTA"), {"name": "Bob", "roles": []})
 check("same record, with names", pub["votes"] == {"Ann": "even", "Bob": "UTA"} and pub["counts"]["UTA"] == 1, pub)
 check("it edits the Discord post", len(QUEUE) == 1 and QUEUE[0]["edit"] == "m1"
-      and "UTA **1**" in field(QUEUE[0]["payload"], "Who won?"))
+      and bar("<a:jazz:22>", 1, 5, 50) in field(QUEUE[0]["payload"], "Who won?"))
 check("the list is public and holds no Discord ids", "message" not in tv.list_trade_votes()[0])
 
 print("\nafter seven days")

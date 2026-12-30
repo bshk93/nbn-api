@@ -258,6 +258,7 @@ def is_relayable(msg: dict, humans_only: bool) -> bool:
 
 
 _TRADE_SIDE = re.compile(r"^[A-Z]{3} (receives|releases)\b")
+_LOGO = re.compile(r"<a?:\w+:\d+> ?")       # a server emoji: the team logos on a trade card
 
 
 def _delink(value: str) -> str:
@@ -282,7 +283,7 @@ def _embed_text(embed: dict) -> str:
     Layout only: the headline is bold, blank lines go, and the italic note
     `build_embed` ends a description with moves below the contract.
     """
-    title = (embed.get("title") or "").strip()
+    title = _LOGO.sub("", embed.get("title") or "").strip()
     desc = (embed.get("description") or "").strip()
     note = ""
     m = re.search(r"(?:^|\n\n)(\*[^*].*\*)$", desc, re.S)
@@ -314,18 +315,19 @@ def _embed_text(embed: dict) -> str:
     # practice the overridden-checks warning on a forced transaction, which is
     # precisely the thing a log should not swallow.
     for f in embed.get("fields") or []:
+        name = _LOGO.sub("", f.get("name") or "")
         # "Who won?" is the league's vote on a trade, nothing to enter.
-        if f.get("name") in ("Player", "Team", "Teams", "Year by year", "Who won?"):
+        if name in ("Player", "Team", "Teams", "Year by year") or name.startswith("Who won?"):
             continue
         # A trade card (`trade_votes.card`): one asset to a line, to tick off.
         # The italic tail is the rating and contract, there for the voters.
-        if _TRADE_SIDE.match(f.get("name") or ""):
-            lines.append(f"**{f['name']}**")
+        if _TRADE_SIDE.match(name):
+            lines.append(f"**{name}**")
             lines += [re.sub(r" · \*[^*]*\*$", "", ln) for ln in (f.get("value") or "").split("\n")]
             continue
         val = _delink(f.get("value", ""))
         if val:
-            lines.append(f"{f.get('name', '')}: {val}".strip(": "))
+            lines.append(f"{name}: {val}".strip(": "))
 
     if note:
         lines.append(note)
