@@ -268,7 +268,8 @@ the player, the note, what the team wants and a link to its roster page, pings
 nobody, and is deleted after 24 hours, or as soon as none of its players is
 listed any more. Runs on the board's thread, after the board.
 
-- **10 minutes pass first**, so a misclick is never announced. Everyone a team
+- **A minute passes first** (`WAIT`), so a misclick undone at once is never
+  announced. A note typed later is edited in. Everyone a team
   lists in that time goes in one post.
 - **Once a week per player and team**, except listening then shopped, which
   replaces the first post.

@@ -9,8 +9,8 @@ Like the board it polls: `step()` runs on the board's thread once a minute and
 compares every block with what it last saw. Rules that must hold:
 
 - **Turning it on is silent.** With no state file it only notes who is listed.
-- **It waits `WAIT` first**, so a misclick or a half-typed note isn't
-  announced. Whoever else the team lists meanwhile goes in the same post.
+- **It waits `WAIT` first**, so a misclick undone at once isn't
+  announced; a note typed later is edited in. Whoever else the team lists meanwhile goes in the same post.
 - **Only a fresh change counts** (`changed_at` within `FRESH`). Otherwise a
   block or roster that failed to read for a minute would come back as a league
   full of new listings.
@@ -36,7 +36,7 @@ from .storage import _load_json, _save_json
 ALERTS_FILE = DATA_DIR / "tradeblock-alerts.json"
 
 MIN_OVR = 81
-WAIT = timedelta(minutes=10)
+WAIT = timedelta(minutes=1)
 UP_FOR = timedelta(hours=24)
 REPEAT = timedelta(days=7)
 FRESH = timedelta(hours=24)
