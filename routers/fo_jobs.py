@@ -37,6 +37,11 @@ RATINGS_DAYS = 14
 STRIKE_DAYS = (7, 14, 21)        # § 2.1: strikes 1, 2 and 3 weeks after a team drops under the minimum
 STRIKE_WARN_DAYS = 2
 SNAPSHOT_AT = "T23:40:00Z"       # nbn-cap-history.timer
+# Clocks the league office moved: (team, day it dropped under) -> day the clock
+# starts. Keyed by both, so a later shortfall isn't touched.
+CLOCK_STARTS = {
+    ("NOP", "2026-12-20"): "2026-12-26",   # signed Doug McDermott on the 26th; voided, he had retired
+}
 # The ledger types that can take a player off a roster.
 _REMOVES = {"release", "trade", "void_player", "option", "renounce", "offer_sheet_decision"}
 
@@ -217,6 +222,7 @@ def roster_minimum() -> None:
         if ledger is None:
             ledger = _load_json(TRANSACTIONS_FILE, [])     # not the shared cache: that would keep it in memory
         since = short_since(team, read_history(team), ledger, today)
+        since = date.fromisoformat(CLOCK_STARTS.get((team, since.isoformat()), since.isoformat()))
         strike = next_strike(since, today)
         soon = strike is not None and (strike - today).days <= STRIKE_WARN_DAYS
         sig, last = f"{n}|{strike}|{soon}", told.get(team)

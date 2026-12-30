@@ -401,6 +401,11 @@ for i in range(30):
         heard.append(i)
         clear()
 check("told at once, 2 days before each strike, on the date, then weekly", heard == [0, 5, 7, 12, 14, 19, 21, 28], heard)
+fo_jobs.CLOCK_STARTS = {("SAS", "2026-12-27"): "2026-12-30"}
+DAY["d"] = date(2026, 12, 31)
+fo_jobs.roster_minimum()
+check("a moved clock moves the strike date", "Wed Jan 6" in fo._pending()[0][1]["msg"]["body"])
+clear()
 SIZE["n"] = 14
 fo_jobs.roster_minimum()
 check("fixed: silent and forgotten", not fo._pending() and not fo.with_state(lambda s: s["roster_min"]))

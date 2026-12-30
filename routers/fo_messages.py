@@ -140,7 +140,7 @@ def roster_minimum(team: str, players: int, need: int, since: str, strike: Optio
             if strike else " as soon as you can.")
     return msg(f"You're under the {need}-player minimum",
                f"You have {players} player{_s(players)} and need {need}. Two-way players don't count. "
-               f"You've been short since {day(since)}.\n\n{fix}\n\nThe rule is § 2.1 of the rulebook.",
+               f"Your clock started {day(since)}.\n\n{fix}\n\nThe rule is § 2.1 of the rulebook.",
                "/free-agency/", "Open free agency")
 
 
