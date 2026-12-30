@@ -1909,15 +1909,18 @@ async def interactions(request: Request):
                     "data": {"content": "Something went wrong.", "flags": EPHEMERAL}}
     if itype == MESSAGE_COMPONENT:
         # Front office channel buttons (routers/fo_buttons.py), "Who won?" on a
-        # #transactions trade (routers/trade_votes.py), else the TRC vote
+        # #transactions trade (routers/trade_votes.py), the tradeblock board's
+        # team dropdowns (routers/tradeblock_board.py), else the TRC vote
         # buttons on trc-alerts posts (routers/trc_discord.py).
-        from . import fo_buttons, trade_votes, trc_discord
+        from . import fo_buttons, trade_votes, tradeblock_board, trc_discord
         try:
             custom_id = str((payload.get("data") or {}).get("custom_id", ""))
             if custom_id.startswith("fo:"):
                 return fo_buttons.handle(payload)
             if custom_id.startswith(trade_votes.PREFIX + ":"):
                 return trade_votes.handle_component(payload)
+            if custom_id.startswith(tradeblock_board.PREFIX + ":"):
+                return tradeblock_board.handle_component(payload)
             return trc_discord.handle_component(payload)
         except Exception:
             logger.exception("discord component failed")

@@ -447,44 +447,9 @@ def picks_response(team: str) -> dict:
                    "footer": {"text": "Includes every pick the team holds any part of"}})
 
 
-_MOTIVE = {"buying": "Buying", "retooling": "Retooling", "selling": "Selling",
-           "take_on": "can take on salary", "shed": "looking to shed salary"}
-
-
 def block_response(team: str) -> dict:
-    from .roster_picks import get_trading_block
-    blk = get_trading_block().get(team) or {}
-    out = []
-    mot = blk.get("motive") or {}
-    if mot:
-        bits = [_MOTIVE.get(mot.get("direction"), ""), _MOTIVE.get(mot.get("salary"), "")]
-        if mot.get("wants_positions"):
-            bits.append("wants " + "/".join(mot["wants_positions"]))
-        if mot.get("wants_assets"):
-            bits.append("wants " + ", ".join(x.replace("_", " ") for x in mot["wants_assets"]))
-        line = " · ".join(b for b in bits if b)
-        if mot.get("note"):
-            line += f"\n*{mot['note']}*"
-        if line:
-            out.append(line)
-    players = blk.get("players") or []
-    if players:
-        rows = []
-        for p in players:
-            stance = "🔥 shopping" if p.get("stance") == "shopping" else "listening"
-            note = f" — {p['notes']}" if p.get("notes") else ""
-            rows.append(f"{p['player']} · {stance}{note}")
-        out.append("**Players**\n" + "\n".join(rows))
-    picks = blk.get("picks") or []
-    if picks:
-        rows = [f"{p['year']} {p['round']} ({p.get('team', team)})"
-                + (" · 🔥 shopping" if p.get("stance") == "shopping" else "")
-                + (f" — {p['notes']}" if p.get("notes") else "") for p in picks]
-        out.append("**Picks**\n" + "\n".join(rows))
-    if not players and not picks:
-        out.append("Nothing listed.")
-    return _reply({"title": f"{TEAM_NAMES[team]} — trading block", "color": _color(team),
-                   "url": f"{SITE}/trade/", "description": "\n\n".join(out)[:4090]})
+    from .tradeblock_board import team_card
+    return _reply(team_card(team))
 
 
 def _trade_line(desc: str) -> str:
