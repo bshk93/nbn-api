@@ -18,14 +18,19 @@ A Discord click redraws the card in its own reply. A site vote edits the post
 through `discord_transport.edit`, which needs the message id: it is saved when
 the post is delivered, and again from any click, in case a restart lost it.
 
-#roster-log copies the card (`roster_log_relay`) without the votes, ratings or
-contracts: it keeps the fields named "XXX receives" / "XXX releases" and drops
-the italic part of each line. So anything the committee must enter (a pick's
-protection, the team it came from) goes in the plain part, never in `detail`.
+Team logos are the server's own emojis, as the tradeblock board last found them;
+a team without one shows as its abbreviation.
+
+#roster-log copies the card (`roster_log_relay`) without the logos, votes,
+ratings or contracts: it keeps the fields named "XXX receives" / "XXX releases"
+and drops the italic part of each line. So anything the committee must enter (a
+pick's protection, the team it came from) goes in the plain part, never in
+`detail`.
 """
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -36,7 +41,7 @@ from pydantic import BaseModel
 import season_clock
 
 from . import discord_transport as transport
-from . import trc_notify
+from . import tradeblock_board, trc_notify
 from .auth import get_token_info
 from .constants import DATA_DIR
 from .discord_notify import SITE, TYPE_COLORS, _contract_str
@@ -52,6 +57,7 @@ VOTE_DAYS = 7
 EVEN = "even"
 PREFIX = "trade_won"            # custom_id: trade_won:{choice}:{txn_id}
 UPDATE_MESSAGE = 7
+BAR_CELLS = 10
 FIELD_LIMIT = 1024              # Discord's ceiling on one embed field
 
 _lock = threading.Lock()
@@ -153,26 +159,49 @@ def _fields(name: str, lines: list[str]) -> list[dict]:
             for i, c in enumerate(chunks)]
 
 
+def _bars(counts: dict[str, int], logos: dict[str, str]) -> str:
+    """One line per choice: logo, bar, votes and share. Any vote fills a cell."""
+    total = sum(counts.values())
+    lines = []
+    for c, n in counts.items():
+        filled = max(1, round(BAR_CELLS * n / total)) if n else 0
+        mark = "⚖️" if c == EVEN else logos.get(c) or f"**{c}**"
+        lines.append(f"{mark} {'🟦' * filled}{'⬜' * (BAR_CELLS - filled)} **{n}**"
+                     + (f" · {round(100 * n / total)}%" if total else ""))
+    return "\n".join(lines)
+
+
+def _button_emoji(choice: str, logos: dict[str, str]) -> dict:
+    """A button takes its emoji as an object, not as the text tag."""
+    if choice == EVEN:
+        return {"emoji": {"name": "⚖️"}}
+    m = re.fullmatch(r"<(a?):(\w+):(\d+)>", logos.get(choice) or "")
+    return {"emoji": {"name": m[2], "id": m[3], "animated": bool(m[1])}} if m else {}
+
+
 def card(rec: dict) -> dict:
     """The whole message: embed and buttons. Buttons go once voting closes."""
+    logos = tradeblock_board.saved_logos()
+    named = {t: f"{logos[t]} {t}" if logos.get(t) else t for t in _teams(rec)}
     fields = []
     for s in rec["sides"]:
-        fields += _fields(f"{s['team']} receives", [
+        fields += _fields(f"{named[s['team']]} receives", [
             f"{a['name']} ({a['from']})" + (f" · *{a['detail']}*" if a.get("detail") else "") for a in s["receives"]])
     for s in rec["sides"]:
-        fields += _fields(f"{s['team']} releases", [a["name"] for a in s["releases"]])
-    counts = " · ".join(f"{'Even' if c == EVEN else c} **{n}**" for c, n in _counts(rec).items())
+        fields += _fields(f"{named[s['team']]} releases", [a["name"] for a in s["releases"]])
+    counts = _counts(rec)
+    total = sum(counts.values())
     open_ = is_open(rec)
-    fields.append({"name": "Who won?", "inline": False,
-                   "value": f"{counts}\n" + (f"Voting ends <t:{int(_closes(rec).timestamp())}:D>"
-                                             if open_ else "Voting has closed")})
-    buttons = [{"type": 2, "style": 2, "label": "Even" if c == EVEN else c,
+    fields.append({"name": f"Who won? · {total} vote{'' if total == 1 else 's'}", "inline": False,
+                   "value": f"{_bars(counts, logos)}\n" + (
+                       f"Voting ends <t:{int(_closes(rec).timestamp())}:D>" if open_ else "Voting has closed")})
+    buttons = [{"type": 2, "style": 2, "label": "Even" if c == EVEN else c, **_button_emoji(c, logos),
                 "custom_id": f"{PREFIX}:{c}:{rec['txn_id']}"}
                for c in [*_teams(rec), EVEN]] if open_ else []
     url = f"{SITE}/trades/?id={rec['txn_id']}"
     buttons.append({"type": 2, "style": 5, "label": "View trade", "url": url})
     return {
-        "embeds": [{"title": f"Trade {rec['number']} · {' ⇄ '.join(_teams(rec))}",
+        "embeds": [{"title": f"Trade {rec['number']} · {' ⇄ '.join(named.values())}",
                     "color": TYPE_COLORS["trade"], "url": url, "fields": fields}],
         # Five buttons to a row is Discord's limit; a five-team trade needs two.
         "components": [{"type": 1, "components": buttons[i:i + 5]} for i in range(0, len(buttons), 5)],

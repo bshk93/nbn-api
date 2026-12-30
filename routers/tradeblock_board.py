@@ -332,6 +332,11 @@ def _emojis(state: dict, today: str) -> dict[str, str]:
     return state.get("emojis") or {}
 
 
+def saved_logos() -> dict[str, str]:
+    """{team: "<:name:id>"} as the board last saw them, without asking Discord."""
+    return _load_json(BOARD_FILE, {}).get("emojis") or {}
+
+
 # ── Keeping Discord in step ───────────────────────────────────────────────────
 
 def _hash(body: dict) -> str:

@@ -94,7 +94,7 @@ def _capture(msg):
     if msg["channel"] == "trades-chan":
         e = msg["payload"]["embeds"][0]
         TRADE_POSTS.append("\n".join([e["title"], *(f"{f['name']}: {f['value']}" for f in e["fields"]
-                                                    if f["name"] != "Who won?")]))
+                                                    if not f["name"].startswith("Who won?"))]))
     else:
         ALERTS.append((msg["channel"], msg["payload"]["embeds"][0]))
 
@@ -104,6 +104,7 @@ tr.trc_notify.DISCORD_TRADES_CHANNEL = "trades-chan"
 VOTES = {}
 tr.trade_votes._load = lambda: VOTES
 tr.trade_votes._save = lambda s: None
+tr.trade_votes.tradeblock_board.saved_logos = lambda: {}
 tr.trade_votes.load_ovr = lambda: {}
 tr.trade_votes.load_player_bios = lambda: {"player-a": {"name": "ALPHA, ANDY"}, "player-b": {"name": "BRAVO, BEN"}}
 tr.trc_notify.load_player_bios = lambda: {"player-a": {"name": "ALPHA, ANDY"}, "player-b": {"name": "BRAVO, BEN"}}
