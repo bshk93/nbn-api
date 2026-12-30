@@ -66,9 +66,19 @@ def labels(message):
     return [b["label"] for row in message["components"] for b in row["components"]]
 
 
-def click(did, choice, txn="t1"):
-    return tv.handle_component({"member": {"user": {"id": did}}, "message": {"id": "m1", "channel_id": "trades"},
-                                "data": {"custom_id": f"trade_won:{choice}:{txn}"}})
+def click(did, choice, txn="t1", private=False):
+    return tv.handle_component({"member": {"user": {"id": did}},
+                                "message": {"id": "private9" if private else "m1", "channel_id": "trades"},
+                                "data": {"custom_id": f"trade_won:{choice}:{txn}{':me' if private else ''}"}})
+
+
+def edited():
+    """The card as the last queued edit leaves it."""
+    return QUEUE[-1]["payload"] if QUEUE and QUEUE[-1].get("edit") == "m1" else None
+
+
+def locked(reply):
+    return [b["label"] for row in reply["data"]["components"] for b in row["components"] if b.get("disabled")]
 
 
 print("the card")
@@ -76,17 +86,17 @@ check("it posts", tv.post_trade(ITEM, 59, "t1") and len(QUEUE) == 1)
 msg = QUEUE[-1]["payload"]
 check("titled by number and teams", msg["embeds"][0]["title"] == "Trade 59 · <:Celtics:11> BOS ⇄ <a:jazz:22> UTA")
 check("a player shows his rating and what is left on his deal",
-      field(msg, "<:Celtics:11> BOS receives") == "Kyrie Irving · *86 OVR · 1 yr · $57.2M*", field(msg, "<:Celtics:11> BOS receives"))
+      field(msg, "<:Celtics:11> BOS receives") == "**Kyrie Irving** · *86 OVR · 1 yr · $57.2M*", field(msg, "<:Celtics:11> BOS receives"))
 check("draft rights and picks read right",
-      field(msg, "<a:jazz:22> UTA receives") == "Dennis Schroder · *draft rights*\nSAS '31 1st (top-10 protected)", field(msg, "<a:jazz:22> UTA receives"))
+      field(msg, "<a:jazz:22> UTA receives") == "**Dennis Schroder** · *draft rights*\nSAS '31 1st (top-10 protected)", field(msg, "<a:jazz:22> UTA receives"))
 three = tv.card({**STORE["t1"], "sides": [*STORE["t1"]["sides"], {"team": "LAL", "receives": [], "releases": []}]})
 check("with three teams each asset names the team it came from",
-      field(three, "<:Celtics:11> BOS receives") == "Kyrie Irving (UTA) · *86 OVR · 1 yr · $57.2M*"
+      field(three, "<:Celtics:11> BOS receives") == "**Kyrie Irving** (UTA) · *86 OVR · 1 yr · $57.2M*"
       and field(three, "<a:jazz:22> UTA receives").endswith("SAS '31 1st (top-10 protected) (BOS)"))
-check("releases are listed", field(msg, "<a:jazz:22> UTA releases") == "Kam Jones")
-check("a button per team, Even, and the link", labels(msg) == ["BOS", "UTA", "Even", "View trade"], labels(msg))
+check("releases are listed", field(msg, "<a:jazz:22> UTA releases") == "**Kam Jones**")
+check("a button per team, Even, and the link", labels(msg) == ["BOS", "UTA", "Even", "My vote", "View trade"], labels(msg))
 check("the buttons carry the logos", [b.get("emoji") for b in msg["components"][0]["components"]] == [
-    {"name": "Celtics", "id": "11", "animated": False}, {"name": "jazz", "id": "22", "animated": True}, {"name": "⚖️"}, None])
+    {"name": "Celtics", "id": "11", "animated": False}, {"name": "jazz", "id": "22", "animated": True}, {"name": "⚖️"}, None, None])
 check("no votes yet: empty bars, no percent", "<:Celtics:11> " + "⬜" * 10 + " **0**\n" in field(msg, "Who won? · 0 votes"))
 check("bars show each share, and any vote fills a cell",
       tv._bars({"BOS": 24, "UTA": 1, "even": 0}, LOGOS).split("\n") ==
@@ -104,24 +114,37 @@ check("players by rating, best first, then picks by year",
       [a.get("slug") or a["year"] for a in order] == ["top", "low", "none", 2027, 2030], order)
 
 print("\n#roster-log's copy")
-check("one asset to a line, with its protection, no votes, ratings or contracts",
+check("one asset to a line, with its protection, no bold names, votes, ratings or contracts",
       rl._embed_text(msg["embeds"][0]) ==
       "**Trade 59 · BOS ⇄ UTA**\n**BOS receives**\nKyrie Irving\n**UTA receives**\nDennis Schroder\n"
       "SAS '31 1st (top-10 protected)\n**UTA releases**\nKam Jones", rl._embed_text(msg["embeds"][0]))
 
 print("\nvoting from Discord")
 r = click("1", "BOS")
-check("a click redraws the card with the count (a trade's own team may vote)",
-      r["type"] == 7 and bar("<:Celtics:11>", 1, 10, 100) in field(r["data"], "Who won? · 1 vote"))
-check("no names on Discord", "Ann" not in str(r["data"]))
+check("a click edits the card with the count (a trade's own team may vote)",
+      bar("<:Celtics:11>", 1, 10, 100) in field(edited(), "Who won? · 1 vote"))
+check("and answers privately with the vote", r["type"] == 4 and r["data"]["flags"] == 64
+      and r["data"]["content"].startswith("You voted <:Celtics:11> **BOS** on Trade 59. You can change it until <t:"), r)
+check("the pick is locked, the others can be switched to",
+      locked(r) == ["BOS"] and labels(r["data"]) == ["BOS", "UTA", "Even"], r)
+check("no names on Discord", "Ann" not in str(edited()) + str(r))
+n = len(QUEUE)
+r = click("1", "mine")
+check("My vote shows it and changes nothing", locked(r) == ["BOS"] and r["type"] == 4 and len(QUEUE) == n
+      and STORE["t1"]["votes"]["Ann"]["choice"] == "BOS")
+r = click("2", "mine")
+check("My vote before voting asks, with nothing locked", "haven't voted" in r["data"]["content"]
+      and locked(r) == [] and "Bob" not in STORE["t1"]["votes"])
 click("1", "BOS")
-r = click("1", "even")
-check("one vote per member, and it can change", field(r["data"], "Who won? · 1 vote").startswith("\n".join(
+r = click("1", "even", private=True)
+check("switching on the private reply updates it in place", r["type"] == 7 and locked(r) == ["Even"]
+      and "from <:Celtics:11> **BOS** to ⚖️ **Even**" in r["data"]["content"], r)
+check("one vote per member, and it can change", field(edited(), "Who won? · 1 vote").startswith("\n".join(
           [bar("<:Celtics:11>", 0, 0, 0), bar("<a:jazz:22>", 0, 0, 0), bar("⚖️", 1, 10, 100)])))
 r = click("9", "UTA")
 check("an unlinked account is told to /link, privately", "/link" in r["data"]["content"] and r["data"]["flags"] == 64)
 check("a made-up choice is refused", click("2", "LAL")["type"] == 4 and "Bob" not in STORE["t1"]["votes"])
-check("the click taught us the message id", STORE["t1"]["message"] == {"id": "m1", "channel": "trades"})
+check("a click on the card teaches us its message id, one on the private reply doesn't", STORE["t1"]["message"] == {"id": "m1", "channel": "trades"})
 
 print("\nvoting on the site")
 QUEUE.clear()
@@ -142,7 +165,10 @@ check("a trade posted under the 7-day limit gets the 30 days too",
 STORE["t1"]["opened_at"] = opened(days=30, minutes=1)
 r = click("1", "UTA")
 check("a click takes the vote buttons off and counts nothing",
-      labels(r["data"]) == ["View trade"] and STORE["t1"]["votes"]["Ann"]["choice"] == "even")
+      labels(edited()) == ["View trade"] and STORE["t1"]["votes"]["Ann"]["choice"] == "even")
+check("and says privately that it's over, with the vote as it stands", r["data"]["components"] == []
+      and r["data"]["content"] == "You voted ⚖️ **Even** on Trade 59. Voting has closed.", r)
+check("an old My vote button still answers", click("1", "mine")["data"] == r["data"])
 try:
     tv.put_trade_vote("t1", tv.VoteBody(choice="BOS"), {"name": "Bob", "roles": []})
     check("the site refuses too", False)
@@ -154,7 +180,7 @@ big = tv._fields("BOS receives", ["x" * 100] * 25)
 check("a long side splits under Discord's field limit", len(big) == 3 and all(len(f["value"]) <= 1024 for f in big))
 five = {**STORE["t1"], "opened_at": opened(days=1),
         "sides": [{"team": t, "receives": [], "releases": []} for t in ("BOS", "UTA", "LAL", "MIA", "SAS")]}
-check("five teams wrap to a second row", [len(row["components"]) for row in tv.card(five)["components"]] == [5, 2])
+check("five teams wrap to a second row", [len(row["components"]) for row in tv.card(five)["components"]] == [5, 3])
 
 print("\ndelivery")
 calls, got = [], []

@@ -175,21 +175,26 @@ nearly every `#fa-news` signing still *render*, they just don't notify twice.
 ## Trade votes (`routers/trade_votes.py`)
 
 A finalized trade posts to `#transactions` as a card: each asset on its own
-line with its rating and what is left on its deal (and, with three or more teams,
-the team it came from), a "Who won?" count, and a button per team plus Even. Votes live in `trade-ballots.json`, keyed by ledger
+line (players in bold) with its rating and what is left on its deal (and, with three or more teams,
+the team it came from), a "Who won?" count, and buttons: one per team, Even, and My vote. Votes live in `trade-ballots.json`, keyed by ledger
 id, with the trade as it stood that day, so later ratings never rewrite the card.
 
 - **One vote per member**, by linked Discord account or on `nbn.today/trades/`,
   into the same record. Any member may vote, the trade's own teams included.
   Voting closes 30 days after the trade (`VOTE_DAYS`, counted from `opened_at`).
 - **Discord shows counts, the site shows names** (decided 2026-12-28).
-- A Discord click redraws the card in its reply; a site vote edits the post
-  (`discord_transport.edit`), using the message id saved on delivery.
+- **Your own vote shows in a private reply.** Everyone sees the same card, so it
+  can't mark your pick. Voting on it, or clicking My vote (which changes
+  nothing), answers with a message only you see: your pick locked in green, the
+  other choices to switch to.
+- Every vote then edits the post (`discord_transport.edit`), using the message id
+  saved on delivery or from a click on the card. Never save the id from a click
+  on the private reply: later edits would miss the card.
 - **Team logos** (title, sides, buttons, bars) are the server's own emojis, read
   from what the tradeblock board saved (`tradeblock_board.saved_logos`). A team
   without one shows its abbreviation. The bars are emoji squares, not an image:
   a chart image would have to be redrawn and refetched on every vote.
-- **#roster-log's copy** has no logos, votes, ratings or contracts. The relay drops the
+- **#roster-log's copy** has no logos, bold names, votes, ratings or contracts. The relay drops the
   italic tail of each line, so anything the committee must enter (a pick's
   protection) belongs in the asset's name, never in `detail`.
 
