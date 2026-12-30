@@ -263,16 +263,19 @@ bot needs View Channel, Send Messages and Embed Links there. Pinned by
 ### Big names (`routers/tradeblock_alerts.py`)
 
 A separate post in the same channel when a player rated 81 or better
-(`MIN_OVR`) is newly listed, or goes from listening to being shopped. It has
-the player, the note, what the team wants and a link to its roster page, pings
-nobody, and is deleted after 24 hours, or as soon as none of its players is
-listed any more. Runs on the board's thread, after the board.
+(`MIN_OVR`) is newly listed, or goes from listening to being shopped. Each
+player gets a card like the #fa-news ones (`fa_notify.news_card`: headshot,
+position, age, OVR) with the stance, note, team's plan and salary, and one
+button opens the team's roster page. It pings nobody, and is deleted after 24
+hours, or as soon as none of its players is listed any more. Runs on the
+board's thread, after the board.
 
 - **A minute passes first** (`WAIT`), so a misclick undone at once is never
-  announced. A note typed later is edited in. Everyone a team
-  lists in that time goes in one post.
-- **Once a week per player and team**, except listening then shopped, which
-  replaces the first post.
+  announced. A note typed later is edited in. Everyone a team lists in that
+  time goes in one post.
+- **Once in 7 days and 3 times a season** per player and team (`REPEAT`,
+  `PER_SEASON`), so relisting can't be used to bump him. Going from listening
+  to shopped counts too; inside the 7 days it only edits the post that is up.
 - **Only a change under a day old counts** (`changed_at`), so a data file that
   fails to read for a minute can't announce the whole league again. The first
   run posts nothing.

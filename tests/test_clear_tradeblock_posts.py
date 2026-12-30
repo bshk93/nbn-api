@@ -67,7 +67,7 @@ BLOCKS = {t: rp._normalize_team_block(b) for t, b in {
 MSGS = [msg(1, "Fox - old note", day="2026-10-01"), msg(2, "Fox - new note\nZubac\nLaVine\nAlex Sarr?"),
         msg(3, "Wizards block:\nCJ McCollum", who="Guest", uid="9"), msg(4, "Alex Sarr", who="Nobody", uid="8"),
         msg(5, bot=True, embeds=[{"title": "Tradeblock · East"}]), msg(6, bot=True, embeds=[{"title": "x"}]), msg(9, bot=True, embeds=[{"title": "Tradeblock"}]),
-        msg(10, bot=True, embeds=[{"title": "🚨 New on the block"}]),
+        msg(10, bot=True, embeds=[{"title": "Joel Embiid is on the block"}]),
         msg(7, "rules", pinned=True), msg(8, bot=True, embeds=[{"title": "DAL block update"}])]
 plan = cp.build_plan(MSGS, {"6"}, BLOCKS, ROSTERS, EVERYONE, {"1": {"DAL"}})
 adds = {a["slug"]: a for a in plan["add"]}
