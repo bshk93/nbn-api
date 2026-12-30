@@ -61,8 +61,13 @@ tp.DISCORD_BOT_TOKEN = "test-token"
 fn.DISCORD_PDC_CHANNEL = "pdc-chan"
 fn.DISCORD_FA_NEWS_CHANNEL = "news-chan"
 
-BIOS = {"curry-stephen": {"name": "CURRY, STEPHEN"}}
+# The team and salary are here to prove the public card leaves them out.
+BIOS = {"curry-stephen": {
+    "name": "CURRY, STEPHEN", "dob": "1988-03-14", "photo_url": "https://x.test/c.jpg",
+    "secondary_pos": "SG", "draft_team": "GSW", "salaries": {"25-26": "$59,606,817"},
+    "position": {"primary": "PG", "secondary": "SG", "team": "GSW"}}}
 fn.load_player_bios = lambda: BIOS
+fn.ovr_shared = lambda: {"curry-stephen": [{"date": "2026-10-01", "ovr": 91}]}
 
 
 def reset():
@@ -76,7 +81,18 @@ def pdc() -> list[dict]:
 
 
 def news() -> list[str]:
-    return [p["content"] for c, p in SENT if c == "news-chan"]
+    """Every string in each public payload, so a leak check covers the whole card."""
+    def strings(v):
+        if isinstance(v, dict):
+            v = list(v.values())
+        if isinstance(v, list):
+            return [s for x in v for s in strings(x)]
+        return [v] if isinstance(v, str) else []
+    return ["\n".join(strings(p)) for c, p in SENT if c == "news-chan"]
+
+
+def news_cards() -> list[dict]:
+    return [p["embeds"][0] for c, p in SENT if c == "news-chan"]
 
 
 def field(embed: dict, name: str) -> str:
@@ -141,6 +157,28 @@ check("the closing post says no further offers are accepted",
 check("...and claims no outcome",
       not any(w in public[1] for w in ("signs", "wins", "awarded")), public[1])
 
+start, closed = news_cards()
+check("the clock posts are cards: player in the title, linked to the player page",
+      start["title"] == "🕐 Stephen Curry: FFA clock started"
+      and start["url"].endswith("/players/?p=curry-stephen"), start)
+check("...the deadline in its own field", "<t:" in field(start, "Offers close"), start)
+check("...the headshot from our cache, not the scraped URL",
+      start["thumbnail"]["url"].endswith("/api/players/curry-stephen/headshot"), start)
+check("...and position, age and OVR in the footer",
+      re.fullmatch(r"PG/SG · \d+ years old · 91 OVR", start["footer"]["text"]), start["footer"])
+check("a closed window is a different colour from an open one",
+      start["color"] != closed["color"])
+
+_ovr, fn.ovr_shared = fn.ovr_shared, lambda: 1 / 0
+reset()
+fn.notify_ffa_started("curry-stephen", FFA)
+check("a failed bio lookup still posts the deadline",
+      len(news()) == 1 and "<t:" in news()[0], news())
+fn.ovr_shared = _ovr
+reset()
+fn.notify_ffa_started("curry-stephen", FFA)
+fn.notify_ffa_closed("curry-stephen", {"deadline": iso(-1)})
+
 # The private side of the same two events may say more — that's the point of it
 # being private — but must still be sent.
 check("the committee channel hears about the clock too", len(pdc()) == 2, len(pdc()))
@@ -165,7 +203,7 @@ check("...and carries the head's reason verbatim",
 # could carry an abbreviation into the public channel. That is the head's call
 # and visible to them as they type it; what must never leak is anything the
 # *system* adds. Assert the machine-built part specifically.
-machine = ext_pub[0].split("Reason:")[0]
+machine = ext_pub[0].replace("MEM never got a window", "")
 check("nothing the system composes leaks a team",
       not ABBR_RE.search(machine), machine)
 check("nothing the system composes leaks a figure", "$" not in machine, machine)

@@ -16,7 +16,7 @@ whole design:
 
 The second bullet is a security property, not a stylistic one, so it is enforced
 structurally rather than by care: `_news()` is the only function that touches the
-public channel, it takes a player slug and a deadline and nothing else, and
+public channel, it takes a player slug and finished strings and nothing else, and
 `tests/test_fa_notify.py` asserts every rendered public payload contains no team
 abbreviation and no `$`. There is no path by which an offer object reaches it.
 
@@ -33,13 +33,15 @@ from __future__ import annotations
 
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Optional
 
 from . import discord_transport as transport
 from .discord_notify import (SITE, _contract_breakdown, _contract_str, _dollars,
                              _method_str, _player_name)
-from .players import load_player_bios
+from .league_time import league_today
+from .players import (_primary_pos, effective_secondary, load_player_bios,
+                      ovr_shared)
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +82,10 @@ COLOR_VOID     = 0xEF4444   # a remand is orange because it comes back; this doe
 COLOR_BOARD    = 0xA78BFA   # mode / round / clock — the head moving the board
 COLOR_FINAL    = 0xD4AF37
 
+# The public clock cards: green while offers are open, grey once they aren't.
+COLOR_CLOCK_OPEN   = 0x22C55E
+COLOR_CLOCK_CLOSED = 0x64748B
+
 PROMISE_ROLE_LABELS = {"face": "franchise face", "starter": "starter",
                        "role_player": "role player", "veteran": "veteran presence",
                        "none": "no role promised"}
@@ -112,6 +118,10 @@ def _stamp(ts: Optional[str], style: str = "f") -> str:
     exactly the case a fixed "5:00 PM" gets wrong."""
     at = _parse_ts(ts)
     return f"<t:{int(at.timestamp())}:{style}>" if at else "—"
+
+
+def _deadline(ts: Optional[str]) -> str:
+    return f"{_stamp(ts)} ({_stamp(ts, 'R')})"
 
 
 def _name(slug: str) -> str:
@@ -332,18 +342,66 @@ def _alert(embed_fn) -> bool:
         return False
 
 
-def _news(slug: str, text: str) -> bool:
-    """Post to the **public** channel.
+def _bio_line(slug: str, bio: dict) -> str:
+    """"PG/SG · 28 years old · 84 OVR" for a public card's footer.
+
+    No team and no salary: the player's old team is one of the bidders often
+    enough that naming it would read as a hint (§ 9.2). Each part is dropped if unknown."""
+    bits = []
+    primary = _primary_pos(slug, bio=bio)
+    if primary:
+        secondary = effective_secondary(slug, bio)
+        bits.append(f"{primary}/{secondary}" if secondary else primary)
+    try:
+        born, today = date.fromisoformat(bio.get("dob") or ""), league_today()
+        bits.append(f"{today.year - born.year - ((today.month, today.day) < (born.month, born.day))}"
+                    " years old")
+    except ValueError:
+        pass
+    ovr = (ovr_shared().get(slug) or [{}])[-1].get("ovr")
+    if ovr:
+        bits.append(f"{ovr} OVR")
+    return " · ".join(bits)
+
+
+def _news_card(slug: str, text: str, title: str, color: int,
+               fields: Optional[list[tuple[str, str]]] = None) -> dict:
+    """The embed for a public post. Everything the caller didn't write comes off
+    the player's own bio, so no offer can reach it."""
+    card = {"title": title, "description": text, "color": color,
+            "url": f"{SITE}/players/?p={slug}"}
+    if fields:
+        card["fields"] = [{"name": n, "value": v, "inline": False} for n, v in fields]
+    try:
+        bio = load_player_bios().get(slug) or {}
+        if bio.get("photo_url"):
+            # Our cached copy, not the scraped URL, which may refuse a hotlink.
+            card["thumbnail"] = {"url": f"{SITE}/api/players/{slug}/headshot"}
+        line = _bio_line(slug, bio)
+        if line:
+            card["footer"] = {"text": line}
+    except Exception as exc:      # decoration only; the deadline must still go out
+        logger.warning("FA news card details failed for %s: %s", slug, exc)
+    return card
+
+
+def _news(slug: str, text: str, *, title: Optional[str] = None,
+          color: int = COLOR_CLOCK_OPEN,
+          fields: Optional[list[tuple[str, str]]] = None) -> bool:
+    """Post to the **public** channel: a card when given a `title`, else a line.
 
     This is the only function in the module that can reach `fa-news`, and it
-    takes a player and a finished string — never an offer, never a team, never a
+    takes a player and finished strings — never an offer, never a team, never a
     figure. The § 9.2 promise that no contract data can leak here is that
     signature, not a convention about what callers pass.
     """
     if not transport.configured(DISCORD_FA_NEWS_CHANNEL):
         return False
     try:
-        return transport.send(DISCORD_FA_NEWS_CHANNEL, {"content": text},
+        # A callable, so a post the burst cap refuses never loads the bios.
+        return transport.send(DISCORD_FA_NEWS_CHANNEL,
+                              lambda: ({"embeds": [_news_card(slug, text, title, color, fields)]}
+                                       if title else {"content": text}),
                               max_burst=NEWS_MAX_BURST, burst_window=NEWS_BURST_WINDOW)
     except Exception as exc:
         logger.warning("FA news post failed for %s: %s", slug, exc)
@@ -534,9 +592,10 @@ def notify_ffa_started(slug: str, ffa: dict) -> None:
                     "inline": True}],
         "footer": {"text": f"submitted by {ffa.get('started_by') or '?'}"},
     }]})
-    _news(slug, f"🕐 **{_name(slug)}** has received an FFA offer. A {_window_label(ffa)}clock "
-                f"is now running — other teams have until {_stamp(deadline)} "
-                f"({_stamp(deadline, 'R')}) to submit offers.")
+    _news(slug, f"First offer received. A {_window_label(ffa)}clock is now running "
+                f"for other teams to submit offers.",
+          title=f"🕐 {_name(slug)}: FFA clock started",
+          fields=[("Offers close", _deadline(deadline))])
 
 
 def notify_ffa_extended(slug: str, ffa: dict, added_hours: float,
@@ -545,9 +604,9 @@ def notify_ffa_extended(slug: str, ffa: dict, added_hours: float,
 
     Both channels, for the same reason the clock start fires on both: a team
     deciding whether to bid needs the new deadline, and it is the one FFA fact
-    that is not committee-private. The public line carries the player, the new
+    that is not committee-private. The public card carries the player, the new
     deadline and the head's reason — **never a team and never a dollar figure**,
-    which `_news` enforces by only accepting a slug and a string.
+    which `_news` enforces by only accepting a slug and finished strings.
 
     `reopened` distinguishes the two cases in the copy: extending a live window
     is more time, while extending an expired one puts a player back on the
@@ -567,10 +626,11 @@ def notify_ffa_extended(slug: str, ffa: dict, added_hours: float,
         ],
         "footer": {"text": f"{'reopened' if reopened else 'extended'} by {actor}"},
     }]})
-    verb = ("has been **reopened**" if reopened else "has been **extended**")
-    _news(slug, f"🕐 The window on **{_name(slug)}** {verb} by {_hours(added_hours)} hours — "
-                f"offers now close {_stamp(deadline)} ({_stamp(deadline, 'R')}). "
-                f"Reason: {reason}")
+    verb = "reopened" if reopened else "extended"
+    _news(slug, f"The window has been **{verb}** by {_hours(added_hours)} hours.",
+          title=f"🕐 {_name(slug)}: FFA window {verb}",
+          fields=[("Offers now close", _deadline(deadline)),
+                  ("Reason", _truncate(reason, 1000) or "—")])
 
 
 def _hours(h: float) -> str:
@@ -602,8 +662,9 @@ def notify_ffa_closed(slug: str, ffa: dict) -> None:
         "url": f"{PDC_SITE}/#/p/{slug}",
         "footer": {"text": "closed on the clock"},
     }]})
-    _news(slug, f"🔒 The {_window_label(ffa)}window on **{_name(slug)}** has closed. No further "
-                f"offers are being accepted; the FAC will review.")
+    _news(slug, f"The {_window_label(ffa)}window has closed. No further offers are being "
+                f"accepted; the FAC will review.",
+          title=f"🔒 {_name(slug)}: FFA window closed", color=COLOR_CLOCK_CLOSED)
 
 
 def notify_player_finalized(slug: str, final: dict, offers: list[dict]) -> None:
