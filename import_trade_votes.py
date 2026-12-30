@@ -37,7 +37,7 @@ import os
 import re
 import sys
 from collections import Counter
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import resolve_discord_trades as rt
@@ -269,8 +269,7 @@ def read_discord(extra: dict) -> dict:
                     "sides": build_sides(post, txn, bios, ovrs, lambda s, b: _player_name(s, b)),
                     "votes": {n: {"choice": c, "via": "reaction"} for n, c in sorted(votes.items())},
                     "unlinked": unlinked, "imported": True,
-                    "opened_at": opened.isoformat(timespec="seconds"),
-                    "closes_at": (opened + timedelta(days=7)).isoformat(timespec="seconds")}
+                    "opened_at": opened.isoformat(timespec="seconds")}
     return plan
 
 

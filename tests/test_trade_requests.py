@@ -393,7 +393,7 @@ check("the ledger entry carries the same league number as #transactions",
       APPLIED[-1]["description"] == "Trade 53", APPLIED[-1]["description"])
 check("the league year is recorded with the number", final["finalized"]["league_year"] == "26-27")
 check("#transactions gets the trade card",
-      TRADE_POSTS[-1] == "Trade 53 · BOS ⇄ PHX\nBOS receives: Andy Alpha (PHX)\nPHX receives: Ben Bravo (BOS)", TRADE_POSTS[-1:])
+      TRADE_POSTS[-1] == "Trade 53 · BOS ⇄ PHX\nBOS receives: Andy Alpha\nPHX receives: Ben Bravo", TRADE_POSTS[-1:])
 check("...and the vote opens under the ledger id", APPLIED[-1]["id"] in VOTES)
 raises("a second finalize 409s instead of double-applying", 409,
        lambda: tr.finalize_trade_request(rid, tr.FinalizeBody(), TRC_HEAD))
@@ -465,8 +465,8 @@ check("the page is told why", tr._public_view(stored)["validation"]["release_pro
 tr._validate_trade = lambda trade, ctx: [] if LEGAL["value"] else [FakeCheck(False)]
 rel = tr.finalize_trade_request(rel["id"], tr.FinalizeBody(), TRC_HEAD)
 check("#transactions gets the release line",
-      TRADE_POSTS[-1] == f"Trade {rel['finalized']['trade_number']} · BOS ⇄ PHX\nBOS receives: Andy Alpha (PHX)\n"
-                         "PHX receives: Ben Bravo (BOS)\nPHX releases: Ben Bravo", TRADE_POSTS[-1:])
+      TRADE_POSTS[-1] == f"Trade {rel['finalized']['trade_number']} · BOS ⇄ PHX\nBOS receives: Andy Alpha\n"
+                         "PHX receives: Ben Bravo\nPHX releases: Ben Bravo", TRADE_POSTS[-1:])
 
 print("\ntrade numbers reset each league year")
 LEAGUE_YEAR["value"] = "27-28"

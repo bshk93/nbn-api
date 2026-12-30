@@ -76,9 +76,13 @@ check("it posts", tv.post_trade(ITEM, 59, "t1") and len(QUEUE) == 1)
 msg = QUEUE[-1]["payload"]
 check("titled by number and teams", msg["embeds"][0]["title"] == "Trade 59 · <:Celtics:11> BOS ⇄ <a:jazz:22> UTA")
 check("a player shows his rating and what is left on his deal",
-      field(msg, "<:Celtics:11> BOS receives") == "Kyrie Irving (UTA) · *86 OVR · 1 yr · $57.2M*", field(msg, "<:Celtics:11> BOS receives"))
+      field(msg, "<:Celtics:11> BOS receives") == "Kyrie Irving · *86 OVR · 1 yr · $57.2M*", field(msg, "<:Celtics:11> BOS receives"))
 check("draft rights and picks read right",
-      field(msg, "<a:jazz:22> UTA receives") == "Dennis Schroder (BOS) · *draft rights*\nSAS '31 1st (top-10 protected) (BOS)", field(msg, "<a:jazz:22> UTA receives"))
+      field(msg, "<a:jazz:22> UTA receives") == "Dennis Schroder · *draft rights*\nSAS '31 1st (top-10 protected)", field(msg, "<a:jazz:22> UTA receives"))
+three = tv.card({**STORE["t1"], "sides": [*STORE["t1"]["sides"], {"team": "LAL", "receives": [], "releases": []}]})
+check("with three teams each asset names the team it came from",
+      field(three, "<:Celtics:11> BOS receives") == "Kyrie Irving (UTA) · *86 OVR · 1 yr · $57.2M*"
+      and field(three, "<a:jazz:22> UTA receives").endswith("SAS '31 1st (top-10 protected) (BOS)"))
 check("releases are listed", field(msg, "<a:jazz:22> UTA releases") == "Kam Jones")
 check("a button per team, Even, and the link", labels(msg) == ["BOS", "UTA", "Even", "View trade"], labels(msg))
 check("the buttons carry the logos", [b.get("emoji") for b in msg["components"][0]["components"]] == [
@@ -100,10 +104,10 @@ check("players by rating, best first, then picks by year",
       [a.get("slug") or a["year"] for a in order] == ["top", "low", "none", 2027, 2030], order)
 
 print("\n#roster-log's copy")
-check("one asset to a line, with its old team and protection, no votes, ratings or contracts",
+check("one asset to a line, with its protection, no votes, ratings or contracts",
       rl._embed_text(msg["embeds"][0]) ==
-      "**Trade 59 · BOS ⇄ UTA**\n**BOS receives**\nKyrie Irving (UTA)\n**UTA receives**\nDennis Schroder (BOS)\n"
-      "SAS '31 1st (top-10 protected) (BOS)\n**UTA releases**\nKam Jones", rl._embed_text(msg["embeds"][0]))
+      "**Trade 59 · BOS ⇄ UTA**\n**BOS receives**\nKyrie Irving\n**UTA receives**\nDennis Schroder\n"
+      "SAS '31 1st (top-10 protected)\n**UTA releases**\nKam Jones", rl._embed_text(msg["embeds"][0]))
 
 print("\nvoting from Discord")
 r = click("1", "BOS")
@@ -127,8 +131,15 @@ check("it edits the Discord post", len(QUEUE) == 1 and QUEUE[0]["edit"] == "m1"
       and bar("<a:jazz:22>", 1, 5, 50) in field(QUEUE[0]["payload"], "Who won?"))
 check("the list is public and holds no Discord ids", "message" not in tv.list_trade_votes()[0])
 
-print("\nafter seven days")
-STORE["t1"]["closes_at"] = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+print("\nafter thirty days")
+def opened(**ago):
+    return (datetime.now(timezone.utc) - timedelta(**ago)).isoformat()
+
+
+STORE["t1"].update(opened_at=opened(days=29), closes_at=opened(days=22))
+check("a trade posted under the 7-day limit gets the 30 days too",
+      tv.is_open(STORE["t1"]) and tv.list_trade_votes()[0]["closes_at"] > opened())
+STORE["t1"]["opened_at"] = opened(days=30, minutes=1)
 r = click("1", "UTA")
 check("a click takes the vote buttons off and counts nothing",
       labels(r["data"]) == ["View trade"] and STORE["t1"]["votes"]["Ann"]["choice"] == "even")
@@ -141,7 +152,7 @@ except HTTPException as exc:
 print("\nbig trades")
 big = tv._fields("BOS receives", ["x" * 100] * 25)
 check("a long side splits under Discord's field limit", len(big) == 3 and all(len(f["value"]) <= 1024 for f in big))
-five = {**STORE["t1"], "closes_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
+five = {**STORE["t1"], "opened_at": opened(days=1),
         "sides": [{"team": t, "receives": [], "releases": []} for t in ("BOS", "UTA", "LAL", "MIA", "SAS")]}
 check("five teams wrap to a second row", [len(row["components"]) for row in tv.card(five)["components"]] == [5, 2])
 
