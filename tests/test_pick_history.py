@@ -45,7 +45,7 @@ def main():
     ph.PICK_HISTORY_FILE = tmp / "pick-history.json"
     ph.TRANSACTIONS_FILE = tmp / "transactions.json"
     ph.TRANSACTIONS_FILE.write_text(json.dumps([
-        {"id": "t-old", "type": "trade", "date": "2021-07-24", "details": {"teams": ["CHI", "MEM"]}},
+        {"id": "t-old", "type": "trade", "date": "2021-07-24", "description": "Trade 11: CHI receives: SAC 2nd", "details": {"teams": ["CHI", "MEM"]}},
         {"id": "t-new", "type": "trade", "date": "2026-06-21", "details": {"transfers": [
             {"from_team": "CHI", "to_team": "SAC", "assets": [{"type": "pick", "year": 2026, "round": 2, "orig": "SAC"}]}]}},
         {"id": "s-1", "type": "sign", "date": "2022-01-01", "details": {}},
@@ -71,6 +71,8 @@ def main():
     check("pick chain merges the ledger", [m["source"] for m in chain] == ["backfill", "backfill", "ledger"])
     check("in date order", [m["date"] for m in chain] == sorted(m["date"] for m in chain))
     check("ledger move has its trade", chain[-1]["trade_id"] == "t-new" and chain[-1]["to"] == "SAC")
+    check("moves carry their trade's post", chain[0]["trade_text"] == "Trade 11: CHI receives: SAC 2nd" or chain[1]["trade_text"] == "Trade 11: CHI receives: SAC 2nd")
+    check("a founding move has no post", any(m["trade_id"] is None and m["trade_text"] is None for m in chain))
 
     by_trade = ph.get_pick_history(year=None, round=None, orig=None, trade="t-old")["moves"]
     check("filter by trade, no ledger merge", len(by_trade) == 2 and all(m["source"] == "backfill" for m in by_trade))

@@ -26,7 +26,7 @@ DEN/IND"), `slot` for a draft-night "#14" (with the `orig` that slot was),
 
 `GET /api/pick-history` is public. With `year`, `round` and `orig` it also
 merges that pick's structured ledger moves (2026-02-06 on), so one call is
-the pick's whole chain. `PUT` replaces the file (admin): the backfill is
+the pick's whole chain. Each move carries `trade_text`, its trade's post. `PUT` replaces the file (admin): the backfill is
 regenerated whole, never edited a move at a time.
 """
 from __future__ import annotations
@@ -103,8 +103,9 @@ def get_pick_history(year: Optional[int] = None, round: Optional[int] = None,
 
     out = [dict(m, source="backfill") for m in data.get("moves", [])
            if match(m["pick"]) and (trade is None or m.get("trade_id") == trade)]
+    txns = _load_json_shared(TRANSACTIONS_FILE, [])
     if year is not None and round is not None and orig and trade is None:
-        for t in _load_json_shared(TRANSACTIONS_FILE, []):
+        for t in txns:
             if t.get("type") != "trade":
                 continue
             for tr in (t.get("details") or {}).get("transfers") or []:
@@ -115,6 +116,11 @@ def get_pick_history(year: Optional[int] = None, round: Optional[int] = None,
                                     "to": tr.get("to_team"), "kind": a["type"], "pick": a,
                                     "confidence": "stated", "source": "ledger"})
         out.sort(key=lambda m: m.get("date") or "")
+    # The trade's own post, so a page can show what was agreed without a
+    # second fetch: most of these trades have no page of their own.
+    text = {t["id"]: (t.get("description") or "")[:600] for t in txns if t.get("type") == "trade"}
+    for m in out:
+        m["trade_text"] = text.get(m.get("trade_id"))
     return {"updated_at": data.get("updated_at"), "moves": out}
 
 
