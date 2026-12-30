@@ -121,14 +121,13 @@ def _stamp(ts: Optional[str], style: str = "f") -> str:
 
 
 def _deadline(ts: Optional[str]) -> str:
-    """The deadline in league time, named, then in the reader's own. Discord
-    renders `<t:…>` in local time but never says so or names a zone."""
+    """The deadline in league time with the zone named, plus a countdown.
+    Discord's own `<t:…:f>` never says which zone it is showing."""
     at = _parse_ts(ts)
     if not at:
         return "—"
     et = at.astimezone(LEAGUE_TZ)
-    return (f"**{et:%a, %b} {et.day}, {et.hour % 12 or 12}:{et:%M %p} ET** ({_stamp(ts, 'R')})\n"
-            f"Your time: {_stamp(ts)}")
+    return (f"**{et:%a, %b} {et.day}, {et.hour % 12 or 12}:{et:%M %p} ET** ({_stamp(ts, 'R')})")
 
 
 def _name(slug: str) -> str:

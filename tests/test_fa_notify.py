@@ -150,7 +150,7 @@ check("no team abbreviation in any public post",
       not any(ABBR_RE.search(t) for t in public), public)
 check("no dollar figure in any public post", not any("$" in t for t in public), public)
 check("the clock-start post names the player", "Stephen Curry" in public[0], public[0])
-check("...and carries a deadline every reader sees in their own timezone",
+check("...and carries a live countdown to the deadline",
       "<t:" in public[0], public[0])
 check("the closing post says no further offers are accepted",
       "No further offers" in public[1], public[1])
@@ -162,9 +162,9 @@ check("the clock posts are cards: player in the title, linked to the player page
       start["title"] == "🕐 Stephen Curry: FFA clock started"
       and start["url"].endswith("/players/?p=curry-stephen"), start)
 check("...the deadline in its own field", "<t:" in field(start, "Offers close"), start)
-check("...in named league time, across DST, then the reader's own",
+check("...in named league time, across DST, with a countdown",
       fn._deadline("2027-01-01T14:30:00+00:00")
-      == "**Fri, Jan 1, 9:30 AM ET** (<t:1798813800:R>)\nYour time: <t:1798813800:f>"
+      == "**Fri, Jan 1, 9:30 AM ET** (<t:1798813800:R>)"
       and "Thu, Jul 1, 12:05 PM ET" in fn._deadline("2027-07-01T16:05:00Z"),
       fn._deadline("2027-01-01T14:30:00+00:00"))
 check("...the headshot from our cache, not the scraped URL",
