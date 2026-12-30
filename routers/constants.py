@@ -168,6 +168,10 @@ RATINGS_SPECIAL_FILE = DATA_DIR / "ratings-special.json"
 # roster file (routers/roster_entry.py): {txn_id: {by, at}}. Hand-kept, so
 # backed up.
 ROSTER_ENTRY_FILE = DATA_DIR / "roster-entry.json"
+# Pick moves from trades the ledger only holds as text (2020-11 to 2026-02), read
+# from the posts, Discord and the draft results (routers/pick_history.py). Hand-kept,
+# so backed up.
+PICK_HISTORY_FILE = DATA_DIR / "pick-history.json"
 
 PICKS_HEADERS = ["YEAR", "ROUND", "ORIG", "OWNER", "PICK", "PLAYER", "PROTECTED", "SWAP_OWNER", "NOTES", "FROZEN", "FROZEN_REASON"]
 

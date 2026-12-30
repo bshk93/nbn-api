@@ -69,3 +69,19 @@ so the keeper names it with a plain pick asset sent to the ladder's `to`
 is `registry.lower_ladder`. A re-trade of a ladder pick moves whichever side
 sends it: until 2026-11-13 only `from` moved, which left `sas_tor` owed to TOR
 after TOR traded the pick to NOP in Trade 44.
+
+## Pick history before structured trades (`routers/pick_history.py`)
+
+Trades before 2026-02-06 name their picks only in `description`. `pick-history.json`
+holds those moves, one per pick per trade, keyed by ledger `trade_id`, so a pick's
+provenance can be followed back to founding. `GET /api/pick-history?year=&round=&orig=`
+returns the whole chain: these moves plus the ledger's structured ones, in date order.
+
+- It never rewrites a ledger entry, and it never feeds the conveyance registry: the
+  registry stays what decides who owns a pick. This file only explains how it got there.
+- A move with `trade_id: null` is a pick held from founding (the league started in
+  2020-11 with the real NBA's pick ownership, protections and swaps) or a move no trade
+  records, inferred from the draft or the 2026-06-20 snapshot. `confidence` and `note`
+  say which.
+- `PUT` replaces the whole file (admin). It is regenerated from the backfill work, not
+  edited a move at a time.
