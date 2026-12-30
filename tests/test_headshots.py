@@ -148,6 +148,38 @@ raises("a failed fetch", 404, lambda: hs.cutout_path("broken"))
 raises("asked again", 404, lambda: hs.cutout_path("broken"))
 check("is fetched once", len(FETCHED) == n + 2)
 check("the route serves the cut-out", hs.get_cutout("curry-stephen").media_type == "image/webp")
+
+print("\nno cut-out, so the white comes out of the headshot")
+
+
+def on_white(url):
+    """A head on white with a white headband inside it."""
+    FETCHED.append(url)
+    img = Image.new("RGB", (160, 160), "white")
+    img.paste((120, 80, 60), (40, 0, 120, 160))
+    img.paste("white", (50, 30, 110, 45))
+    out = io.BytesIO()
+    img.save(out, "PNG")
+    return out.getvalue()
+
+
+hs._fetch = on_white
+BIOS["free-agent"] = {"photo_url": "https://example.test/fa.jpg"}
+r = hs.get_cutout("free-agent", clear=True)
+check("clear=1 serves a transparent picture", r.media_type == "image/webp")
+with Image.open(r.path) as img:
+    px = img.convert("RGBA")
+    check("both sides of the head are clear", px.getpixel((5, 5))[3] == 0 and px.getpixel((155, 5))[3] == 0)
+    check("the head and the white inside it are kept",
+          px.getpixel((80, 80))[3] == 255 and px.getpixel((80, 37))[3] == 255)
+check("without it, the plain headshot as before", hs.get_cutout("free-agent").media_type == "image/jpeg")
+BIOS["free-agent"]["photo_url"] = "https://example.test/fa-2.jpg"
+new = hs.cleared_path("free-agent")
+check("a new photo replaces the old one", list(TMP.glob("free-agent-clear-*")) == [new])
+hs._fetch = fake_fetch
+BIOS["on-red"] = {"photo_url": "https://example.test/red.jpg"}
+check("a photo that isn't on white is left as it is",
+      hs.get_cutout("on-red", clear=True).media_type == "image/jpeg")
 hs._fetch = fake_fetch
 from PIL import Image as _I  # noqa: E402
 st = _I.open(hs.sticker_path("curry-stephen")).convert("RGBA")

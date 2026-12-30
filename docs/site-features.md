@@ -258,7 +258,7 @@ real values.
 | `POST /api/quadrants` | any member | `{title, config}` — the page's own config object, validated against `STAT_KEYS` |
 | `DELETE /api/quadrants/{n}` | its author, or `admin` | |
 | `GET /api/players/{slug}/headshot` | Public | the bio's `photo_url`, cropped square to 160px JPEG and cached in `$DATA_DIR/headshots/` |
-| `GET /api/players/{slug}/cutout` | Public | ESPN's transparent photo (id from `irl-ids.json`), cropped to a square around the head and cached beside the headshots as WebP. With no id or photo it serves the headshot instead |
+| `GET /api/players/{slug}/cutout` | Public | ESPN's transparent photo (id from `irl-ids.json`), cropped to a square around the head and cached beside the headshots as WebP. With no id or photo it serves the headshot instead; `?clear=1` (the #fa-news and #waivers cards) takes the white background out of that headshot first |
 
 - **A saved chart is a recipe, not a picture.** `quadrants.json` stores the
   config and the page redraws from live stats, so a chart moves with the

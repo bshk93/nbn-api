@@ -23,7 +23,9 @@ Three things it must keep doing, pinned by tests/test_headshots.py:
 transparent one (id from irl-ids.json, the IRL feed's map), sharp where the
 bio's 120px photo is not, and with no white behind it. It is cropped to the
 head, because it wears his real-life team's jersey. A player with no ESPN id or
-photo gets the plain headshot there.
+photo gets the plain headshot there, or with `?clear=1` (the Discord cards, which
+sit on dark) that headshot with its white background taken out. Most free agents
+are in that group: the IRL feed only maps rostered players.
 """
 from __future__ import annotations
 
@@ -52,6 +54,9 @@ USER_AGENT = "nbn.today-headshots/1.0"   # a plain token: some CDNs 403 a UA con
 CUTOUT_URL = "https://a.espncdn.com/i/headshots/nba/players/full/{}.png"
 CUTOUT_BOTTOM = 0.72        # of the photo's height: the neck, above most of the jersey
 CUTOUT_HEADROOM = 0.04      # left above the hair
+
+CLEAR_WHITE = 238           # a pixel this light in every channel is background
+CLEAR_MIN = 0.05            # of the photo: less than this and it isn't on white
 
 _headshots_lock = threading.Lock()
 _cutouts_lock = threading.Lock()   # its own, so a cut-out never waits on HOST_INTERVAL
@@ -192,6 +197,63 @@ def cutout_path(slug: str):
     return path
 
 
+def _clear_webp(data: bytes) -> bytes:
+    """A headshot with the white behind it made transparent.
+
+    Only white joined to the top edge or the upper sides goes, so teeth, a
+    headband and a white jersey stay. Raises when there is little of it: that
+    photo has some other background."""
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter
+    with Image.open(io.BytesIO(data)) as src:
+        img = src.convert("RGB")
+    w, h = img.size
+    r, g, b = img.split()
+    darkest = ImageChops.darker(ImageChops.darker(r, g), b)
+    # One pixel of margin on three sides, so a single fill reaches both sides
+    # of a head that touches the top.
+    mask = Image.new("L", (w + 2, h + 1), 0)
+    mask.paste(darkest.point(lambda v: 255 if v >= CLEAR_WHITE else 0), (1, 1))
+    side = round(h * 0.6)
+    ImageDraw.Draw(mask).line([(0, side), (0, 0), (w + 1, 0), (w + 1, side)], fill=255)
+    ImageDraw.floodfill(mask, (0, 0), 128)
+    behind = mask.crop((1, 1, w + 1, h + 1)).point(lambda v: 255 if v == 128 else 0)
+    if behind.histogram()[255] < CLEAR_MIN * w * h:
+        raise ValueError("no white background")
+    # In by a pixel, then softened: the edge pixels are part white.
+    img.putalpha(ImageChops.invert(behind).filter(ImageFilter.MinFilter(3))
+                 .filter(ImageFilter.GaussianBlur(0.8)))
+    out = io.BytesIO()
+    img.save(out, "WEBP", quality=88)
+    return out.getvalue()
+
+
+def cleared_path(slug: str):
+    """The cached headshot without its white background. 404 when there is no
+    photo, or no white to take out."""
+    src = headshot_path(slug)
+    name = f"{slug}-clear-{src.stem[-10:]}.webp"
+    path = HEADSHOTS_DIR / name
+    if path.exists():
+        return path
+    with _cutouts_lock:
+        if path.exists():
+            return path
+        if _failed.get(name, 0) > time.time():
+            raise HTTPException(status_code=404, detail="No white background")
+        try:
+            webp = _clear_webp(src.read_bytes())
+        except Exception as e:
+            logger.info("clear headshot %s: %s", slug, e)
+            _failed[name] = time.time() + FAIL_TTL
+            raise HTTPException(status_code=404, detail="No white background")
+        for old in HEADSHOTS_DIR.glob(f"{slug}-clear-*.webp"):
+            old.unlink(missing_ok=True)
+        tmp = path.with_name(f".{name}.tmp")
+        tmp.write_bytes(webp)
+        tmp.replace(path)
+    return path
+
+
 STICKER = 480          # the head's box inside a sticker, in pixels
 
 
@@ -240,13 +302,19 @@ def sticker_path(slug: str):
 
 
 @router.get("/api/players/{slug}/cutout")
-def get_cutout(slug: str, sticker: bool = False):
+def get_cutout(slug: str, sticker: bool = False, clear: bool = False):
     """His cut-out (`sticker=1`: with its white edge), or the plain headshot
-    when he has none."""
+    when he has none (`clear=1`: with its white background taken out)."""
     try:
         return FileResponse(str(sticker_path(slug) if sticker else cutout_path(slug)), media_type="image/webp",
                             headers={"Cache-Control": "public, max-age=86400"})
     except HTTPException:
+        if clear:
+            try:
+                return FileResponse(str(cleared_path(slug)), media_type="image/webp",
+                                    headers={"Cache-Control": f"public, max-age={FAIL_TTL}"})
+            except HTTPException:
+                pass
         # An hour, so a cut-out that failed to load once is picked up later.
         return FileResponse(str(headshot_path(slug)), media_type="image/jpeg",
                             headers={"Cache-Control": f"public, max-age={FAIL_TTL}"})
