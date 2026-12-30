@@ -170,6 +170,7 @@ without reading it.
 | #roster-log mirror (`roster_log_relay.py`) | same | summarise or interpret a message; advance the cursor past an unsent one |
 | Trade votes, the #transactions trade card (`trade_votes.py`) | same | show who voted for what on Discord; put anything #roster-log needs in an asset's `detail` |
 | Live tradeblock board (`tradeblock_board.py`) | same | hook a write path to it (it polls); show an off-limits asset; let it grow past a phone screen or two (detail goes behind the dropdown) |
+| Big-name tradeblock posts, up 24 hours (`tradeblock_alerts.py`) | same | post on the first run, or for a listing without a fresh `changed_at`; ping anyone |
 | Front office notifications (`fo_*.py`) | same | post while a former member is still in the thread (`held`); send from inside a request; let a button act for a team the clicker has no role on |
 | Twitch live banner and go-live post (`stream_live.py`, `stream_notify.py`) | same | use the broadcaster's refresh token for `/streams`; post twice for one stream |
 | PDC free agency (`free_agency.py`) | `docs/free-agency-and-contracts.md` | add a field `SignDetails` doesn't take; do cap math outside `_validate_sign` |

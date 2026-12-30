@@ -486,6 +486,7 @@ def tick() -> None:
 
 
 def _run() -> None:
+    from . import tradeblock_alerts
     while True:
         wait = TICK_SECONDS
         try:
@@ -493,6 +494,7 @@ def _run() -> None:
         except Exception as exc:      # the thread dying would freeze the board
             wait = RETRY_SECONDS
             logger.warning("tradeblock board: %s; trying again in %d min", exc, wait // 60)
+        tradeblock_alerts.step()
         time.sleep(wait)
 
 
