@@ -320,10 +320,11 @@ def _embed_text(embed: dict) -> str:
         if name in ("Player", "Team", "Teams", "Year by year") or name.startswith("Who won?"):
             continue
         # A trade card (`trade_votes.card`): one asset to a line, to tick off.
-        # The italic tail is the rating and contract, there for the voters.
+        # The italic tail is the rating and contract, there for the voters. The
+        # players' bold goes too: here bold marks the team headings.
         if _TRADE_SIDE.match(name):
             lines.append(f"**{name}**")
-            lines += [re.sub(r" · \*[^*]*\*$", "", ln) for ln in (f.get("value") or "").split("\n")]
+            lines += [re.sub(r" · \*[^*]*\*$", "", ln).replace("**", "") for ln in (f.get("value") or "").split("\n")]
             continue
         val = _delink(f.get("value", ""))
         if val:

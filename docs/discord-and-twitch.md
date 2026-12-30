@@ -175,7 +175,7 @@ nearly every `#fa-news` signing still *render*, they just don't notify twice.
 ## Trade votes (`routers/trade_votes.py`)
 
 A finalized trade posts to `#transactions` as a card: each asset on its own
-line with its rating and what is left on its deal (and, with three or more teams,
+line (players in bold) with its rating and what is left on its deal (and, with three or more teams,
 the team it came from), a "Who won?" count, and buttons: one per team, Even, and My vote. Votes live in `trade-ballots.json`, keyed by ledger
 id, with the trade as it stood that day, so later ratings never rewrite the card.
 
@@ -194,7 +194,7 @@ id, with the trade as it stood that day, so later ratings never rewrite the card
   from what the tradeblock board saved (`tradeblock_board.saved_logos`). A team
   without one shows its abbreviation. The bars are emoji squares, not an image:
   a chart image would have to be redrawn and refetched on every vote.
-- **#roster-log's copy** has no logos, votes, ratings or contracts. The relay drops the
+- **#roster-log's copy** has no logos, bold names, votes, ratings or contracts. The relay drops the
   italic tail of each line, so anything the committee must enter (a pick's
   protection) belongs in the asset's name, never in `detail`.
 

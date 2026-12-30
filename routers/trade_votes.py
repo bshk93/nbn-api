@@ -27,7 +27,7 @@ Never from a click on the private reply, whose message id is its own.
 Team logos are the server's own emojis, as the tradeblock board last found them;
 a team without one shows as its abbreviation.
 
-#roster-log copies the card (`roster_log_relay`) without the logos, votes,
+#roster-log copies the card (`roster_log_relay`) without the logos, bold, votes,
 ratings or contracts: it keeps the fields named "XXX receives" / "XXX releases"
 and drops the italic part of each line. So anything the committee must enter (a
 pick's protection, the team it came from) goes in the plain part, never in
@@ -168,6 +168,11 @@ def _fields(name: str, lines: list[str]) -> list[dict]:
             for i, c in enumerate(chunks)]
 
 
+def _label(a: dict) -> str:
+    """Players in bold, picks plain. Only a player has a slug."""
+    return f"**{a['name']}**" if a.get("slug") else a["name"]
+
+
 def _bars(counts: dict[str, int], logos: dict[str, str]) -> str:
     """One line per choice: logo, bar, votes and share. Any vote fills a cell."""
     total = sum(counts.values())
@@ -206,9 +211,9 @@ def card(rec: dict) -> dict:
     fields = []
     for s in rec["sides"]:
         fields += _fields(f"{named[s['team']]} receives", [
-            a["name"] + (f" ({a['from']})" if show_from else "") + (f" · *{a['detail']}*" if a.get("detail") else "") for a in s["receives"]])
+            _label(a) + (f" ({a['from']})" if show_from else "") + (f" · *{a['detail']}*" if a.get("detail") else "") for a in s["receives"]])
     for s in rec["sides"]:
-        fields += _fields(f"{named[s['team']]} releases", [a["name"] for a in s["releases"]])
+        fields += _fields(f"{named[s['team']]} releases", [_label(a) for a in s["releases"]])
     counts = _counts(rec)
     total = sum(counts.values())
     open_ = is_open(rec)

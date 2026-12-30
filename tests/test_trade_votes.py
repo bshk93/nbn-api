@@ -86,14 +86,14 @@ check("it posts", tv.post_trade(ITEM, 59, "t1") and len(QUEUE) == 1)
 msg = QUEUE[-1]["payload"]
 check("titled by number and teams", msg["embeds"][0]["title"] == "Trade 59 · <:Celtics:11> BOS ⇄ <a:jazz:22> UTA")
 check("a player shows his rating and what is left on his deal",
-      field(msg, "<:Celtics:11> BOS receives") == "Kyrie Irving · *86 OVR · 1 yr · $57.2M*", field(msg, "<:Celtics:11> BOS receives"))
+      field(msg, "<:Celtics:11> BOS receives") == "**Kyrie Irving** · *86 OVR · 1 yr · $57.2M*", field(msg, "<:Celtics:11> BOS receives"))
 check("draft rights and picks read right",
-      field(msg, "<a:jazz:22> UTA receives") == "Dennis Schroder · *draft rights*\nSAS '31 1st (top-10 protected)", field(msg, "<a:jazz:22> UTA receives"))
+      field(msg, "<a:jazz:22> UTA receives") == "**Dennis Schroder** · *draft rights*\nSAS '31 1st (top-10 protected)", field(msg, "<a:jazz:22> UTA receives"))
 three = tv.card({**STORE["t1"], "sides": [*STORE["t1"]["sides"], {"team": "LAL", "receives": [], "releases": []}]})
 check("with three teams each asset names the team it came from",
-      field(three, "<:Celtics:11> BOS receives") == "Kyrie Irving (UTA) · *86 OVR · 1 yr · $57.2M*"
+      field(three, "<:Celtics:11> BOS receives") == "**Kyrie Irving** (UTA) · *86 OVR · 1 yr · $57.2M*"
       and field(three, "<a:jazz:22> UTA receives").endswith("SAS '31 1st (top-10 protected) (BOS)"))
-check("releases are listed", field(msg, "<a:jazz:22> UTA releases") == "Kam Jones")
+check("releases are listed", field(msg, "<a:jazz:22> UTA releases") == "**Kam Jones**")
 check("a button per team, Even, and the link", labels(msg) == ["BOS", "UTA", "Even", "My vote", "View trade"], labels(msg))
 check("the buttons carry the logos", [b.get("emoji") for b in msg["components"][0]["components"]] == [
     {"name": "Celtics", "id": "11", "animated": False}, {"name": "jazz", "id": "22", "animated": True}, {"name": "⚖️"}, None, None])
@@ -114,7 +114,7 @@ check("players by rating, best first, then picks by year",
       [a.get("slug") or a["year"] for a in order] == ["top", "low", "none", 2027, 2030], order)
 
 print("\n#roster-log's copy")
-check("one asset to a line, with its protection, no votes, ratings or contracts",
+check("one asset to a line, with its protection, no bold names, votes, ratings or contracts",
       rl._embed_text(msg["embeds"][0]) ==
       "**Trade 59 · BOS ⇄ UTA**\n**BOS receives**\nKyrie Irving\n**UTA receives**\nDennis Schroder\n"
       "SAS '31 1st (top-10 protected)\n**UTA releases**\nKam Jones", rl._embed_text(msg["embeds"][0]))
