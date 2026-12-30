@@ -384,8 +384,40 @@ check("an evening move counts from its own day", since(late, [rel("2026-12-27T23
 check("another team's move doesn't", since(late, [rel("2026-12-27T23:46:01Z", "NOP")]) == "2026-12-28")
 check("short again after a fix starts over", since(hist(("2026-12-01", 13), ("2026-12-05", 14), ("2026-12-06", 13)), []) == "2026-12-06")
 check("short since the last snapshot", since(hist(("2026-12-29", 14)), []) == "2026-12-30")
-strikes = [str(fo_jobs.next_strike(date(2026, 12, 27), d)) for d in (date(2027, 1, 2), date(2027, 1, 3), date(2027, 1, 16), date(2027, 1, 17))]
-check("strikes at 1, 2 and 3 weeks, then none", strikes == ["2027-01-03", "2027-01-10", "2027-01-17", "None"], strikes)
+D = date.fromisoformat
+clock = lambda today, *spans: fo_jobs.strike_clock(D("2026-12-26"), D(today), [(D(a), b and D(b)) for a, b in spans])
+strikes = [clock(d)[0] for d in ("2026-12-26", "2027-01-01", "2027-01-02", "2027-01-15", "2027-01-16")]
+check("strikes at 1, 2 and 3 weeks, then none", strikes == [7, 1, 7, 1, None], strikes)
+check("a pending offer stops the clock", clock("2026-12-30", ("2026-12-30", None)) == (3, 0, True)
+      and clock("2027-01-05", ("2026-12-30", None)) == (3, 6, True))
+check("a lost one restarts it where it was", clock("2027-01-01", ("2026-12-30", "2027-01-01")) == (3, 2, False)
+      and clock("2027-01-03", ("2026-12-30", "2027-01-01")) == (1, 2, False))
+check("overlapping offers count once", clock("2027-01-02", ("2026-12-30", "2027-01-01"), ("2026-12-31", "2027-01-02")) == (3, 3, False))
+check("one decided before the clock started changes nothing", clock("2026-12-30", ("2026-12-23", "2026-12-26")) == (3, 0, False))
+check("a pause after the first strike doesn't bring it back", clock("2027-01-06", ("2027-01-04", None)) == (5, 2, True))
+check("nothing to pause after the last strike", clock("2027-01-20", ("2027-01-18", None))[2] is False)
+
+offer = lambda *h, type="player", end=None, team="BOS": {
+    "team": team, "archived_at": end, "offer": {"contract": {"type": type}}, "history": [{"to": to, "ts": ts} for to, ts in h]}
+SUB = ("submitted", "2026-12-30T14:30:42.992558+00:00")
+led = lambda type, id="x", at="2026-12-30T15:00:00Z", **d: {"type": type, "id": id, "date": at[:10], "created_at": at, "details": d}
+spans = lambda offers=(), ledger=(): [(str(a), b and str(b)) for a, b in fo_jobs.pending_spans("BOS", list(offers), list(ledger))]
+check("a submitted offer is pending", spans([offer(("draft", "2026-12-28T00:00:00+00:00"), SUB)]) == [("2026-12-30", None)])
+check("until it is decided, on the league's day", spans([offer(SUB, end="2027-01-02T01:00:00+00:00")]) == [("2026-12-30", "2027-01-01")])
+check("or voided", spans([offer(SUB, ("voided", "2026-12-31T15:00:00+00:00"))]) == [("2026-12-30", "2026-12-31")])
+check("a returned offer counts again once resubmitted",
+      spans([offer(SUB, ("returned", "2026-12-31T15:00:00+00:00"), ("submitted", "2027-01-02T15:00:00+00:00"))])
+      == [("2026-12-30", "2026-12-31"), ("2027-01-02", None)])
+check("drafts, two-ways and other teams don't count",
+      spans([offer(("draft", SUB[1])), offer(SUB, type="two-way"), offer(SUB, team="NOP")]) == [])
+claim = led("waiver_claim", "c", team="BOS", released_txn_id="r")
+check("a waiver claim is pending", spans(ledger=[claim]) == [("2026-12-30", None)])
+check("until the waiver clears", spans(ledger=[claim, led("waiver_clear", at="2026-12-31T15:00:00Z", released_txn_id="r")]) == [("2026-12-30", "2026-12-31")])
+check("or it is withdrawn", spans(ledger=[claim, led("waiver_claim_withdraw", at="2026-12-31T15:00:00Z", claim_txn_id="c")]) == [("2026-12-30", "2026-12-31")])
+check("a claim on a two-way player doesn't count", spans(ledger=[led("release", "r", _snapshot={"type": "two-way"}), claim]) == [])
+sheet = led("offer_sheet", "o", offering_team="BOS", retaining_team="NOP", contract={"type": "player"})
+check("an offer sheet is pending until it is decided", spans(ledger=[sheet]) == [("2026-12-30", None)]
+      and spans(ledger=[sheet, led("offer_sheet_decision", at="2027-01-01T15:00:00Z", offer_id="o")]) == [("2026-12-30", "2027-01-01")])
 
 from routers import cap_history  # noqa: E402
 real = (cap_history._roster_counts, cap_history.read_history, fo_jobs._bios, fo_jobs._today, fo_jobs._load_json)
@@ -405,6 +437,20 @@ fo_jobs.CLOCK_STARTS = {("SAS", "2026-12-27"): "2026-12-30"}
 DAY["d"] = date(2026, 12, 31)
 fo_jobs.roster_minimum()
 check("a moved clock moves the strike date", "Wed Jan 6" in fo._pending()[0][1]["msg"]["body"])
+clear()
+OFFERS = [offer(SUB, team="SAS")]
+fo_jobs._load_json = lambda p, d: OFFERS if p == fo_jobs.FA_OFFERS_FILE else d
+fo_jobs.roster_minimum()
+body = fo._pending()[0][1]["msg"]["body"]
+check("a pending offer says the clock is paused and what's left", "**paused**" in body and "**7 days**" in body, body)
+clear()
+DAY["d"] = date(2027, 1, 3)
+fo_jobs.roster_minimum()
+check("and says it once", not fo._pending())
+OFFERS[0]["archived_at"] = "2027-01-03T01:00:00+00:00"
+fo_jobs.roster_minimum()
+body = fo._pending()[0][1]["msg"]["body"]
+check("losing him gives the new strike date", "paused for 3 days" in body and "Sat Jan 9" in body, body)
 clear()
 SIZE["n"] = 14
 fo_jobs.roster_minimum()

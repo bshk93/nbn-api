@@ -132,15 +132,25 @@ def roster_limit(team: str, problems: list[str]) -> dict:
                f"/teams/{team}/", "Open your roster")
 
 
-def roster_minimum(team: str, players: int, need: int, since: str, strike: Optional[str]) -> dict:
-    """`strike` is the next § 2.1 strike date, or None once all three have passed."""
+def roster_minimum(team: str, players: int, need: int, since: str, strike: Optional[str],
+                   days_paused: int = 0, paused_left: Optional[int] = None) -> dict:
+    """`strike` is the next § 2.1 strike date, or None once all three have passed.
+    `paused_left` is the days left on a clock a pending offer has paused."""
     short = need - players
     fix = f"Sign {short} player{_s(short)}"
-    fix += (f" before **{day(strike)}**, or each member of your front office gets an activity strike."
-            if strike else " as soon as you can.")
+    clock = f"Your clock started {day(since)}"
+    if paused_left is not None:
+        fix = (f"Your clock is **paused** while you have an offer or claim pending. If you don't get the player, "
+               f"it starts again with **{paused_left} day{_s(paused_left)}** left before each member of your "
+               f"front office gets an activity strike.")
+    else:
+        if days_paused:
+            clock += f" and was paused for {days_paused} day{_s(days_paused)} while you had an offer or claim pending"
+        fix += (f" before **{day(strike)}**, or each member of your front office gets an activity strike."
+                if strike else " as soon as you can.")
     return msg(f"You're under the {need}-player minimum",
                f"You have {players} player{_s(players)} and need {need}. Two-way players don't count. "
-               f"Your clock started {day(since)}.\n\n{fix}\n\nThe rule is § 2.1 of the rulebook.",
+               f"{clock}.\n\n{fix}\n\nThe rule is § 2.1 of the rulebook.",
                "/free-agency/", "Open free agency")
 
 

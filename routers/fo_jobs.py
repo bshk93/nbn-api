@@ -14,6 +14,7 @@ Three ways of not repeating:
 - **Under the roster minimum** goes out when a team drops below 14, when the
   count changes, two days before each § 2.1 strike date, and once that date
   passes (naming the next one). After the last strike date it repeats weekly.
+  It also goes out when a pending offer pauses the clock, and when it restarts.
 
 `fo-notify-seen.json` holds the baselines. Only this thread touches it.
 """
@@ -24,7 +25,7 @@ from datetime import date, datetime, timedelta
 from typing import Callable, Optional
 
 from . import fo_channels, fo_messages as m, fo_notify
-from .constants import DATA_DIR, ROSTER_MAX, ROSTER_MIN, ROSTER_OFFSEASON_MAX, TRANSACTIONS_FILE, TWO_WAY_GAME_LIMIT, TWO_WAY_MAX, logger
+from .constants import DATA_DIR, FA_OFFERS_FILE, ROSTER_MAX, ROSTER_MIN, ROSTER_OFFSEASON_MAX, TRANSACTIONS_FILE, TWO_WAY_GAME_LIMIT, TWO_WAY_MAX, logger
 from .league_time import LEAGUE_TZ, league_now
 from .storage import _current_league_year, _load_json, _load_json_shared, _save_json, _season_start, read_csv
 
@@ -204,8 +205,58 @@ def short_since(team: str, rows: list[dict], ledger: list[dict], today: date) ->
     return date.fromisoformat(first) if first else today
 
 
-def next_strike(since: date, today: date) -> Optional[date]:
-    return next((d for d in (since + timedelta(days=n) for n in STRIKE_DAYS) if d > today), None)
+def _league_day(ts: str) -> date:
+    return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(LEAGUE_TZ).date()
+
+
+def pending_spans(team: str, offers: list[dict], ledger: list[dict]) -> list[tuple[date, Optional[date]]]:
+    """When the team had a standard-contract signing pending, as (first day, day
+    it ended), None while it still is: FA offers, waiver claims and offer sheets."""
+    spans = []
+    for o in offers:
+        if o["team"] != team or ((o.get("offer") or {}).get("contract") or {}).get("type") == "two-way":
+            continue
+        start = None
+        for h in o.get("history") or []:
+            if h["to"] == "submitted":
+                start = start or h["ts"]
+            elif start:                     # returned or voided
+                spans.append((_league_day(start), _league_day(h["ts"])))
+                start = None
+        if start:                           # a decided offer still reads "submitted"; finalize archives it
+            end = o.get("archived_at")
+            spans.append((_league_day(start), _league_day(end) if end else None))
+
+    ended, two_way = {}, set()              # claim, release or offer sheet id -> the day it was settled
+    for e in ledger:
+        d = e.get("details") or {}
+        if e["type"] == "waiver_claim_withdraw":
+            ended[d.get("claim_txn_id")] = _league_day(e["created_at"])
+        elif e["type"] == "waiver_clear":
+            ended[d.get("released_txn_id")] = _league_day(e["created_at"])
+        elif e["type"] == "offer_sheet_decision":
+            ended[d.get("offer_id")] = date.fromisoformat(e["date"])
+        elif e["type"] == "release" and (d.get("_snapshot") or {}).get("type") == "two-way":
+            two_way.add(e["id"])
+    for e in ledger:
+        d = e.get("details") or {}
+        if e["type"] == "waiver_claim" and d.get("team") == team and d.get("released_txn_id") not in two_way:
+            ends = [x for x in (ended.get(e["id"]), ended.get(d.get("released_txn_id"))) if x]
+            spans.append((_league_day(e["created_at"]), min(ends, default=None)))
+        elif (e["type"] == "offer_sheet" and d.get("offering_team") == team and not d.get("outcome")
+              and (d.get("contract") or {}).get("type") != "two-way"):
+            spans.append((date.fromisoformat(e["date"]), ended.get(e["id"])))
+    return spans
+
+
+def strike_clock(since: date, today: date, spans: list[tuple[date, Optional[date]]] = ()) -> tuple[Optional[int], int, bool]:
+    """(days left to the next § 2.1 strike, days paused so far, paused now). The
+    clock counts only the days with nothing pending. None once all three passed."""
+    days = [since + timedelta(days=i) for i in range((today - since).days)]
+    paused = sum(any(a <= d and (b is None or d < b) for a, b in spans) for d in days)
+    ran = len(days) - paused
+    left = next((n - ran for n in STRIKE_DAYS if n > ran), None)
+    return left, paused, left is not None and any(a <= today and b is None for a, b in spans)
 
 
 def roster_minimum() -> None:
@@ -213,7 +264,7 @@ def roster_minimum() -> None:
     teams = fo_notify.teams_wanting("roster_minimum")
     today, bios = _today(), _bios()
     told = fo_notify.with_state(lambda s: dict(s.get("roster_min") or {}))
-    ledger = None
+    ledger = offers = None
     for team in teams:
         n = _roster_counts(team, bios)["roster"]
         if n >= ROSTER_MIN:
@@ -221,13 +272,16 @@ def roster_minimum() -> None:
             continue
         if ledger is None:
             ledger = _load_json(TRANSACTIONS_FILE, [])     # not the shared cache: that would keep it in memory
+            offers = _load_json(FA_OFFERS_FILE, [])
         since = short_since(team, read_history(team), ledger, today)
         since = date.fromisoformat(CLOCK_STARTS.get((team, since.isoformat()), since.isoformat()))
-        strike = next_strike(since, today)
-        soon = strike is not None and (strike - today).days <= STRIKE_WARN_DAYS
-        sig, last = f"{n}|{strike}|{soon}", told.get(team)
+        left, days_paused, paused = strike_clock(since, today, pending_spans(team, offers, ledger))
+        strike = None if left is None else today + timedelta(days=left)
+        soon = left is not None and left <= STRIKE_WARN_DAYS
+        sig, last = f"{n}|paused|{left}" if paused else f"{n}|{strike}|{soon}", told.get(team)
         if not last or last["sig"] != sig or (today - date.fromisoformat(last["date"])).days >= 7:
-            message = m.roster_minimum(team, n, ROSTER_MIN, since.isoformat(), strike and strike.isoformat())
+            message = m.roster_minimum(team, n, ROSTER_MIN, since.isoformat(), strike and strike.isoformat(),
+                                       days_paused, left if paused else None)
             if fo_notify.emit(team, "roster_minimum", message):
                 told[team] = {"sig": sig, "date": today.isoformat()}
 
