@@ -11,17 +11,21 @@ Three ways of not repeating:
 - **Changes** (`_changes`) compare today's data with yesterday's. The first look
   only takes a baseline, so turning an option on never posts a backlog.
 - **Roster limits** repeat weekly, or as soon as the problem changes.
+- **Under the roster minimum** goes out when a team drops below 14, when the
+  count changes, two days before each § 2.1 strike date, and once that date
+  passes (naming the next one). After the last strike date it repeats weekly.
 
 `fo-notify-seen.json` holds the baselines. Only this thread touches it.
 """
 from __future__ import annotations
 
-from datetime import date, timedelta
+import json
+from datetime import date, datetime, timedelta
 from typing import Callable, Optional
 
 from . import fo_channels, fo_messages as m, fo_notify
-from .constants import DATA_DIR, ROSTER_MAX, ROSTER_MIN, ROSTER_OFFSEASON_MAX, TWO_WAY_GAME_LIMIT, TWO_WAY_MAX, logger
-from .league_time import league_now
+from .constants import DATA_DIR, ROSTER_MAX, ROSTER_MIN, ROSTER_OFFSEASON_MAX, TRANSACTIONS_FILE, TWO_WAY_GAME_LIMIT, TWO_WAY_MAX, logger
+from .league_time import LEAGUE_TZ, league_now
 from .storage import _current_league_year, _load_json, _load_json_shared, _save_json, _season_start, read_csv
 
 SEEN_FILE = DATA_DIR / "fo-notify-seen.json"
@@ -30,6 +34,16 @@ YOUNG_MAX, VET_MIN = 24, 29      # same cut-offs as trade/index.html's wantsMatc
 ROSTER_WARN_DAYS = 14
 TWO_WAY_WARN_GAMES = 40          # same mark as the gold badge in teams/team.js
 RATINGS_DAYS = 14
+STRIKE_DAYS = (7, 14, 21)        # § 2.1: strikes 1, 2 and 3 weeks after a team drops under the minimum
+STRIKE_WARN_DAYS = 2
+SNAPSHOT_AT = "T23:40:00Z"       # nbn-cap-history.timer
+# Clocks the league office moved: (team, day it dropped under) -> day the clock
+# starts. Keyed by both, so a later shortfall isn't touched.
+CLOCK_STARTS = {
+    ("NOP", "2026-12-20"): "2026-12-26",   # signed Doug McDermott on the 26th; voided, he had retired
+}
+# The ledger types that can take a player off a roster.
+_REMOVES = {"release", "trade", "void_player", "option", "renounce", "offer_sheet_decision"}
 
 
 def _today() -> date:
@@ -149,8 +163,6 @@ def roster_problems(counts: dict, *, in_season: bool, days_to_opening: Optional[
             and 0 < days_to_opening <= ROSTER_WARN_DAYS:
         out.append(f"{signed} players signed. You have to be at {ROSTER_MAX} by opening night, "
                    f"in {days_to_opening} day{'s' if days_to_opening != 1 else ''}.")
-    if n < ROSTER_MIN:
-        out.append(f"{n} players on the roster. The fewest allowed is {ROSTER_MIN}.")
     if two_way > TWO_WAY_MAX:
         out.append(f"{two_way} two-way players. The most allowed is {TWO_WAY_MAX}.")
     return out
@@ -172,6 +184,56 @@ def two_way_problems(players: list[dict]) -> list[tuple[str, str]]:
             out.append((f"{p['slug']}:near", f"{name} has played {n} of the {TWO_WAY_GAME_LIMIT} games "
                                              "a two-way player gets."))
     return out
+
+
+def short_since(team: str, rows: list[dict], ledger: list[dict], today: date) -> date:
+    """The day a team now under the minimum dropped below it. `rows` is its cap
+    history, oldest first. A snapshot files an evening move under the next day,
+    so the ledger entry between the last full snapshot and the first short one
+    gives the real date."""
+    full = max((i for i, r in enumerate(rows) if r["roster"] >= ROSTER_MIN), default=None)
+    if full is None:
+        return date.fromisoformat(rows[0]["date"]) if rows else today
+    first = rows[full + 1]["date"] if full + 1 < len(rows) else None
+    after, until = rows[full]["date"] + SNAPSHOT_AT, first + SNAPSHOT_AT if first else "9"
+    moves = [e["created_at"] for e in ledger
+             if e.get("type") in _REMOVES and after < (e.get("created_at") or "") <= until
+             and f'"{team}"' in json.dumps(e.get("details"))]
+    if moves:
+        return datetime.fromisoformat(max(moves).replace("Z", "+00:00")).astimezone(LEAGUE_TZ).date()
+    return date.fromisoformat(first) if first else today
+
+
+def next_strike(since: date, today: date) -> Optional[date]:
+    return next((d for d in (since + timedelta(days=n) for n in STRIKE_DAYS) if d > today), None)
+
+
+def roster_minimum() -> None:
+    from .cap_history import _roster_counts, read_history
+    teams = fo_notify.teams_wanting("roster_minimum")
+    today, bios = _today(), _bios()
+    told = fo_notify.with_state(lambda s: dict(s.get("roster_min") or {}))
+    ledger = None
+    for team in teams:
+        n = _roster_counts(team, bios)["roster"]
+        if n >= ROSTER_MIN:
+            told.pop(team, None)
+            continue
+        if ledger is None:
+            ledger = _load_json(TRANSACTIONS_FILE, [])     # not the shared cache: that would keep it in memory
+        since = short_since(team, read_history(team), ledger, today)
+        since = date.fromisoformat(CLOCK_STARTS.get((team, since.isoformat()), since.isoformat()))
+        strike = next_strike(since, today)
+        soon = strike is not None and (strike - today).days <= STRIKE_WARN_DAYS
+        sig, last = f"{n}|{strike}|{soon}", told.get(team)
+        if not last or last["sig"] != sig or (today - date.fromisoformat(last["date"])).days >= 7:
+            message = m.roster_minimum(team, n, ROSTER_MIN, since.isoformat(), strike and strike.isoformat())
+            if fo_notify.emit(team, "roster_minimum", message):
+                told[team] = {"sig": sig, "date": today.isoformat()}
+
+    def write(s):
+        s["roster_min"] = told
+    fo_notify.with_state(write)
 
 
 def roster_limits() -> None:
@@ -501,6 +563,7 @@ DAILY: dict[str, Callable[[], None]] = {
     "qualifying_offers": qualifying_offers,
     "fa_holds": fa_holds,
     "offer_sheets": offer_sheets,
+    "roster_minimum": roster_minimum,
     "roster_limits": roster_limits,
     "games_today": games_today,
     "lineups": lineups,

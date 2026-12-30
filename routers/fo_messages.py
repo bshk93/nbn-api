@@ -132,6 +132,18 @@ def roster_limit(team: str, problems: list[str]) -> dict:
                f"/teams/{team}/", "Open your roster")
 
 
+def roster_minimum(team: str, players: int, need: int, since: str, strike: Optional[str]) -> dict:
+    """`strike` is the next § 2.1 strike date, or None once all three have passed."""
+    short = need - players
+    fix = f"Sign {short} player{_s(short)}"
+    fix += (f" before **{day(strike)}**, or each member of your front office gets an activity strike."
+            if strike else " as soon as you can.")
+    return msg(f"You're under the {need}-player minimum",
+               f"You have {players} player{_s(players)} and need {need}. Two-way players don't count. "
+               f"Your clock started {day(since)}.\n\n{fix}\n\nThe rule is § 2.1 of the rulebook.",
+               "/free-agency/", "Open free agency")
+
+
 def trade_deadline(days: int, deadline: str) -> dict:
     return msg("Trade deadline " + _in_days(days),
                f"The trade deadline is {day(deadline)}. Trades need every team's consent and "
@@ -342,6 +354,8 @@ _EVENTS = [
     ("qualifying_offers", "deadlines", "Qualifying offers due",
      lambda t: qualifying_offers_due(t, 7, ["Sample Player"])),
     ("fa_holds", "deadlines", "Free agent holds expiring", lambda t: fa_holds_due(t, 7, ["Sample Player"])),
+    ("roster_minimum", "deadlines", "Under the roster minimum",
+     lambda t: roster_minimum(t, 13, 14, "2026-12-27", "2027-01-03")),
     ("roster_limit", "deadlines", "Roster limits",
      lambda t: roster_limit(t, ["16 players on the roster. The most allowed is 15."])),
     ("rotation_gap", "deadlines", "Rotation player left your team",
@@ -391,6 +405,7 @@ _EVENTS = [
 ]
 
 _DEFAULT = {"deadlines": "post", "replies": "post", "gameday": "off", "players": "off", "market": "off"}
+_DEFAULT_FOR = {"roster_minimum": "ping"}      # it costs a strike, so it pings unless a team says not to
 
-EVENTS = {eid: {"id": eid, "group": group, "label": label, "default": _DEFAULT[group], "example": example}
+EVENTS = {eid: {"id": eid, "group": group, "label": label, "default": _DEFAULT_FOR.get(eid, _DEFAULT[group]), "example": example}
           for eid, group, label, example in _EVENTS}
