@@ -25,7 +25,8 @@ a team without one shows as its abbreviation.
 ratings or contracts: it keeps the fields named "XXX receives" / "XXX releases"
 and drops the italic part of each line. So anything the committee must enter (a
 pick's protection, the team it came from) goes in the plain part, never in
-`detail`.
+`detail`. The old team is named only when three or more teams are in the trade:
+with two it can only be the other one.
 """
 from __future__ import annotations
 
@@ -183,10 +184,11 @@ def card(rec: dict) -> dict:
     """The whole message: embed and buttons. Buttons go once voting closes."""
     logos = tradeblock_board.saved_logos()
     named = {t: f"{logos[t]} {t}" if logos.get(t) else t for t in _teams(rec)}
+    show_from = len(rec["sides"]) > 2       # with two teams it can only be the other one
     fields = []
     for s in rec["sides"]:
         fields += _fields(f"{named[s['team']]} receives", [
-            f"{a['name']} ({a['from']})" + (f" · *{a['detail']}*" if a.get("detail") else "") for a in s["receives"]])
+            a["name"] + (f" ({a['from']})" if show_from else "") + (f" · *{a['detail']}*" if a.get("detail") else "") for a in s["receives"]])
     for s in rec["sides"]:
         fields += _fields(f"{named[s['team']]} releases", [a["name"] for a in s["releases"]])
     counts = _counts(rec)
