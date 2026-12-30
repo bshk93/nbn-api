@@ -284,6 +284,16 @@ board's thread, after the board.
   run posts nothing.
 - State is `tradeblock-alerts.json`. Pinned by `tests/test_tradeblock_alerts.py`.
 
+### How-to (`routers/tradeblock_howto.py`)
+
+One post that explains the channel, with links to `/trade` and the rosters. It
+goes up once, the first minute after a deploy, and the bot pins it (it needs
+Pin Messages there; refused, it tries again daily). The daily board never
+replaces it. Change the wording in the module and the same post is edited; it
+states the 11am post, `MIN_OVR` and the 2-week rule, so keep those true. State
+is `tradeblock-howto.json`: delete it to have it posted afresh. Pinned by
+`tests/test_tradeblock_howto.py`.
+
 ## Front office notifications (`routers/fo_*.py`)
 
 A team's own feed in a private Discord thread, one per team, all under

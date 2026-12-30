@@ -18,6 +18,7 @@ import routers.fa_notify as fa  # noqa: E402
 import routers.fo_channels as ch  # noqa: E402
 import routers.tradeblock_alerts as ta  # noqa: E402
 import routers.tradeblock_board as tb  # noqa: E402
+import routers.tradeblock_howto as th  # noqa: E402
 from routers.league_time import LEAGUE_TZ  # noqa: E402
 
 FAILS = []
@@ -248,13 +249,14 @@ def broken():
 
 ran = []
 real = ta.step, tb.tick, tb.time.sleep
+th.step = lambda: ran.append(0)
 ta.step, tb.tick, tb.time.sleep = lambda: ran.append(1), broken, stop
 try:
     tb._run()
 except Stop:
     pass
 ta.step, tb.tick, tb.time.sleep = real
-check("alerts run even when the board fails", ran == [1])
+check("the how-to and alerts run even when the board fails", ran == [0, 1])
 
 print()
 if FAILS:

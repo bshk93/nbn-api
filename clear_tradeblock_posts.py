@@ -129,10 +129,12 @@ def read_post(content: str, roster: dict[str, str], everyone: list[str]) -> tupl
 
 def is_board(msg: dict, board_ids: set[str]) -> bool:
     """The live board, by its saved ids and by its title in case those were
-    lost, or one of the bot's 24-hour posts (`tradeblock_alerts.py`)."""
+    lost, the how-to (`tradeblock_howto.py`), or one of the bot's 24-hour
+    posts (`tradeblock_alerts.py`)."""
     from routers.tradeblock_alerts import TITLES
+    from routers.tradeblock_howto import TITLE
     return msg["id"] in board_ids or (bool((msg.get("author") or {}).get("bot")) and any(
-        (e.get("title") or "").split(" · ")[0] == "Tradeblock"
+        (e.get("title") or "").split(" · ")[0] in ("Tradeblock", TITLE)
         or (e.get("title") or "").endswith(tuple(TITLES.values())) for e in msg.get("embeds") or []))
 
 
