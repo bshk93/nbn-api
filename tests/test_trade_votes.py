@@ -131,8 +131,15 @@ check("it edits the Discord post", len(QUEUE) == 1 and QUEUE[0]["edit"] == "m1"
       and bar("<a:jazz:22>", 1, 5, 50) in field(QUEUE[0]["payload"], "Who won?"))
 check("the list is public and holds no Discord ids", "message" not in tv.list_trade_votes()[0])
 
-print("\nafter seven days")
-STORE["t1"]["closes_at"] = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+print("\nafter thirty days")
+def opened(**ago):
+    return (datetime.now(timezone.utc) - timedelta(**ago)).isoformat()
+
+
+STORE["t1"].update(opened_at=opened(days=29), closes_at=opened(days=22))
+check("a trade posted under the 7-day limit gets the 30 days too",
+      tv.is_open(STORE["t1"]) and tv.list_trade_votes()[0]["closes_at"] > opened())
+STORE["t1"]["opened_at"] = opened(days=30, minutes=1)
 r = click("1", "UTA")
 check("a click takes the vote buttons off and counts nothing",
       labels(r["data"]) == ["View trade"] and STORE["t1"]["votes"]["Ann"]["choice"] == "even")
@@ -145,7 +152,7 @@ except HTTPException as exc:
 print("\nbig trades")
 big = tv._fields("BOS receives", ["x" * 100] * 25)
 check("a long side splits under Discord's field limit", len(big) == 3 and all(len(f["value"]) <= 1024 for f in big))
-five = {**STORE["t1"], "closes_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
+five = {**STORE["t1"], "opened_at": opened(days=1),
         "sides": [{"team": t, "receives": [], "releases": []} for t in ("BOS", "UTA", "LAL", "MIA", "SAS")]}
 check("five teams wrap to a second row", [len(row["components"]) for row in tv.card(five)["components"]] == [5, 2])
 

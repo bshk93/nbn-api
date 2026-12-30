@@ -181,7 +181,7 @@ id, with the trade as it stood that day, so later ratings never rewrite the card
 
 - **One vote per member**, by linked Discord account or on `nbn.today/trades/`,
   into the same record. Any member may vote, the trade's own teams included.
-  Voting closes after 7 days (`VOTE_DAYS`).
+  Voting closes 30 days after the trade (`VOTE_DAYS`, counted from `opened_at`).
 - **Discord shows counts, the site shows names** (decided 2026-12-28).
 - A Discord click redraws the card in its reply; a site vote edits the post
   (`discord_transport.edit`), using the message id saved on delivery.

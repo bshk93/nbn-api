@@ -8,7 +8,8 @@ One vote per member, from Discord or nbn.today/trades/, into the same record.
 Decided 2026-12-28:
 
 * any member can vote, the teams in the trade included;
-* voting closes after 7 days, so it stays what people thought at the time;
+* voting closes 30 days after the trade (`VOTE_DAYS`; 7 until 2026-12-30), counted
+  from `opened_at`, so a change to it covers trades already posted;
 * Discord shows counts only; the site lists who voted for what.
 
 Trades before the buttons carry the emoji reactions on their posts, brought in
@@ -54,7 +55,7 @@ router = APIRouter()
 
 # Not trade-votes.json: that is an August 2026 tally of the same reactions, another shape.
 TRADE_VOTES_FILE = DATA_DIR / "trade-ballots.json"  # {txn_id: record}
-VOTE_DAYS = 7
+VOTE_DAYS = 30
 EVEN = "even"
 PREFIX = "trade_won"            # custom_id: trade_won:{choice}:{txn_id}
 UPDATE_MESSAGE = 7
@@ -139,7 +140,8 @@ def _counts(rec: dict) -> dict[str, int]:
 
 
 def _closes(rec: dict) -> datetime:
-    return datetime.fromisoformat(rec["closes_at"])
+    # Older records also hold a `closes_at` from the 7-day limit. It is not read.
+    return datetime.fromisoformat(rec["opened_at"]) + timedelta(days=VOTE_DAYS)
 
 
 def is_open(rec: dict) -> bool:
@@ -230,8 +232,7 @@ def post_trade(item: dict, number: int, txn_id: str) -> bool:
         rec = {"txn_id": txn_id, "number": number,
                "league_year": (item.get("finalized") or {}).get("league_year"),
                "sides": _sides(item), "votes": {},
-               "opened_at": now.isoformat(timespec="seconds"),
-               "closes_at": (now + timedelta(days=VOTE_DAYS)).isoformat(timespec="seconds")}
+               "opened_at": now.isoformat(timespec="seconds")}
         with _lock:
             store = _load()
             store[txn_id] = rec
@@ -295,7 +296,8 @@ class VoteBody(BaseModel):
 
 
 def _public(rec: dict) -> dict:
-    return {**{k: rec.get(k) for k in ("txn_id", "number", "league_year", "sides", "opened_at", "closes_at")},
+    return {**{k: rec.get(k) for k in ("txn_id", "number", "league_year", "sides", "opened_at")},
+            "closes_at": _closes(rec).isoformat(timespec="seconds"),
             "open": is_open(rec), "counts": _counts(rec), "unlinked": rec.get("unlinked") or {},
             "imported": bool(rec.get("imported")),
             "votes": {name: v["choice"] for name, v in rec["votes"].items()}}
