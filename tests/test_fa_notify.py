@@ -162,6 +162,11 @@ check("the clock posts are cards: player in the title, linked to the player page
       start["title"] == "🕐 Stephen Curry: FFA clock started"
       and start["url"].endswith("/players/?p=curry-stephen"), start)
 check("...the deadline in its own field", "<t:" in field(start, "Offers close"), start)
+check("...in named league time, across DST, then the reader's own",
+      fn._deadline("2027-01-01T14:30:00+00:00")
+      == "**Fri, Jan 1, 9:30 AM ET** (<t:1798813800:R>)\nYour time: <t:1798813800:f>"
+      and "Thu, Jul 1, 12:05 PM ET" in fn._deadline("2027-07-01T16:05:00Z"),
+      fn._deadline("2027-01-01T14:30:00+00:00"))
 check("...the headshot from our cache, not the scraped URL",
       start["thumbnail"]["url"].endswith("/api/players/curry-stephen/headshot"), start)
 check("...and position, age and OVR in the footer",

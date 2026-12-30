@@ -39,7 +39,7 @@ from typing import Optional
 from . import discord_transport as transport
 from .discord_notify import (SITE, _contract_breakdown, _contract_str, _dollars,
                              _method_str, _player_name)
-from .league_time import league_today
+from .league_time import LEAGUE_TZ, league_today
 from .players import (_primary_pos, effective_secondary, load_player_bios,
                       ovr_shared)
 
@@ -121,7 +121,14 @@ def _stamp(ts: Optional[str], style: str = "f") -> str:
 
 
 def _deadline(ts: Optional[str]) -> str:
-    return f"{_stamp(ts)} ({_stamp(ts, 'R')})"
+    """The deadline in league time, named, then in the reader's own. Discord
+    renders `<t:…>` in local time but never says so or names a zone."""
+    at = _parse_ts(ts)
+    if not at:
+        return "—"
+    et = at.astimezone(LEAGUE_TZ)
+    return (f"**{et:%a, %b} {et.day}, {et.hour % 12 or 12}:{et:%M %p} ET** ({_stamp(ts, 'R')})\n"
+            f"Your time: {_stamp(ts)}")
 
 
 def _name(slug: str) -> str:
