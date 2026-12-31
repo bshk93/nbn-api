@@ -109,6 +109,8 @@ CHECK_SECTIONS: dict[str, tuple[str, ...]] = {
     "minimum_salary":             ("3.12",),
     "non_bird_year1":             ("3.8",),
     "declined_rookie_option":     ("3.1",),
+    # a prospect joins through the draft; signing him early would skip it.
+    "not_a_draft_prospect":       ("7.1",),
     "offer_sheet_already_open":   ("3.15",),
     "offer_sheet_decision":       ("3.15",),
     "offer_sheet_own_player":     ("3.15",),
