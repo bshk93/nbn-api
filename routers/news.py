@@ -18,6 +18,7 @@ from .auth import get_token_info, has_role, require_role, _resolve_token, load_m
 from .players import load_player_bios, load_ovr
 from .league_time import league_today
 from . import inbox
+from . import news_mock as md
 from . import news_rankings as pr
 
 router = APIRouter()
@@ -62,6 +63,8 @@ def _article_teaser(a: dict, limit: int = 280) -> str:
     if pr.is_ranking(a) and a.get("final"):
         return " · ".join(f"{'T-' if r.get('tied') else ''}{r['rank']}. {r['team']}"
                           for r in a["final"][:5])
+    if md.is_mock(a):
+        return md.teaser(a)
     return ""
 
 
@@ -209,6 +212,10 @@ def _article_view(a: dict, viewer: Optional[str] = None) -> dict:
             "voters": len(a.get("voters") or []),
         }
         out["viewer_is_voter"] = pr.is_voter(a, viewer)
+    # A card shows the year and the top of the board, never 60 write-ups.
+    if md.is_mock(a):
+        out["mock"] = {"year": (a.get("mock") or {}).get("year"),
+                       "picks": [{k: v for k, v in p.items() if k != "note"} for p in md.filled(a)[:5]]}
     return out
 
 
@@ -279,10 +286,13 @@ class ArticleCreate(BaseModel):
     cover_image: Optional[str] = None
     tags: list[str] = []
     # Article type. Omitted or "custom" is the ordinary written article; the
-    # power-rankings type adds the ballot block (see routers/news_rankings.py).
+    # power-rankings type adds the ballot block (see routers/news_rankings.py),
+    # and the mock-draft type a pick board (routers/news_mock.py).
     type: Optional[str] = None
     series_id: Optional[str] = None
     prev_id: Optional[str] = None
+    # Mock drafts only: the draft the board is for.
+    year: Optional[int] = None
 
 
 class VotersIn(BaseModel):
@@ -316,6 +326,8 @@ class ArticlePatch(BaseModel):
     body: Optional[str] = None
     cover_image: Optional[str] = None
     tags: Optional[list[str]] = None
+    # Mock drafts only: the whole board, {year, picks: [...]}, replaced as sent.
+    mock: Optional[dict] = None
 
 
 class PublishIn(BaseModel):
@@ -337,6 +349,21 @@ def _can_edit(a: dict, info: dict) -> bool:
     if _can_publish(info):
         return True
     return a.get("author") == info["name"]
+
+
+def _require_content(a: dict) -> None:
+    """Refuse to submit or publish an article with nothing in it.
+
+    A ranking's article *is* the table, so it may go out without an intro; what
+    it cannot publish without is ballots, which `pr.freeze` enforces. A mock
+    draft is the same with its board: no intro is fine, no prospects is not.
+    """
+    if md.is_mock(a):
+        if not md.filled(a):
+            raise HTTPException(status_code=422, detail="Name at least one prospect on the board")
+        return
+    if not (a.get("body") or "").strip() and not pr.is_ranking(a):
+        raise HTTPException(status_code=422, detail="Cannot publish an empty article")
 
 
 # ── Routes ──────────────────────────────────────────────────────────────────────
@@ -397,6 +424,11 @@ def create_article(body: ArticleCreate, info: dict = Depends(get_token_info)):
     }
     if body.type == pr.PR_TYPE:
         article.update(pr.scaffold(body.series_id, body.prev_id))
+    elif body.type == md.MOCK_TYPE:
+        try:
+            article.update(md.scaffold(body.year))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
     elif body.type not in (None, "", "custom"):
         raise HTTPException(status_code=422, detail=f"unknown article type: {body.type}")
     with _news_lock:
@@ -438,6 +470,13 @@ def patch_article(article_id: str, body: ArticlePatch, info: dict = Depends(get_
             a["cover_image"] = body.cover_image.strip() or None
         if body.tags is not None:
             a["tags"] = _clean_tags(body.tags)
+        if body.mock is not None:
+            if not md.is_mock(a):
+                raise HTTPException(status_code=422, detail="Not a mock-draft article")
+            try:
+                a["mock"] = md.clean(body.mock)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc))
         a["updated_at"] = datetime.now(timezone.utc).isoformat()
         _save_article(a)
     log_write(info, f"PATCH news/{article_id}")
@@ -454,8 +493,7 @@ def submit_article(article_id: str, info: dict = Depends(get_token_info)):
             raise HTTPException(status_code=403, detail="Only the author can submit this article")
         if a.get("status") != "draft":
             raise HTTPException(status_code=422, detail="Only drafts can be submitted")
-        if not (a.get("body") or "").strip():
-            raise HTTPException(status_code=422, detail="Cannot submit an empty article")
+        _require_content(a)
         now = datetime.now(timezone.utc).isoformat()
         a["status"] = "submitted"
         a["submitted_at"] = now
@@ -562,10 +600,7 @@ def publish_article(article_id: str, body: PublishIn, info: dict = Depends(get_t
             raise HTTPException(status_code=404, detail="Article not found")
         if not _may_publish_article(a, info):
             raise HTTPException(status_code=403, detail="Not authorized to publish this article")
-        # A ranking's article *is* the table, so it may publish without an intro;
-        # what it cannot publish without is ballots, which `pr.freeze` enforces.
-        if not (a.get("body") or "").strip() and not pr.is_ranking(a):
-            raise HTTPException(status_code=422, detail="Cannot publish an empty article")
+        _require_content(a)
         if a.get("status") not in ("submitted", "draft"):
             raise HTTPException(status_code=422, detail="Only queued or draft articles can be published")
         if pr.is_ranking(a):

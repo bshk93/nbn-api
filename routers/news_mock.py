@@ -1,0 +1,105 @@
+"""The mock-draft article type.
+
+A mock draft is an ordinary article with a pick board attached: `mock` holds
+the draft year and one row per pick, each naming who picks, the prospect they
+take and a short write-up. The body is the intro and may be empty, like a
+power-rankings edition, because the board *is* the article.
+
+Prospects are free text on purpose. NBN drafts real NBA prospects, and a
+player only gets a bio (and a slug) once a team actually drafts him, so a mock
+names people the site has no record of yet. The board is the author's opinion,
+not league state: nothing here reads or writes picks, rosters or bios, and the
+order the editor loads is only a starting point the author can rearrange.
+
+Pure by design, like routers/news_rankings.py: no FastAPI, no file I/O.
+"""
+from __future__ import annotations
+
+from typing import Optional
+
+from .constants import VALID_TEAMS
+
+MOCK_TYPE = "mock_draft"
+
+# Two full rounds. A longer board is a typo, not a mock.
+MAX_PICKS = 60
+
+# Per-field caps. Generous for a name or school, and a write-up is a paragraph
+# or two, not an article of its own.
+_LIMITS = {"prospect": 80, "pos": 12, "school": 80, "note": 2000}
+
+
+def is_mock(a: Optional[dict]) -> bool:
+    return (a or {}).get("type") == MOCK_TYPE
+
+
+def scaffold(year: Optional[int]) -> dict:
+    """The extra fields a mock-draft article carries, merged in at create."""
+    return {"type": MOCK_TYPE, "mock": {"year": _clean_year(year), "picks": []}}
+
+
+def _clean_year(year) -> Optional[int]:
+    if year in (None, ""):
+        return None
+    try:
+        y = int(year)
+    except (TypeError, ValueError):
+        raise ValueError("year must be a number")
+    if not 2020 <= y <= 2100:
+        raise ValueError("year must be between 2020 and 2100")
+    return y
+
+
+def _team(value, field: str, n: int) -> str:
+    t = str(value or "").strip().upper()
+    if t and t not in VALID_TEAMS:
+        raise ValueError(f"pick {n}: unknown {field} {t!r}")
+    return t
+
+
+def clean(mock) -> dict:
+    """Validate and normalise a board sent by the editor. Raises ValueError.
+
+    Picks are renumbered 1..N in the order sent, so the editor's row order is
+    the draft order and a moved row can never leave two picks sharing a number.
+    `round` is kept as sent (1 or 2): it is where the author drew the line, and
+    deriving it from 30 picks a round would be wrong for a forfeited pick.
+    """
+    if not isinstance(mock, dict):
+        raise ValueError("mock must be an object")
+    picks = mock.get("picks") or []
+    if not isinstance(picks, list):
+        raise ValueError("picks must be a list")
+    if len(picks) > MAX_PICKS:
+        raise ValueError(f"a mock draft has at most {MAX_PICKS} picks")
+    out = []
+    for i, p in enumerate(picks, 1):
+        if not isinstance(p, dict):
+            raise ValueError(f"pick {i} must be an object")
+        rnd = p.get("round", 1)
+        if rnd not in (1, 2, "1", "2"):
+            raise ValueError(f"pick {i}: round must be 1 or 2")
+        row = {
+            "pick": i,
+            "round": int(rnd),
+            "team": _team(p.get("team"), "team", i),
+            "orig": _team(p.get("orig"), "original team", i),
+        }
+        for k, cap in _LIMITS.items():
+            v = str(p.get(k) or "").strip()
+            if len(v) > cap:
+                raise ValueError(f"pick {i}: {k} is longer than {cap} characters")
+            row[k] = v
+        out.append(row)
+    return {"year": _clean_year(mock.get("year")), "picks": out}
+
+
+def filled(a: dict) -> list[dict]:
+    """The picks that name a prospect — what the board actually says."""
+    return [p for p in ((a.get("mock") or {}).get("picks") or []) if p.get("prospect")]
+
+
+def teaser(a: dict, n: int = 5) -> str:
+    """The top of the board, for a card or a Discord unfurl with no intro."""
+    return " · ".join(f"{p['pick']}. {p['team'] or '?'} {p['prospect']}"
+                      for p in filled(a)[:n])
