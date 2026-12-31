@@ -1,6 +1,6 @@
 """The pinned how-to in the tradeblock channel.
 
-Posted once and pinned, never replaced by the daily board. A change to the
+Posted once and pinned, beside the live board. A change to the
 wording below edits the same post. `step()` runs on the board's thread; once
 the post is up and pinned it reads one small file and stops there.
 
@@ -33,7 +33,7 @@ def render() -> dict:
             "- Say if you're buying, retooling or selling, and what you want back.\n"
             "- Traded players and picks come off on their own.\n\n"
             "**What you'll see here**\n"
-            "- **Daily post, 11am ET:** top names, latest changes, and who's buying or selling. "
+            "- **The live board:** one post that updates itself with top names, latest changes, and who's buying or selling. "
             "Pick a team from the dropdown to see its whole block.\n"
             f"- **Big names:** a player rated {MIN_OVR}+ gets his own post for 24 hours.\n\n"
             "**Keep it fresh**\n"
