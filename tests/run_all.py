@@ -43,7 +43,7 @@ MODULES = [
     "test_signing_books", "test_split_players", "test_trc_discord", "test_trade_votes", "test_import_trade_votes", "test_injuries",
     "test_tetris", "test_quadrants", "test_headshots", "test_tweets", "test_js_mirrors", "test_tradeblock_names", "test_private_writes", "test_ratings_changes_race", "test_txn_package", "test_contract_checks", "test_uploads", "test_put_roster", "test_create_player_lock", "test_migrate_dead_type", "test_arenas",
     "test_box_health", "test_fa_hold_sweep", "test_game_day", "test_invest",
-    "test_nbntv_schedule", "test_pick_swaps", "test_pickem", "test_picks_structure", "test_picks_resolve",
+    "test_nbntv_schedule", "test_pick_swaps", "test_pickem", "test_picks_structure", "test_picks_resolve", "test_pick_history", "test_trade_tree",
     "test_team_option_sweep", "test_odds_refresh",
     "test_achievements", "test_nfl_accounts", "test_nfl_bets", "test_results_post", "test_fo_notify",
     "test_cup_final", "test_declined_rookie_option", "test_draft_pick_hold", "test_negotiation",
