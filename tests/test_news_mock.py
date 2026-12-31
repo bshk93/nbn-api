@@ -82,6 +82,15 @@ raises("an overlong note", lambda: md.clean({"picks": [{"note": "x" * 2001}]}))
 raises("a silly year", lambda: md.clean({"year": 1999, "picks": []}))
 raises("picks not a list", lambda: md.clean({"picks": "nope"}))
 
+TEAMS30 = sorted(md.VALID_TEAMS)
+kept = md.clean({"picks": [], "basis": {"as_of": "2026-12-31", "order": TEAMS30, "owners": {"1-ATL": "UTA", "2-BOS": ""}}})
+check("the loaded order is kept", kept["basis"]["order"] == TEAMS30 and kept["basis"]["owners"]["1-ATL"] == "UTA")
+check("no basis, no key", "basis" not in md.clean({"picks": []}))
+raises("a basis missing a team", lambda: md.clean({"picks": [], "basis": {"as_of": "2026-12-31", "order": TEAMS30[:-1]}}))
+raises("a basis with a bad owner key", lambda: md.clean(
+    {"picks": [], "basis": {"as_of": "2026-12-31", "order": TEAMS30, "owners": {"3-ATL": "UTA"}}}))
+raises("a basis with a bad date", lambda: md.clean({"picks": [], "basis": {"as_of": "soon", "order": TEAMS30}}))
+
 check("teaser reads the filled picks only",
       md.teaser({"mock": board}) == "1. CHA AJ Dybantsa")
 

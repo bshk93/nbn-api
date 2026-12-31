@@ -100,7 +100,42 @@ def clean(mock) -> dict:
             raise ValueError(f"pick {i}: bad player slug {slug!r}")
         row["slug"] = slug
         out.append(row)
-    return {"year": _clean_year(mock.get("year")), "picks": out}
+    out_mock = {"year": _clean_year(mock.get("year")), "picks": out}
+    basis = _clean_basis(mock.get("basis"))
+    if basis:
+        out_mock["basis"] = basis
+    return out_mock
+
+
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_OWNER_KEY = re.compile(r"^[12]-[A-Z]{3}$")
+
+
+def _clean_basis(basis) -> Optional[dict]:
+    """The draft order the board was loaded from, so the editor can tell the
+    author when standings or pick ownership have moved since: `as_of` (the
+    day), `order` (all 30 teams, worst record first) and `owners` (who held
+    each slot then, keyed "round-ORIG"). Optional; None clears it."""
+    if not basis:
+        return None
+    if not isinstance(basis, dict):
+        raise ValueError("basis must be an object")
+    as_of = str(basis.get("as_of") or "")
+    if not _DATE.match(as_of):
+        raise ValueError("basis.as_of must be YYYY-MM-DD")
+    order = [str(t).upper() for t in (basis.get("order") or [])]
+    if sorted(order) != sorted(VALID_TEAMS):
+        raise ValueError("basis.order must list all 30 teams once")
+    owners = basis.get("owners") or {}
+    if not isinstance(owners, dict) or len(owners) > 60:
+        raise ValueError("basis.owners must be an object of at most 60 picks")
+    clean_owners = {}
+    for k, v in owners.items():
+        v = str(v or "").upper()
+        if not _OWNER_KEY.match(str(k)) or k[2:] not in VALID_TEAMS or (v and v not in VALID_TEAMS):
+            raise ValueError(f"basis.owners: bad entry {k!r}")
+        clean_owners[k] = v
+    return {"as_of": as_of, "order": order, "owners": clean_owners}
 
 
 def filled(a: dict) -> list[dict]:
