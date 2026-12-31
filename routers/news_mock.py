@@ -5,16 +5,19 @@ the draft year and one row per pick, each naming who picks, the prospect they
 take and a short write-up. The body is the intro and may be empty, like a
 power-rankings edition, because the board *is* the article.
 
-Prospects are free text on purpose. NBN drafts real NBA prospects, and a
-player only gets a bio (and a slug) once a team actually drafts him, so a mock
-names people the site has no record of yet. The board is the author's opinion,
-not league state: nothing here reads or writes picks, rosters or bios, and the
-order the editor loads is only a starting point the author can rearrange.
+A pick names its prospect two ways: `slug`, when he has a profile in the
+draft class (routers/prospects.py), and the prospect/pos/school text, which
+the editor fills from that profile and the author can still change. A pick
+with no slug is fine: a mock can name someone nobody has filed yet. The board
+is the author's opinion, not league state: nothing here reads or writes picks,
+rosters or bios, and the order the editor loads is only a starting point the
+author can rearrange.
 
 Pure by design, like routers/news_rankings.py: no FastAPI, no file I/O.
 """
 from __future__ import annotations
 
+import re
 from typing import Optional
 
 from .constants import VALID_TEAMS
@@ -27,6 +30,8 @@ MAX_PICKS = 60
 # Per-field caps. Generous for a name or school, and a write-up is a paragraph
 # or two, not an article of its own.
 _LIMITS = {"prospect": 80, "pos": 12, "school": 80, "note": 2000}
+
+_SLUG = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
 
 def is_mock(a: Optional[dict]) -> bool:
@@ -90,6 +95,10 @@ def clean(mock) -> dict:
             if len(v) > cap:
                 raise ValueError(f"pick {i}: {k} is longer than {cap} characters")
             row[k] = v
+        slug = str(p.get("slug") or "").strip()
+        if slug and (len(slug) > 80 or not _SLUG.match(slug)):
+            raise ValueError(f"pick {i}: bad player slug {slug!r}")
+        row["slug"] = slug
         out.append(row)
     return {"year": _clean_year(mock.get("year")), "picks": out}
 

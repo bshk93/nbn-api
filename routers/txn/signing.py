@@ -5,7 +5,7 @@ from typing import Optional
 
 from fastapi import HTTPException
 
-from .. import season_calendar
+from .. import prospects, season_calendar
 from ..constants import CAP_LEVELS_FILE, DATA_DIR, TRANSACTIONS_FILE, VALID_TEAMS, _state_lock
 from ..players import (
     _build_team_map, _display_name, _scrub_trading_block, load_player_bios, save_player_bios,
@@ -263,6 +263,17 @@ def _validate_sign(details: SignDetails, ctx: dict) -> list[CheckResult]:
         checks.append(CheckResult(
             check="contract_has_salary_years", passed=False, level="error",
             message="This contract has no salary years — nothing would actually be signed. Add at least one season.",
+        ))
+
+    # A prospect whose draft is still to come joins through the draft, not a
+    # signing (routers/prospects.py). Not on a roster, so the team map is moot.
+    bio = bios.get(details.player) or {}
+    if prospects.is_prospect(details.player, bio, {}, ctx.get("txn_date")):
+        checks.append(CheckResult(
+            check="not_a_draft_prospect", passed=False, level="error",
+            message=f"{details.player} is in the {bio.get('draft_year')} draft class and hasn't been "
+                    "drafted yet. He can join a team through the draft, or sign as a free agent "
+                    "if he goes undrafted.",
         ))
 
     books = _signing_books(team, details.player, details.contract.salaries, bios, season,

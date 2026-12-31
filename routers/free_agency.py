@@ -27,7 +27,7 @@ from typing import Optional
 from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Request
 from pydantic import BaseModel
 
-from . import fa_notify, fo_hooks, inbox, revisions, years_of_service
+from . import fa_notify, fo_hooks, inbox, prospects, revisions, years_of_service
 from .roster_move_notify import announce_fa_result
 from .auth import (get_token_info, has_role, load_members,
                    require_any_role, require_role)
@@ -120,6 +120,7 @@ def _fa_pool(bios: dict, team_map: dict, season: str, cap_levels: Optional[dict]
     if cap_levels is None:
         cap_levels = _load_cap_levels()
     pool: dict[str, dict] = {}
+    today = league_today_str()
     years_seen: set[str] = set()
     renounced: list[str] = []
     unsigned: list[str] = []
@@ -151,6 +152,10 @@ def _fa_pool(bios: dict, team_map: dict, season: str, cap_levels: Optional[dict]
                 continue
 
             if not bio.get("type") and slug not in team_map and not cap_map and not bio.get("retired"):
+                # A prospect whose draft is still to come can't be signed: he
+                # joins through the draft, or as a free agent once it passes.
+                if not salaries and prospects.is_prospect(slug, bio, team_map, today):
+                    continue
                 (renounced if salaries else unsigned).append(slug)
 
     target_year = min(years_seen) if years_seen else season
