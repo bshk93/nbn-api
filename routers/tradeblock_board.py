@@ -1,13 +1,14 @@
-"""The live tradeblock board: one short message, posted daily and kept current.
+"""The live tradeblock board: one short message, posted once and kept current.
 
 One message in `DISCORD_TRADEBLOCK_CHANNEL`, made to fit a phone screen or two:
 the best players being shopped, the best being listened on, what changed lately
 and who is buying or selling. Two dropdowns (`PREFIX`) answer with any team's
-whole block, shown only to whoever asked. A new board goes up each morning
-(`POST_AT`, ET), which is what marks the channel unread, and the old one is
-deleted once the new one is up, so there is only ever one.
+whole block, shown only to whoever asked. It goes up once and stays: someone
+may have pinned it, so it is never reposted while it is still there. One that
+was deleted is replaced at its next change.
 
-Between posts the board is edited in place. Nothing reports changes to it: once
+The board is edited in place, which marks nothing unread; big names get their
+own post for that (`tradeblock_alerts.py`). Nothing reports changes to it: once
 a minute it is rebuilt from the same files the site reads and compared with what
 was last sent, so a desk save, a trade, a release and a new rating all show up
 without any of those paths knowing the board exists. An unchanged board calls
@@ -30,7 +31,7 @@ Rules that must hold:
   the state file is written before the first post, so a disk that can't be
   written to doesn't get a new board every minute.
 
-`tradeblock-board.json`: `{channel, date, messages: {board: {id, hash}}, stale:
+`tradeblock-board.json`: `{channel, messages: {board: {id, hash}}, stale:
 [ids still to delete], emojis: {team: tag}, emoji_date}`. Losing it leaves the current board up, no
 longer updated, beside a new one: delete the old one by hand.
 """
@@ -58,7 +59,6 @@ DISCORD_TRADEBLOCK_CHANNEL = os.environ.get("DISCORD_TRADEBLOCK_CHANNEL", "").st
 BOARD_FILE = DATA_DIR / "tradeblock-board.json"
 SITE = "https://nbn.today"
 
-POST_AT = 11 * 60        # minutes past midnight ET
 TICK_SECONDS = 60
 RETRY_SECONDS = 15 * 60  # after Discord refuses something
 UNKNOWN_MESSAGE = 10008
@@ -433,7 +433,7 @@ def _clear_stale(state: dict) -> None:
         _save_json(BOARD_FILE, state)
 
 
-def _post_new(state: dict, bodies: dict, today: str) -> None:
+def _post_new(state: dict, bodies: dict) -> None:
     """The new one up first, then the old comes down. The old may be two: until
     2026-12-30 the board was an East message and a West one."""
     channel = DISCORD_TRADEBLOCK_CHANNEL
@@ -447,26 +447,20 @@ def _post_new(state: dict, bodies: dict, today: str) -> None:
         _save_json(BOARD_FILE, state)
     up = {m["id"] for m in fresh.values()}
     old = [{"channel": state["channel"], "id": m["id"]} for m in (state.get("messages") or {}).values()]
-    state.update(channel=channel, date=today, messages=fresh,
+    state.update(channel=channel, messages=fresh,
                  stale=[s for s in stale if s["id"] not in up] + old)
     _save_json(BOARD_FILE, state)
 
 
 def tick() -> None:
-    """Post today's board if it's due, otherwise edit whatever changed."""
+    """Post the board if there isn't one, otherwise edit whatever changed."""
     from .fo_channels import DiscordError
-    now = league_now()
-    today = now.date().isoformat()
     state = _load_json(BOARD_FILE, {})
     _clear_stale(state)
-    bodies = board(_emojis(state, today))
+    bodies = board(_emojis(state, league_now().date().isoformat()))
     messages = state.get("messages") or {}
-    missing = state.get("channel") != DISCORD_TRADEBLOCK_CHANNEL or set(messages) != set(bodies)
-    open_ = now.hour * 60 + now.minute >= POST_AT
-    if missing and not open_:
-        return      # the first board, or one for a new channel, waits for the hour too
-    if missing or (open_ and state.get("date") != today):
-        _post_new(state, bodies, today)
+    if state.get("channel") != DISCORD_TRADEBLOCK_CHANNEL or set(messages) != set(bodies):
+        _post_new(state, bodies)
         _clear_stale(state)
         return
     for conf, body in bodies.items():
@@ -478,7 +472,7 @@ def tick() -> None:
             if exc.code != UNKNOWN_MESSAGE:
                 raise
             # Someone deleted it.
-            _post_new(state, bodies, state["date"])
+            _post_new(state, bodies)
             _clear_stale(state)
             return
         messages[conf]["hash"] = _hash(body)

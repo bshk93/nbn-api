@@ -210,7 +210,7 @@ def report(plan: dict) -> None:
     n = {w: sum(k["why"] == w for k in plan["kept"]) for w in ("live board", "pinned")}
     print(f"\nTO DELETE: {len(plan['delete'])} messages. Kept: {n['live board']} of the live board, {n['pinned']} pinned.")
     if not n["live board"]:
-        print("  The live board isn't up yet (it posts at 11am ET), so the channel would be empty until it is.")
+        print("  The live board isn't up yet (it posts within a minute of the API starting), so the channel would be empty until it is.")
 
 
 # ── Doing it ──────────────────────────────────────────────────────────────────

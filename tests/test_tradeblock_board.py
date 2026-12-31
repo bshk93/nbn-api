@@ -1,5 +1,5 @@
 """The live tradeblock board (routers/tradeblock_board.py): what it says, that
-it stays short, what its dropdowns answer, and that it posts once a day, edits
+it stays short, what its dropdowns answer, and that it posts once, edits
 only on a change and never leaves two boards up.
 
 Data files are a temp directory and Discord is a fake, so nothing is sent.
@@ -238,8 +238,6 @@ MESSAGES.update(e1={}, w1={})
 tb._save_json(tb.BOARD_FILE, {"channel": "chan", "date": "2027-01-04", "stale": [],
                               "messages": {"East": {"id": "e1", "hash": "x"}, "West": {"id": "w1", "hash": "x"}}})
 
-check("the first board waits for 11am too", tick() == [])
-NOW[0] = datetime(2027, 1, 4, 11, 0, tzinfo=LEAGUE_TZ)
 check("the first run posts one message and clears the old East and West", tick() == ["POST", "DELETE", "DELETE"]
       and [m["embeds"][0]["title"] for m in MESSAGES.values()] == ["Tradeblock"])
 check("with the server's logo", "<:wizards:9> **Alex Sarr**" in list(MESSAGES.values())[0]["embeds"][0]["description"])
@@ -251,27 +249,26 @@ check("a new listing edits it", tick() == ["PATCH"])
 check("the edit is on the board", "CJ McCollum" in list(MESSAGES.values())[0]["embeds"][0]["description"])
 OVRS["sarr-alex"].append({"date": "c", "ovr": 86})
 check("so does a new rating", tick() == ["PATCH"])
-NOW[0] = datetime(2027, 1, 5, 10, 59, tzinfo=LEAGUE_TZ)
-check("the next day waits for 11am", tick() == [])
 NOW[0] = datetime(2027, 1, 5, 11, 0, tzinfo=LEAGUE_TZ)
 before = set(MESSAGES)
-check("then a new board goes up before the old one comes down", tick() == ["POST", "DELETE"])
-check("only the new one is left", len(MESSAGES) == 1 and not before & set(MESSAGES))
-check("once a day", tick() == [])
+check("the next day it isn't posted again", tick() == [] and set(MESSAGES) == before)
+state = tb._load_json(tb.BOARD_FILE, {})
+tb._save_json(tb.BOARD_FILE, {**state, "date": "2027-01-04"})
+check("nor is one the daily version left up", tick() == [] and set(MESSAGES) == before)
 
 MESSAGES.pop(list(MESSAGES)[0])
 STORE["WAS"]["players"].pop()
 tick()
 check("a board someone deleted is replaced", len(MESSAGES) == 1, MESSAGES.keys())
 
-NOW[0] = datetime(2027, 1, 6, 11, 0, tzinfo=LEAGUE_TZ)
+tb.DISCORD_TRADEBLOCK_CHANNEL = "chan2"
 before = set(MESSAGES)
 ERR["POST"] = [0, ch.DiscordError(500)]
 r = tick()
 check("a post that fails leaves the old board up", isinstance(r, ch.DiscordError) and before <= set(MESSAGES))
 ERR.clear()
 tick()
-check("the next try replaces it", len(MESSAGES) == 1 and not before & set(MESSAGES), MESSAGES.keys())
+check("the next try replaces it, in the new channel", len(MESSAGES) == 1 and not before & set(MESSAGES), MESSAGES.keys())
 
 NOW[0] = datetime(2027, 1, 6, 12, 0, tzinfo=LEAGUE_TZ)
 state = tb._load_json(tb.BOARD_FILE, {})
@@ -280,14 +277,14 @@ ERR["GET"] = [0, ch.DiscordError(500)]
 check("a failed lookup keeps the last logos", tb._emojis(state, "2027-01-06") == {"WAS": "<:wizards:9>"})
 ERR.clear()
 
-NOW[0] = datetime(2027, 1, 7, 11, 0, tzinfo=LEAGUE_TZ)
+tb.DISCORD_TRADEBLOCK_CHANNEL = "chan3"
 ERR["DELETE"] = [0, ch.DiscordError(500)]
 tick()
 ERR.clear()
 tick()
 check("a delete that fails is tried again", len(MESSAGES) == 1, MESSAGES.keys())
 
-NOW[0] = datetime(2027, 1, 8, 11, 0, tzinfo=LEAGUE_TZ)
+tb.DISCORD_TRADEBLOCK_CHANNEL = "chan4"
 real, tb._save_json = tb._save_json, lambda *a: (_ for _ in ()).throw(OSError("disk full"))
 CALLS.clear()
 try:

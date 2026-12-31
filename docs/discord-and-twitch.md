@@ -209,9 +209,8 @@ needs a member token. Pinned by `tests/test_trade_votes.py`.
 
 ## Tradeblock board (`routers/tradeblock_board.py`)
 
-One short message in `DISCORD_TRADEBLOCK_CHANNEL`, posted at 11am ET each day
-and edited in place between posts. The old board is deleted once the new one is
-up. It lists the five best players being shopped, the five best being listened
+One short message in `DISCORD_TRADEBLOCK_CHANNEL`, posted once and edited
+in place from then on. Until 2026-12-31 it was reposted at 11am ET each day. It lists the five best players being shopped, the five best being listened
 on (two a team at most in each), what the last four teams to change something
 in the past week did, and who is buying, retooling and selling. Most GMs read it
 on a phone, so it stays short: until 2026-12-30 it was an East and a West
@@ -227,8 +226,11 @@ picked. `/team block` gives the same card. **Update my block** opens
   data files and edits a message only if it differs from what was last sent. So
   every path that changes a block, a roster, a rating or a pick is covered, and
   a new one needs no hook.
-- **Edits are silent.** Discord doesn't notify or mark a channel unread for one,
-  which is why it is reposted daily rather than pinned.
+- **Edits are silent.** Discord doesn't notify or mark a channel unread for one.
+  A big name gets his own post (below); anything smaller only shows on the board.
+- **The bot doesn't pin it.** Pin it by hand; the same message is edited, so the
+  pin lasts. Delete the message and a new one goes up at the next change, which
+  has to be pinned again.
 - **Latest changes** goes by `changed_at`, or the entry's date when it is older
   than that field. New listings are named, best two first; else the listings
   edited; else it says the team updated what it wants. Taking someone off isn't
