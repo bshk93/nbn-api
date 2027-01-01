@@ -249,7 +249,9 @@ m = r["cards"][-1]
 check("a moment is a 9th card after the rest", len(r["cards"]) == 9 and m["tier"] == "moment" and m["card"] in ("m1", "m2")
       and 1 <= m["serial"] <= cards.MOMENT_RUN and m["new"] and all(x["tier"] != "moment" for x in r["cards"][:-1]))
 s = c.get(f"/api/cards/sets/{season}").json()
-check("the set lists its moments and what's gone", [x["id"] for x in s["moments"]] == ["m1", "m2"] and s["pulled"]["moment"] == {m["card"]: 1})
+check("the set lists its moments and what's gone", [x["id"] for x in s["moments"]] == ["m1", "m2"] and s["pulled"]["moment"] == {m["card"]: 1}
+      and s["taken"]["moment"] == {m["card"]: [m["serial"]]})
+check("the seasons list counts each one's moments", next(x for x in c.get("/api/cards").json()["seasons"] if x["season"] == season)["moments"] == 2)
 check("who has a moment", c.get(f"/api/cards/sets/{season}/copies", params={"card": m["card"]}).json()["copies"][0]["owner"] == "Bravo / B")
 row = next(x for x in c.get("/api/cards/collectors").json()["collectors"] if x["member"] == "Bravo / B")
 b = c.get("/api/cards/binder", params={"member": "Bravo / B"}).json()

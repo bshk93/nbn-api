@@ -325,20 +325,32 @@ def get_cards(authorization: Optional[str] = Header(None)):
     with _cards_lock:
         sets = _sets()
     return {"pack_size": PACK_SIZE, "price": PACK_PRICE, "buy_limit": BUY_LIMIT, "odds": ODDS, "run": RUN, "moment": {"odds": MOMENT_ODDS, "run": MOMENT_RUN},
-            "seasons": [{"season": s, "cards": len(c)} for s, c in sets.items()],
+            "seasons": [{"season": s, "cards": len(c), "moments": len(_moments().get(s, []))} for s, c in sets.items()],
             "me": _status(me) if me else None}
 
 
 @router.get("/api/cards/sets/{season}")
 def get_set(season: str):
-    """One season's cards in order, and how many copies of each are gone."""
+    """One season's cards in order, and how many copies of each are gone.
+    `taken` has the serial numbers gone, for the stock page to fill in."""
     with _cards_lock:
         cards = _sets().get(season)
     if not cards:
         raise HTTPException(404, "No packs for that season")
     hits = _load_json_shared(_hits_path(season), [])
     return {"season": season, "run": RUN, "cards": cards, "moments": _moments().get(season, []),
-            "pulled": {t: dict(_pulled(hits, t)) for t in (*RUN, "moment")}}
+            "pulled": {t: dict(_pulled(hits, t)) for t in (*RUN, "moment")},
+            "taken": _taken(hits)}
+
+
+def _taken(hits: list[dict]) -> dict[str, dict[str, list[int]]]:
+    taken: dict[str, dict[str, list[int]]] = {t: {} for t in (*RUN, "moment")}
+    for h in hits:
+        taken[h["tier"]].setdefault(h["card"], []).append(h["serial"])
+    for by_card in taken.values():
+        for serials in by_card.values():
+            serials.sort()
+    return taken
 
 
 @router.get("/api/cards/sets/{season}/copies")
