@@ -15,7 +15,8 @@ a sharpshooter.
 usage. That player turns it over, draws a two-shot foul, or shoots, in his real
 proportions. A miss is rebounded by either side, weighted by the five
 offensive-rebound rates against the five defensive-rebound rates, so an
-offensive board keeps the possession alive.
+offensive board keeps the possession alive. TEAM_REB of them go to nobody,
+as team rebounds do in a real box score.
 
 **Defence** is each card's DBPM from `player-value.csv`: points per 100
 possessions he saves against an average player. A five's DBPMs add up to what
@@ -67,6 +68,8 @@ USAGE_CAP = 0.06       # most either way can move shooting
 PASS_EFFECT = 0.025    # shooting gained per unit of ln(team assists / average five)
 DBPM_SHRINK = 500      # made-up minutes at DBPM 0 added to each player's real ones
 TIER_DBPM = 10         # DBPM added per unit of TIER_BOOST (Gold: +0.6)
+TEAM_REB = 0.10       # share of rebounds that go to the team, not a player, as in a
+                       # real box score (out of bounds, a deflection, the last second)
 AND_ONE = 0.06         # share of made twos and threes that come with a free throw
 
 
@@ -315,14 +318,17 @@ def _possession(rng: random.Random, off: _Side, de: _Side, lg: League, log: Opti
             if not three and rng.random() < lg.blk_per_2pa / (1 - lg.p2):
                 _pick(rng, de.players, lambda q: q.blk).box["BLK"] += 1
         # a miss: whoever rebounds it
+        credited = rng.random() >= TEAM_REB
         if rng.random() < off.oreb / (off.oreb + de.dreb):
             reb = _pick(rng, off.players, lambda q: q.oreb)
-            reb.box["OREB"] += 1
-            reb.box["REB"] += 1
+            if credited:
+                reb.box["OREB"] += 1
+                reb.box["REB"] += 1
             if log is not None:
                 log.append(f"{p.name} misses, {reb.name} offensive board")
             continue
-        _pick(rng, de.players, lambda q: q.dreb).box["REB"] += 1
+        if credited:
+            _pick(rng, de.players, lambda q: q.dreb).box["REB"] += 1
         if log is not None:
             log.append(f"{p.name} misses")
         return
