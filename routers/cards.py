@@ -33,7 +33,7 @@ Opening writes the hit, then the member. If it dies between the two, the pack
 is still sealed and the hit is already on record under the pack's id, so the
 next try finds that hit instead of rolling a second one.
 
-The odds and run sizes are also printed on the pack by the site's
+The run sizes and pack size are also printed on the pack by the site's
 `cards/cards.js`; `tests/test_cards.py` checks the two agree.
 """
 from __future__ import annotations

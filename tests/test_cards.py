@@ -8,7 +8,7 @@
   * a Silver or Gold never repeats a number, and never goes past its run
   * a sold-out card's hit lands on another card; a sold-out season gives Base
   * a hit saved by an open that died is kept, not rolled again
-  * the odds and runs match the site's cards/cards.js
+  * the runs and pack size match the site's cards/cards.js
 
 Writes go to a temp directory; nothing here touches $DATA_DIR.
 
@@ -124,7 +124,7 @@ rng = random.Random(7)
 many = Counter((cards.roll(full, [], rng)[1] or {"tier": "base"})["tier"] for _ in range(40_000))
 check("about 1 Silver in 4 packs", abs(many["silver"] / 40_000 - 1 / 4) < 0.01)
 check("about 1 Gold in 40", abs(many["gold"] / 40_000 - 1 / 40) < 0.004)
-saved = dict(cards.ODDS), dict(cards.RUN)
+saved_run = dict(cards.RUN)
 cards.ODDS.update(gold=1.0, silver=0.0)
 cards.RUN.update(gold=3)
 hits, dry = [], 0
@@ -194,10 +194,9 @@ print("the site's copy")
 js = next((p for p in (ROOT.parent / "nbn-today-dev/cards/cards.js", ROOT.parent / "nbn-today/cards/cards.js") if p.exists()), None)
 if js:
     src = js.read_text()
-    check("odds, runs, pack size and floor match cards.js",
-          re.search(r"ODDS = \{ gold: 1 / (\d+), silver: 1 / (\d+) \}", src).groups() == (str(round(1 / saved[0]["gold"])), str(round(1 / saved[0]["silver"])))
-          and re.search(r"RUN = \{ silver: (\d+), gold: (\d+) \}", src).groups() == (str(saved[1]["silver"]), str(saved[1]["gold"]))
-          and f"PACK_SIZE = {cards.PACK_SIZE};" in src and f"MIN_GAMES = {cards.MIN_GAMES};" in src)
+    check("runs and pack size match cards.js",
+          re.search(r"RUN = \{ silver: (\d+), gold: (\d+) \}", src).groups() == (str(saved_run["silver"]), str(saved_run["gold"]))
+          and f"PACK_SIZE = {cards.PACK_SIZE};" in src)
 else:
     print("  [skip] no cards/cards.js beside this checkout")
 

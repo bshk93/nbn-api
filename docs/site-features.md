@@ -376,8 +376,8 @@ Three things to keep:
   sold later. `packs.jsonl` is the log of every pack; append only.
 
 No duplicate protection, no trading duplicates in: that is the design, not a gap.
-Pinned by `tests/test_cards.py`, which also checks the odds and runs against the
-site's `cards/cards.js`.
+Pinned by `tests/test_cards.py`, which also checks the run and pack sizes against
+the site's `cards/cards.js`.
 
 ## Arena naming rights (`routers/arenas.py`)
 
