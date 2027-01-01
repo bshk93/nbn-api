@@ -8,6 +8,8 @@
   * a Silver or Gold never repeats a number, and never goes past its run
   * a sold-out card's hit lands on another card; a sold-out season gives Base
   * a hit saved by an open that died is kept, not rolled again
+  * a moment is a 9th card, from its own season, numbered and sold out like a
+    hit, kept across a crash, and never counted as one of the season's cards
   * the runs and pack size match the site's cards/cards.js
 
 Writes go to a temp directory; nothing here touches $DATA_DIR.
@@ -233,13 +235,50 @@ check("it is one more sealed pack, and the daily claim is untouched", len(me["pa
 r = c.post(f"/api/cards/packs/{me['packs'][-1]['id']}/open", headers=B).json()
 check("its last card is the Gold it promised", [x["tier"] for x in r["cards"]] == ["base"] * 7 + ["gold"])
 
+print("moments")
+cards._save(cards.CARDS_DIR / "moments.json", {season: [{"id": "m1", "slug": "mil-0", "team": "MIL"}, {"id": "m2", "slug": "moved", "team": "MIL"}]})
+cards._save(cards._hits_path(season), [])
+cards.MOMENT_ODDS = 1.0
+packs = [{"id": f"mo{i}", "season": season, "claimed": "x"} for i in range(4)]
+cards._save(cards._member_path("Bravo / B"), {"packs": packs})
+r = c.post("/api/cards/packs/mo0/open", headers=B).json()
+m = r["cards"][-1]
+check("a moment is a 9th card after the rest", len(r["cards"]) == 9 and m["tier"] == "moment" and m["card"] in ("m1", "m2")
+      and 1 <= m["serial"] <= cards.MOMENT_RUN and m["new"] and all(x["tier"] != "moment" for x in r["cards"][:-1]))
+s = c.get(f"/api/cards/sets/{season}").json()
+check("the set lists its moments and what's gone", [x["id"] for x in s["moments"]] == ["m1", "m2"] and s["pulled"]["moment"] == {m["card"]: 1})
+check("who has a moment", c.get(f"/api/cards/sets/{season}/copies", params={"card": m["card"]}).json()["copies"][0]["owner"] == "Bravo / B")
+row = next(x for x in c.get("/api/cards/collectors").json()["collectors"] if x["member"] == "Bravo / B")
+b = c.get("/api/cards/binder", params={"member": "Bravo / B"}).json()
+check("a moment is counted as a moment, not a card", row["moments"] == 1
+      and row["cards"] == len({(s_, k) for s_, v in b["base"].items() for k in v} | {(h["season"], h["card"]) for h in b["hits"] if h["tier"] != "moment"}))
+stock = [{"card": "m1", "tier": "moment", "serial": n, "pack": f"x{n}", "owner": "Alpha", "by": "Alpha", "at": "x"} for n in range(1, 11)]
+cards._save(cards._hits_path(season), stock)
+r = c.post("/api/cards/packs/mo1/open", headers=B).json()
+check("a sold-out moment's roll lands on one with copies left", r["cards"][-1]["card"] == "m2")
+cards._save(cards._hits_path(season), stock + [{**h, "card": "m2"} for h in stock])
+r = c.post("/api/cards/packs/mo2/open", headers=B).json()
+check("a season with every moment gone gives none", len(r["cards"]) == 8)
+cards._save(cards._hits_path(season), [])
+cards._save = dies
+try:
+    c.post("/api/cards/packs/mo3/open", headers=B)
+except OSError:
+    pass
+cards._save = real
+saved = json.loads(cards._hits_path(season).read_text())
+retry = c.post("/api/cards/packs/mo3/open", headers=B).json()
+check("a moment saved by an open that died is kept", json.loads(cards._hits_path(season).read_text()) == saved
+      and retry["cards"][-1]["card"] == saved[-1]["card"] and retry["cards"][-1]["serial"] == saved[-1]["serial"] and len(retry["cards"]) == 9)
+cards.MOMENT_ODDS = 0.0
+
 print("the site's copy")
 js = next((p for p in (ROOT.parent / "nbn-today-dev/cards/cards.js", ROOT.parent / "nbn-today/cards/cards.js") if p.exists()), None)
 if js:
     src = js.read_text()
     check("runs and pack size match cards.js",
           re.search(r"RUN = \{ silver: (\d+), gold: (\d+) \}", src).groups() == (str(saved_run["silver"]), str(saved_run["gold"]))
-          and f"PACK_SIZE = {cards.PACK_SIZE};" in src)
+          and f"PACK_SIZE = {cards.PACK_SIZE};" in src and f"MOMENT_RUN = {cards.MOMENT_RUN};" in src)
 else:
     print("  [skip] no cards/cards.js beside this checkout")
 

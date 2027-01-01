@@ -14,6 +14,14 @@ is opened. PACK_SIZE different cards, drawn evenly from the whole season, with
 no help for duplicates: it is meant to be a grind. The last card may be a
 Silver (1 in 4 packs) or a Gold (1 in 40).
 
+**Moments.** A card for one big game: a player's line, the score, and a
+still from the VOD. Each season has a short hand-picked list in
+`moments.json`, and a moment only comes in its own season's packs. Each pack
+rolls for one on its own (MOMENT_ODDS), apart from the Silver and Gold, and a
+moment is an extra card after the rest. Each is numbered out of MOMENT_RUN and
+runs out like a Silver or Gold. A moment doesn't count toward the season's
+cards or a team's.
+
 **Gifts.** An admin can give every member one extra sealed pack, with a
 guaranteed Silver or Gold if they like (`POST /api/cards/gift`). Each gift has a
 name, and nobody gets the same one twice. It doesn't touch the daily claim.
@@ -30,7 +38,9 @@ season that still has some. Base is unlimited.
 Files, all under `cards/`:
 
   sets.json             season -> [[team, slug, traded], ...] in card order
-  hits-{season}.json    every Silver and Gold pulled, one record each, with its
+  moments.json          season -> [{id, slug, team, opp, date, ...}], by hand.
+                        Add to it; never take one away once it has been pulled
+  hits-{season}.json    every Silver, Gold and moment pulled, one record each, with its
                         owner. One record per copy so copies can change hands.
   members/{name}.json   a member's claim date, sealed packs, Base counts, the
                         last pack opened, and the team sets finished
@@ -75,6 +85,8 @@ MIN_GAMES = 20
 PACK_SIZE = 8
 ODDS = {"gold": 1 / 40, "silver": 1 / 4}
 RUN = {"silver": 99, "gold": 10}
+MOMENT_ODDS = 1 / 250
+MOMENT_RUN = 10
 
 _cards_lock = threading.Lock()
 _rng = random.SystemRandom()
@@ -150,6 +162,10 @@ def _sets() -> dict[str, list[list]]:
     return sets
 
 
+def _moments() -> dict[str, list[dict]]:
+    return _load_json_shared(CARDS_DIR / "moments.json", {})
+
+
 def _key(card) -> str:
     return f"{card[0]}:{card[1]}"
 
@@ -210,6 +226,20 @@ def roll(cards: list[list], hits: list[dict], rng=_rng, sure: Optional[str] = No
     return pack, {"card": card, "tier": tier, "serial": serial}
 
 
+def roll_moment(moments: list[dict], hits: list[dict], rng=_rng) -> Optional[dict]:
+    """The moment a pack gets, if any: MOMENT_ODDS, then any of the season's
+    moments with a copy left."""
+    if not moments or rng.random() >= MOMENT_ODDS:
+        return None
+    pulled = _pulled(hits, "moment")
+    left = [m["id"] for m in moments if pulled[m["id"]] < MOMENT_RUN]
+    if not left:
+        return None
+    card = rng.choice(left)
+    taken = {h["serial"] for h in hits if h["card"] == card and h["tier"] == "moment"}
+    return {"card": card, "tier": "moment", "serial": rng.choice([n for n in range(1, MOMENT_RUN + 1) if n not in taken])}
+
+
 def _open(name: str, pack_id: str) -> dict:
     """Open one of a member's packs. Lock held by the caller."""
     m = _member(name)
@@ -223,20 +253,27 @@ def _open(name: str, pack_id: str) -> dict:
     hits = _load_json(_hits_path(season), [])
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
-    hit = next((h for h in hits if h["pack"] == pack_id), None)
-    if hit:
-        # The last try saved the hit and died. Keep it; the Base never counted.
-        found = next(c for c in cards if _key(c) == hit["card"])
-        pack = _rng.sample([c for c in cards if c != found], PACK_SIZE - 1) + [found]
+    saved = [h for h in hits if h["pack"] == pack_id]
+    if saved:
+        # The last try saved its hits and died. Keep them; the Base never counted.
+        hit = next((h for h in saved if h["tier"] in RUN), None)
+        moment = next((h for h in saved if h["tier"] == "moment"), None)
+        found = next((c for c in cards if hit and _key(c) == hit["card"]), None)
+        pack = _rng.sample([c for c in cards if c != found], PACK_SIZE - (found is not None)) + ([found] if found else [])
     else:
         pack, hit = roll(cards, hits, _rng, sealed.get("sure"))
-        if hit:
-            hit = {**hit, "pack": pack_id, "by": name, "owner": name, "at": now}
-            hits.append(hit)
+        moment = roll_moment(_moments().get(season, []), hits, _rng)
+        stamp = {"pack": pack_id, "by": name, "owner": name, "at": now}
+        hit = hit and {**hit, **stamp}
+        moment = moment and {**moment, **stamp}
+        if hit or moment:
+            hits.extend(h for h in (hit, moment) if h)
             _save(_hits_path(season), hits)
 
     base = m["base"].setdefault(season, {})
     owned = set(base) | {h["card"] for h in hits if h["owner"] == name and h["pack"] != pack_id}
+    # owned holds moment ids too. They never look like "TEAM:slug", so no
+    # team's count sees them.
     out = []
     for i, c in enumerate(pack):
         key = _key(c)
@@ -246,8 +283,10 @@ def _open(name: str, pack_id: str) -> dict:
             out.append({"card": key, "tier": "base", "new": key not in owned})
             base[key] = base.get(key, 0) + 1
     owned |= {c["card"] for c in out}
+    if moment:
+        out.append({"card": moment["card"], "tier": "moment", "serial": moment["serial"], "new": moment["card"] not in owned})
     finished = []
-    for team in sorted({c["card"][:3] for c in out if c["new"]}):
+    for team in sorted({c["card"][:3] for c in out if c["new"] and c["tier"] != "moment"}):
         if f"{season}:{team}" not in m["teams"] and all(_key(c) in owned for c in cards if c[0] == team):
             m["teams"][f"{season}:{team}"] = now
             finished.append(team)
@@ -271,7 +310,7 @@ def get_cards(authorization: Optional[str] = Header(None)):
     me = (_resolve_token(authorization) or {}).get("name")
     with _cards_lock:
         sets = _sets()
-    return {"pack_size": PACK_SIZE, "odds": ODDS, "run": RUN,
+    return {"pack_size": PACK_SIZE, "odds": ODDS, "run": RUN, "moment": {"odds": MOMENT_ODDS, "run": MOMENT_RUN},
             "seasons": [{"season": s, "cards": len(c)} for s, c in sets.items()],
             "me": _status(me) if me else None}
 
@@ -284,8 +323,8 @@ def get_set(season: str):
     if not cards:
         raise HTTPException(404, "No packs for that season")
     hits = _load_json_shared(_hits_path(season), [])
-    return {"season": season, "run": RUN, "cards": cards,
-            "pulled": {t: dict(_pulled(hits, t)) for t in RUN}}
+    return {"season": season, "run": RUN, "cards": cards, "moments": _moments().get(season, []),
+            "pulled": {t: dict(_pulled(hits, t)) for t in (*RUN, "moment")}}
 
 
 @router.get("/api/cards/sets/{season}/copies")
@@ -293,7 +332,7 @@ def get_copies(season: str, card: str):
     """Every Silver and Gold pulled of one card, and who has it. Public."""
     with _cards_lock:
         cards = _sets().get(season, [])
-    if not any(_key(c) == card for c in cards):
+    if not cards or not (any(_key(c) == card for c in cards) or any(m["id"] == card for m in _moments().get(season, []))):
         raise HTTPException(404, "No such card")
     copies = [{"tier": h["tier"], "serial": h["serial"], "owner": h["owner"], "at": h["at"]}
               for h in _load_json_shared(_hits_path(season), []) if h["card"] == card]
@@ -330,11 +369,12 @@ def get_collectors():
     held = Counter((h["owner"], h["tier"]) for _, h in hits)
     numbered: dict[str, set] = {}
     for s, h in hits:
-        numbered.setdefault(h["owner"], set()).add((s, h["card"]))
+        if h["tier"] != "moment":
+            numbered.setdefault(h["owner"], set()).add((s, h["card"]))
     rows = [{"member": name, "opened": m["opened"], "cards": len(numbered.get(name, set()) | {(s, k) for s, b in m["base"].items() for k in b}),
-             "silver": held[name, "silver"], "gold": held[name, "gold"], "teams": len(m["teams"])}
+             "silver": held[name, "silver"], "gold": held[name, "gold"], "moments": held[name, "moment"], "teams": len(m["teams"])}
             for name, m in _everyone() if m["opened"]]
-    rows.sort(key=lambda r: (-r["cards"], -r["gold"], -r["silver"], r["member"].lower()))
+    rows.sort(key=lambda r: (-r["cards"], -r["moments"], -r["gold"], -r["silver"], r["member"].lower()))
     return {"total": sum(len(c) for c in sets.values()), "collectors": rows}
 
 
