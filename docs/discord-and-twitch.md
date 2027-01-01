@@ -113,6 +113,12 @@ commands. No bot gateway / long-running process.
 - `/tip user amount [message]` — moves NB¥ via `tips.perform_tip()` (also behind
   `POST /api/tips`). Both parties must be linked; `message` shows for tips ≥ 25.
 - `/mh2h @member1 @member2` — two members' all-time record against each other.
+- `/card card` — post one of your trading cards, front and back, as a picture.
+  The option autocompletes from the invoker's own binder only
+  (`routers/card_discord.py`). The picture is a screenshot of the site's own
+  card from `/cards/render/`, drawn once per copy and kept
+  (`routers/card_image.py`: one browser at a time, capped like `lowprio`, none
+  under 300 MB available).
 
 ## #roster-log mirror (`routers/roster_log_relay.py`)
 

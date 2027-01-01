@@ -1893,7 +1893,8 @@ async def interactions(request: Request):
     if itype == AUTOCOMPLETE:
         from .discord_commands import autocomplete
         try:
-            choices = autocomplete(payload.get("data", {}))
+            invoker = (payload.get("member") or {}).get("user") or payload.get("user") or {}
+            choices = autocomplete(payload.get("data", {}), invoker)
         except Exception:
             logger.exception("discord autocomplete failed")
             choices = []

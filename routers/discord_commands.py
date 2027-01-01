@@ -293,6 +293,12 @@ COMMANDS: list[dict] = [
                  opt("member2", "Second member", USER, required=True)],
      "run": lambda c: d.mh2h_response(c.s("member1"), c.s("member2"))},
 
+    # Cards
+    {"name": "card", "description": "Show off a trading card from your binder, front and back",
+     "section": "Cards", "help": "`card` show off a card from your binder",
+     "options": [opt("card", "One of your cards: start typing a player", required=True, auto="my_card")],
+     "run": lambda c: _card_response(c)},
+
     # NB¥
     {"name": "nbyen", "description": "Your NB¥ balance (only you see it)",
      "section": "NB¥", "help": "your balance (private)",
@@ -333,6 +339,11 @@ def _clean_opt(o: dict) -> dict:
     if o.get("auto"):
         out["autocomplete"] = True
     return out
+
+
+def _card_response(c: Ctx) -> dict:
+    from .card_discord import card_response
+    return card_response(c.invoker, c.s("card"))
 
 
 def discord_definitions() -> list[dict]:
@@ -497,13 +508,27 @@ SOURCES: dict[str, Callable[[str], list[dict]]] = {
 }
 
 
-def autocomplete(data: dict) -> list[dict]:
+def _my_cards(q: str, invoker: dict) -> list[dict]:
+    from .card_discord import choices
+    return choices(q, invoker)
+
+
+# Sources that answer from who is typing, not only what.
+INVOKER_SOURCES: dict[str, Callable[[str, dict], list[dict]]] = {
+    "my_card": _my_cards,
+}
+
+
+def autocomplete(data: dict, invoker: Optional[dict] = None) -> list[dict]:
     row, opts = _find(data)
     focus = _focused(opts)
     if not row or not focus:
         return []
     spec = next((o for o in row.get("options", []) if o["name"] == focus["name"]), {})
+    q = d._norm(str(focus.get("value") or ""))
+    if spec.get("auto", "") in INVOKER_SOURCES:
+        return INVOKER_SOURCES[spec["auto"]](q, invoker or {})
     src = SOURCES.get(spec.get("auto", ""))
     if not src:
         return []
-    return src(d._norm(str(focus.get("value") or "")))
+    return src(q)
