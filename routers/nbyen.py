@@ -37,7 +37,7 @@ SOURCES: list[tuple[str, str, set[str]]] = [
     ("tips",      "Tips",           {"tip"}),
     ("streams",   "Streams bought", {"stream_purchase", "stream_refund"}),
     ("arenas",    "Arena names",    {"arena_bid", "arena_refund"}),
-    ("shop",      "Shop",           {"theme", "cosmetic", "avatar", "rumor", "rumor_refund"}),
+    ("shop",      "Shop",           {"theme", "cosmetic", "avatar", "rumor", "rumor_refund", "card_pack"}),
     ("admin",     "Adjustments",    {"admin"}),
     ("other",     "Other",          set()),
 ]

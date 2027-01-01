@@ -22,6 +22,12 @@ moment is an extra card after the rest. Each is numbered out of MOMENT_RUN and
 runs out like a Silver or Gold. A moment doesn't count toward the season's
 cards or a team's.
 
+**Buying.** Once today's free pack is taken, a member can buy up to
+BUY_LIMIT more a day (Eastern) at PACK_PRICE NB¥ each, from any season. A
+bought pack is the same pack as a free one: same odds, sealed until opened.
+The NB¥ is spent, not paid to anyone (kind `card_pack`), and the debit and the
+sealed pack are saved as one step through `wallet.commit`.
+
 **Gifts.** An admin can give every member one extra sealed pack, with a
 guaranteed Silver or Gold if they like (`POST /api/cards/gift`). Each gift has a
 name, and nobody gets the same one twice. It doesn't touch the daily claim.
@@ -69,7 +75,7 @@ from urllib.parse import quote, unquote
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from . import inbox
+from . import inbox, wallet
 from .auth import _resolve_token, get_token_info, load_members, require_admin
 from .constants import DATA_DIR, DERIVED_DIR, logger
 from .league_time import league_today_str
@@ -87,6 +93,8 @@ ODDS = {"gold": 1 / 40, "silver": 1 / 4}
 RUN = {"silver": 99, "gold": 10}
 MOMENT_ODDS = 1 / 250
 MOMENT_RUN = 10
+PACK_PRICE = 500
+BUY_LIMIT = 2
 
 _cards_lock = threading.Lock()
 _rng = random.SystemRandom()
@@ -189,9 +197,15 @@ def _member(name: str) -> dict:
             "opened": 0, "gifts": [], **_load_json(_member_path(name), {})}
 
 
+def _bought_today(m: dict) -> int:
+    b = m.get("bought") or {}
+    return b.get("n", 0) if b.get("date") == league_today_str() else 0
+
+
 def _status(name: str) -> dict:
     m = _member(name)
     return {"name": name, "can_claim": m["claimed"] != league_today_str(),
+            "can_buy": BUY_LIMIT - _bought_today(m), "nbyen": wallet.balance(name),
             "packs": m["packs"], "opened": m["opened"]}
 
 
@@ -310,7 +324,7 @@ def get_cards(authorization: Optional[str] = Header(None)):
     me = (_resolve_token(authorization) or {}).get("name")
     with _cards_lock:
         sets = _sets()
-    return {"pack_size": PACK_SIZE, "odds": ODDS, "run": RUN, "moment": {"odds": MOMENT_ODDS, "run": MOMENT_RUN},
+    return {"pack_size": PACK_SIZE, "price": PACK_PRICE, "buy_limit": BUY_LIMIT, "odds": ODDS, "run": RUN, "moment": {"odds": MOMENT_ODDS, "run": MOMENT_RUN},
             "seasons": [{"season": s, "cards": len(c)} for s, c in sets.items()],
             "me": _status(me) if me else None}
 
@@ -394,6 +408,30 @@ def claim(body: ClaimIn, info: dict = Depends(get_token_info)):
         m["packs"].append(pack)
         _save(_member_path(name), m)
     log_write(info, f"cards claim {body.season}")
+    return {"pack": pack, "me": _status(name)}
+
+
+@router.post("/api/cards/buy")
+def buy(body: ClaimIn, info: dict = Depends(get_token_info)):
+    """Buy a pack from the season you pick, once today's free one is taken."""
+    name = info["name"]
+    with _cards_lock:
+        if body.season not in _sets():
+            raise HTTPException(404, "No packs for that season")
+        m = _member(name)
+        today = league_today_str()
+        if m["claimed"] != today:
+            raise HTTPException(409, "Today's pack is free. Take that one first.")
+        n = _bought_today(m)
+        if n >= BUY_LIMIT:
+            raise HTTPException(409, f"You've bought {BUY_LIMIT} packs today. You can buy more after midnight Eastern.")
+        pack = {"id": secrets.token_hex(6), "season": body.season, "claimed": today, "bought": PACK_PRICE}
+        m["packs"].append(pack)
+        m["bought"] = {"date": today, "n": n + 1}
+        wallet.commit([{"member": name, "delta": -PACK_PRICE, "kind": "card_pack",
+                        "reason": f"Trading card pack, {body.season}", "ref": f"cards:{pack['id']}"}],
+                      {_member_path(name): m})
+    log_write(info, f"cards buy {body.season} {pack['id']}")
     return {"pack": pack, "me": _status(name)}
 
 

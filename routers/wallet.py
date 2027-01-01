@@ -98,6 +98,8 @@ KINDS: dict[str, bool] = {
     "theme":           True,
     "cosmetic":        True,
     "avatar":          True,
+    # Trading card packs past the free one a day (routers/cards.py), 2027-01-01
+    "card_pack":       True,
     # Paused at the reset — see the module docstring
     "tip":             False,
     "achievement":     False,

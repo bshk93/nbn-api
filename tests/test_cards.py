@@ -10,7 +10,9 @@
   * a hit saved by an open that died is kept, not rolled again
   * a moment is a 9th card, from its own season, numbered and sold out like a
     hit, kept across a crash, and never counted as one of the season's cards
-  * the runs and pack size match the site's cards/cards.js
+  * a bought pack: only after the free one, BUY_LIMIT a day, PACK_PRICE each,
+    nothing spent when it is refused, and it opens like any other
+  * the runs, pack size, price and limit match the site's cards/cards.js
 
 Writes go to a temp directory; nothing here touches $DATA_DIR.
 
@@ -34,6 +36,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 import routers.auth as auth  # noqa: E402
 import routers.cards as cards  # noqa: E402
+import routers.wallet as wallet  # noqa: E402 (tests/__init__.py points it at a temp dir)
 
 FAILS = []
 
@@ -272,13 +275,39 @@ check("a moment saved by an open that died is kept", json.loads(cards._hits_path
       and retry["cards"][-1]["card"] == saved[-1]["card"] and retry["cards"][-1]["serial"] == saved[-1]["serial"] and len(retry["cards"]) == 9)
 cards.MOMENT_ODDS = 0.0
 
+print("buy")
+TODAY[0] = "2027-02-01"
+wallet.credit("Alpha", 1_200, "admin", "test grant")
+check("the free pack comes first", c.post("/api/cards/buy", json={"season": "21-22"}, headers=A).status_code == 409
+      and wallet.balance("Alpha") == 1_200)
+c.post("/api/cards/claim", json={"season": "21-22"}, headers=A)
+check("an unfinished season is a 404 and costs nothing",
+      c.post("/api/cards/buy", json={"season": "26-27"}, headers=A).status_code == 404 and wallet.balance("Alpha") == 1_200)
+r = c.post("/api/cards/buy", json={"season": "21-22"}, headers=A).json()
+check("a bought pack is sealed and costs the price", r["pack"]["bought"] == cards.PACK_PRICE
+      and wallet.balance("Alpha") == 1_200 - cards.PACK_PRICE and r["me"]["can_buy"] == cards.BUY_LIMIT - 1
+      and r["me"]["nbyen"] == 1_200 - cards.PACK_PRICE)
+check("it's on the ledger as card_pack", wallet.read_ledger()[-1]["kind"] == "card_pack"
+      and wallet.read_ledger()[-1]["ref"] == f"cards:{r['pack']['id']}")
+check("it opens like any other", len(c.post(f"/api/cards/packs/{r['pack']['id']}/open", headers=A).json()["cards"]) >= 8)
+c.post("/api/cards/buy", json={"season": "21-22"}, headers=A)
+r = c.post("/api/cards/buy", json={"season": "21-22"}, headers=A)
+check("past the daily limit is a 409 and costs nothing", r.status_code == 409 and wallet.balance("Alpha") == 1_200 - 2 * cards.PACK_PRICE)
+TODAY[0] = "2027-02-02"
+c.post("/api/cards/claim", json={"season": "21-22"}, headers=A)
+r = c.post("/api/cards/buy", json={"season": "21-22"}, headers=A)
+packs = c.get("/api/cards", headers=A).json()["me"]["packs"]
+check("a new day resets the limit, but not the balance: a 402 and no pack",
+      r.status_code == 402 and wallet.balance("Alpha") == 200 and not any(p.get("bought") and p["claimed"] == TODAY[0] for p in packs))
+
 print("the site's copy")
 js = next((p for p in (ROOT.parent / "nbn-today-dev/cards/cards.js", ROOT.parent / "nbn-today/cards/cards.js") if p.exists()), None)
 if js:
     src = js.read_text()
     check("runs and pack size match cards.js",
           re.search(r"RUN = \{ silver: (\d+), gold: (\d+) \}", src).groups() == (str(saved_run["silver"]), str(saved_run["gold"]))
-          and f"PACK_SIZE = {cards.PACK_SIZE};" in src and f"MOMENT_RUN = {cards.MOMENT_RUN};" in src)
+          and f"PACK_SIZE = {cards.PACK_SIZE};" in src and f"MOMENT_RUN = {cards.MOMENT_RUN};" in src
+          and f"PACK_PRICE = {cards.PACK_PRICE};" in src and f"BUY_LIMIT = {cards.BUY_LIMIT};" in src)
 else:
     print("  [skip] no cards/cards.js beside this checkout")
 
