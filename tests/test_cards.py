@@ -201,6 +201,12 @@ board = c.get("/api/cards/collectors").json()
 check("collectors lists both", {x["member"] for x in board["collectors"]} == set(MEMBERS) and board["total"] == 13)
 log = [json.loads(x) for x in (cards.CARDS_DIR / "packs.jsonl").read_text().splitlines()]
 check("every open is logged once", len(log) == sum(x["opened"] for x in board["collectors"]))
+feed = c.get("/api/cards/feed").json()["pulls"]
+every = [h for s in cards._sets() for h in json.loads(cards._hits_path(s).read_text() if cards._hits_path(s).exists() else "[]")]
+check("the feed has every hit, newest first, with who pulled it", len(feed) == len(every)
+      and [p["at"] for p in feed] == sorted((p["at"] for p in feed), reverse=True)
+      and all(p["member"] in MEMBERS and p["tier"] in ("silver", "gold", "moment") for p in feed))
+check("the feed is capped", len(c.get("/api/cards/feed", params={"limit": 1}).json()["pulls"]) == min(1, len(every)))
 
 print("any version counts")
 season, real_roll = "21-22", cards.roll

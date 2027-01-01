@@ -437,6 +437,19 @@ def get_collectors():
     return {"total": sum(len(c) for c in sets.values()), "collectors": rows}
 
 
+@router.get("/api/cards/feed")
+def get_feed(limit: int = 60):
+    """The newest Silver, Gold and Moment pulls across every season, and who
+    opened the pack. Public."""
+    with _cards_lock:
+        sets = _sets()
+    pulls = [{"season": s, "card": h["card"], "tier": h["tier"], "serial": h["serial"],
+              "member": h.get("by") or h["owner"], "at": h["at"]}
+             for s in sets for h in _load_json_shared(_hits_path(s), [])]
+    pulls.sort(key=lambda p: p["at"], reverse=True)
+    return {"run": RUN, "pulls": pulls[:max(1, min(limit, 200))]}
+
+
 @router.put("/api/cards/showcase")
 def put_showcase(body: ShowcaseIn, info: dict = Depends(get_token_info)):
     """Set your showcase, in order. Every card in it must be yours."""
