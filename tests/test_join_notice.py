@@ -10,7 +10,9 @@ What must keep being true:
   * a recruiter reads applications without the IP and browser data, an admin
     reads everything, and nobody else reads anything;
   * a recruiter can set an application's status, which records who did it, and
-    nobody else can; an application from before statuses reads as new.
+    nobody else can; an application from before statuses reads as new;
+  * the address is the visitor's, from X-Real-IP, never our own; a match with
+    one member is flagged and a match with several is not.
 
     venv/bin/python -m tests.test_join_notice
 """
@@ -120,6 +122,28 @@ def test_submit_stores_then_notifies():
     assert r.status_code == 200, r.text
     assert saved[0][0]["status"] == "new" and saved[0][0]["discord"] == "newguy"
     notify.assert_called_once_with(saved[0][0])
+
+
+
+def _submit_flags(seen, headers):
+    app = FastAPI()
+    app.include_router(misc.router)
+    saved = []
+    load = lambda f, default: seen if f == misc.MEMBER_SEEN_FILE else default
+    body = {**{k: v for k, v in SUB.items() if k != "flags"}, "tz": "T", "screen": "S", "lang": "L"}
+    with mock.patch.object(misc, "_load_json", side_effect=load), \
+         mock.patch.object(misc, "_save_json", side_effect=lambda _, d: saved.append(d)), \
+         mock.patch.object(misc, "_notify_join_discord"):
+        assert TestClient(app).post("/api/join", json=body, headers=headers).status_code == 200
+    return saved[0][0]["ip"], saved[0][0]["flags"]
+
+
+def test_matches():
+    real = {"x-real-ip": "9.9.9.9", "x-forwarded-for": "6.6.6.6"}
+    who = {"ips": ["9.9.9.9"], "timezones": ["T"], "screens": ["S"], "languages": ["L"]}
+    assert _submit_flags({"A": who}, real) == ("9.9.9.9", ["ip_match:A", "fingerprint_match:A"])
+    assert _submit_flags({"A": who, "B": who}, real) == ("9.9.9.9", [])
+    assert _submit_flags({"A": {"ips": ["127.0.0.1"]}}, {}) == (None, [])
 
 
 if __name__ == "__main__":

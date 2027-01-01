@@ -28,7 +28,7 @@ from . import discord_transport
 from .roster_log_relay import _chunks
 from .storage import _load_json, _save_json, log_write, _current_league_year
 from .auth import (
-    get_token_info, has_role, require_role, require_admin,
+    client_ip, get_token_info, has_role, require_role, require_admin,
     load_tokens, _resolve_token,
 )
 from . import wallet
@@ -813,10 +813,6 @@ def _notify_join_discord(sub: dict):
 
 _FAST_SUBMIT_MS     = 5_000  # flag if form submitted in under 5 seconds
 
-def _join_ip(request: Request) -> Optional[str]:
-    fwd = request.headers.get("x-forwarded-for", "")
-    return fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else None)
-
 def _fingerprint_key(timezone: Optional[str], screen: Optional[str], language: Optional[str]) -> Optional[str]:
     if timezone and screen and language:
         return f"{timezone}|{screen}|{language}"
@@ -874,7 +870,7 @@ def post_join(body: JoinSubmission, request: Request):
     if invalid:
         raise HTTPException(status_code=422, detail=f"unrecognized background option(s): {', '.join(sorted(invalid))}")
 
-    ip         = _join_ip(request)
+    ip         = client_ip(request)
     user_agent = request.headers.get("user-agent")
     referrer   = request.headers.get("referer")
     honeypot   = getattr(body, "_honeypot", None) or (body.model_extra or {}).get("_honeypot")
@@ -909,16 +905,20 @@ def post_join(body: JoinSubmission, request: Request):
 
     member_seen = _load_json(MEMBER_SEEN_FILE, {})
     ip_matches: list[str] = []
+    fp_matches: list[str] = []
     for member, seen in member_seen.items():
         if ip and ip in seen.get("ips", []):
             ip_matches.append(member)
         if (fp_key and body.tz in seen.get("timezones", [])
                 and body.screen in seen.get("screens", [])
                 and body.lang in seen.get("languages", [])):
-            flags.append(f"fingerprint_match:{member}")
-    # Single IP match = likely same household/person; multiple = shared NAT/VPN, ignore
+            fp_matches.append(member)
+    # One match may be the same person or household. Several is a mobile carrier
+    # or VPN address, or a common phone, and says nothing.
     if len(ip_matches) == 1:
         flags.append(f"ip_match:{ip_matches[0]}")
+    if len(fp_matches) == 1:
+        flags.append(f"fingerprint_match:{fp_matches[0]}")
 
     # ── Store ─────────────────────────────────────────────────────────────────
     submission = {

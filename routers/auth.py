@@ -26,6 +26,14 @@ _members_lock = threading.Lock()
 _SEEN_MAX = 20  # max unique values stored per member per field
 
 
+def client_ip(request: Request) -> Optional[str]:
+    """The visitor's address, from the X-Real-IP nginx sets. None without it:
+    the peer is then nginx or a local script, and recording 127.0.0.1 once made
+    every member and applicant look like the same person (until 2027-01-01).
+    Not X-Forwarded-For, which nginx passes through as the visitor sent it."""
+    return request.headers.get("x-real-ip") or None
+
+
 def _record_member_seen(name: str, ip: Optional[str], user_agent: Optional[str],
                          timezone: Optional[str] = None, screen: Optional[str] = None,
                          language: Optional[str] = None):
@@ -370,9 +378,7 @@ _AVATAR_ALLOWED_TYPES = {"image/jpeg", "image/png", "image/webp"}
 def me(request: Request, info: dict = Depends(get_token_info)):
     name = info.get("name", "")
     if name:
-        fwd = request.headers.get("x-forwarded-for", "")
-        ip  = fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else None)
-        _record_member_seen(name, ip, request.headers.get("user-agent"))
+        _record_member_seen(name, client_ip(request), request.headers.get("user-agent"))
     return {"name": name, "roles": info.get("roles", [])}
 
 
