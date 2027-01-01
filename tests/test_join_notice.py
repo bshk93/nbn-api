@@ -8,7 +8,9 @@ What must keep being true:
   * a long application is split within Discord's limit with nothing lost, and
     a huge one is capped rather than flooding the channel;
   * a recruiter reads applications without the IP and browser data, an admin
-    reads everything, and nobody else reads anything.
+    reads everything, and nobody else reads anything;
+  * a recruiter can set an application's status, which records who did it, and
+    nobody else can; an application from before statuses reads as new.
 
     venv/bin/python -m tests.test_join_notice
 """
@@ -84,6 +86,40 @@ def test_who_reads_applications():
     assert _get_join(["admin"]).json()[0]["ip"] == "1.2.3.4"
     assert _get_join(["stats", "bod"]).status_code == 403
     assert _get_join(None).status_code == 401
+
+
+
+def test_status():
+    app = FastAPI()
+    app.include_router(misc.router)
+    who = {"name": "Rec", "roles": ["recruiter"]}
+    app.dependency_overrides[auth.get_token_info] = lambda: who
+    store = [{**SUB, "id": "1", "submitted_at": "2026-06-25T12:00:00Z", "ip": "1.2.3.4"}]
+    with mock.patch.object(misc, "_load_json", side_effect=lambda *_: [dict(s) for s in store]), \
+         mock.patch.object(misc, "_save_json", side_effect=lambda _, d: store.__setitem__(slice(None), d)), \
+         mock.patch.object(misc, "log_write"):
+        c = TestClient(app)
+        assert c.get("/api/join").json()[0]["status"] == "new"
+        r = c.put("/api/join/1/status", json={"status": "contacted"})
+        assert r.status_code == 200 and r.json()["status_by"] == "Rec" and "ip" not in r.json()
+        assert store[0]["status"] == "contacted" and store[0]["ip"] == "1.2.3.4"
+        assert c.put("/api/join/1/status", json={"status": "nope"}).status_code == 422
+        assert c.put("/api/join/2/status", json={"status": "new"}).status_code == 404
+        who["roles"] = ["stats"]
+        assert c.put("/api/join/1/status", json={"status": "new"}).status_code == 403
+
+
+def test_submit_stores_then_notifies():
+    app = FastAPI()
+    app.include_router(misc.router)
+    saved = []
+    with mock.patch.object(misc, "_load_json", side_effect=lambda _, default: default), \
+         mock.patch.object(misc, "_save_json", side_effect=lambda _, d: saved.append(d)), \
+         mock.patch.object(misc, "_notify_join_discord") as notify:
+        r = TestClient(app).post("/api/join", json={k: v for k, v in SUB.items() if k != "flags"})
+    assert r.status_code == 200, r.text
+    assert saved[0][0]["status"] == "new" and saved[0][0]["discord"] == "newguy"
+    notify.assert_called_once_with(saved[0][0])
 
 
 if __name__ == "__main__":

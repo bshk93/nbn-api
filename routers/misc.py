@@ -4,6 +4,7 @@ import json
 import os
 import re
 import secrets
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -920,8 +921,7 @@ def post_join(body: JoinSubmission, request: Request):
         flags.append(f"ip_match:{ip_matches[0]}")
 
     # ── Store ─────────────────────────────────────────────────────────────────
-    submissions = _load_json(JOIN_SUBMISSIONS_FILE, [])
-    submissions.append({
+    submission = {
         "id":              secrets.token_hex(8),
         "submitted_at":    datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "flags":           flags,
@@ -941,9 +941,13 @@ def post_join(body: JoinSubmission, request: Request):
         "background":      body.background,
         "background_notes": background_notes,
         "activity_level":  activity_level,
-    })
-    _save_json(JOIN_SUBMISSIONS_FILE, submissions)
-    _notify_join_discord(submissions[-1])
+        "status":          "new",
+    }
+    with _join_lock:
+        submissions = _load_json(JOIN_SUBMISSIONS_FILE, [])
+        submissions.append(submission)
+        _save_json(JOIN_SUBMISSIONS_FILE, submissions)
+    _notify_join_discord(submission)
     return {"ok": True}
 
 
@@ -952,15 +956,39 @@ def post_join(body: JoinSubmission, request: Request):
 _JOIN_PUBLIC_FIELDS = (
     "id", "submitted_at", "flags", "discord", "reddit", "social_platform", "social_handle",
     "location", "how_found", "teams_interest", "team_plan", "background", "background_notes",
-    "activity_level",
+    "activity_level", "status", "status_by", "status_at",
 )
+_JOIN_STATUSES = ("new", "contacted", "joined", "passed")
+_join_lock = threading.Lock()   # the form and a status change rewrite the same file
 
 @router.get("/api/join")
 def get_join_submissions(info: dict = Depends(require_role("recruiter"))):
     subs = _load_json(JOIN_SUBMISSIONS_FILE, [])
+    for s in subs:
+        s.setdefault("status", "new")   # sent in before statuses existed
     if has_role(info, "admin"):
         return subs
     return [{k: s.get(k) for k in _JOIN_PUBLIC_FIELDS} for s in subs]
+
+
+class JoinStatus(BaseModel):
+    status: str
+
+
+@router.put("/api/join/{sub_id}/status")
+def put_join_status(sub_id: str, body: JoinStatus, info: dict = Depends(require_role("recruiter"))):
+    if body.status not in _JOIN_STATUSES:
+        raise HTTPException(status_code=422, detail=f"status must be one of: {', '.join(_JOIN_STATUSES)}")
+    with _join_lock:
+        subs = _load_json(JOIN_SUBMISSIONS_FILE, [])
+        sub = next((s for s in subs if s.get("id") == sub_id), None)
+        if not sub:
+            raise HTTPException(status_code=404, detail="Application not found")
+        sub.update(status=body.status, status_by=info["name"],
+                   status_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        _save_json(JOIN_SUBMISSIONS_FILE, subs)
+    log_write(info, f"PUT join/{sub_id}/status — {body.status}")
+    return {k: sub.get(k) for k in _JOIN_PUBLIC_FIELDS}
 
 
 # ── Join blacklist ─────────────────────────────────────────────────────────────
