@@ -185,6 +185,7 @@ without reading it.
 | Tonight graphic and 11am card (`tonight.py`, `tonight_card.py`) | same | decide anything on the page or in the card instead of `tonight.py` |
 | Link previews (`og.py`) | same | unfurl anything unpublished |
 | NBN Twitter (`tweets.py`) | same | expose `poster` publicly |
+| Trading cards (`cards.py`) | same | rebuild a frozen set from the stats; roll a pack in the browser or at the claim |
 | Quadrants and headshots, IRL feed, lore, Tetris, arenas, stream planner, inbox, trading block nudge, DNA position checks | same | (see each section) |
 
 ## Data model reference

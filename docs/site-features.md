@@ -351,6 +351,34 @@ score is the client's word: `_plausible` refuses only what no game with that
 many lines could reach. **Don't attach NB¥ or anything else to it** while that
 stays true. Pinned by `tests/test_tetris.py`.
 
+## Trading cards (`routers/cards.py`)
+
+The server half of `/cards/`. The module docstring has the rules (which cards
+exist, the daily pack, odds, stock) and the files under `cards/`.
+
+| Endpoint | Auth | What |
+|---|---|---|
+| `GET /api/cards` | optional | Seasons with packs; `me` has `can_claim`, sealed `packs` and `opened` when signed in |
+| `GET /api/cards/sets/{season}` | public | The season's cards in order, and copies `pulled` of each Silver and Gold |
+| `GET /api/cards/binder?member=` | public | One member's Base counts, Silvers and Golds, and finished teams with their place |
+| `GET /api/cards/collectors` | public | Everyone who has opened a pack |
+| `POST /api/cards/claim` | member | `{season}`: today's pack. 409 if already claimed today (Eastern) |
+| `POST /api/cards/packs/{id}/open` | member | Rolls the pack. Asking again returns the same cards |
+
+Three things to keep:
+
+- **A season's list is frozen in `sets.json`** when it gets a champion. Never
+  rebuild it from the stats: a correction would add or remove a card people are
+  collecting.
+- **The roll stays on the server and at opening.** A pack rolled at the claim
+  would use up stock while it sits sealed.
+- **Each Silver and Gold is its own record with an `owner`**, so copies can be
+  sold later. `packs.jsonl` is the log of every pack; append only.
+
+No duplicate protection, no trading duplicates in: that is the design, not a gap.
+Pinned by `tests/test_cards.py`, which also checks the odds and runs against the
+site's `cards/cards.js`.
+
 ## Arena naming rights (`routers/arenas.py`)
 
 Any member bids NB¥ to name any team's arena (`POST /api/arenas/{team}`,

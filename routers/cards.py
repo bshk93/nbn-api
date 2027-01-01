@@ -1,0 +1,332 @@
+"""Trading cards: a free pack a day, and a binder that fills up over years.
+
+**Which cards exist.** One per player, per team, per finished season, if he
+played MIN_GAMES for that team. The team he played most for has his main card;
+any other is stamped "Traded". A player who only reaches MIN_GAMES across
+several teams gets one card, with the team he played most for. A season's
+packs open when it has a champion, and its list is frozen to `sets.json` right
+then: a later stat correction must not add or remove a card people are
+collecting.
+
+**Packs.** One a day (Eastern), claimed by hand while signed in. A missed day
+is gone. The season is chosen at the claim, and a claimed pack keeps until it
+is opened. PACK_SIZE different cards, drawn evenly from the whole season, with
+no help for duplicates: it is meant to be a grind. The last card may be a
+Silver (1 in 4 packs) or a Gold (1 in 40).
+
+**Stock.** Each Silver and Gold is one numbered copy, and a pull uses it up for
+good. When a card's copies are gone, that hit lands on another card in the
+season that still has some. Base is unlimited.
+
+**The roll happens here, at opening,** never in the browser.
+
+Files, all under `cards/`:
+
+  sets.json             season -> [[team, slug, traded], ...] in card order
+  hits-{season}.json    every Silver and Gold pulled, one record each, with its
+                        owner. One record per copy so copies can change hands.
+  members/{name}.json   a member's claim date, sealed packs, Base counts, the
+                        last pack opened, and the team sets finished
+  packs.jsonl           append-only log of every pack opened
+
+Opening writes the hit, then the member. If it dies between the two, the pack
+is still sealed and the hit is already on record under the pack's id, so the
+next try finds that hit instead of rolling a second one.
+
+The odds and run sizes are also printed on the pack by the site's
+`cards/cards.js`; `tests/test_cards.py` checks the two agree.
+"""
+from __future__ import annotations
+
+import csv
+import json
+import random
+import re
+import secrets
+import threading
+from collections import Counter
+from datetime import datetime, timezone
+from typing import Optional
+from urllib.parse import quote, unquote
+
+from fastapi import APIRouter, Depends, Header, HTTPException
+from pydantic import BaseModel
+
+from .auth import _resolve_token, get_token_info, load_members
+from .constants import DATA_DIR, DERIVED_DIR, logger
+from .league_time import league_today_str
+from .storage import _atomic_write, _load_json, _load_json_shared, log_write
+
+router = APIRouter()
+
+CARDS_DIR = DATA_DIR / "cards"
+PLAYER_SEASONS_CSV = DERIVED_DIR / "players" / "player_seasons.csv"
+STANDINGS_CSV = DERIVED_DIR / "standings" / "standings-history.csv"
+
+MIN_GAMES = 20
+PACK_SIZE = 8
+ODDS = {"gold": 1 / 40, "silver": 1 / 4}
+RUN = {"silver": 99, "gold": 10}
+
+_cards_lock = threading.Lock()
+_rng = random.SystemRandom()
+
+
+class ClaimIn(BaseModel):
+    season: str
+
+
+def _num(v) -> float:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _save(path, data):
+    # Compact: a full binder is thousands of counts, rewritten on every pack.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write(path, json.dumps(data, separators=(",", ":"), ensure_ascii=False))
+
+
+# ── Sets ─────────────────────────────────────────────────────────────────────
+
+def finished_seasons() -> list[str]:
+    """Seasons with a champion on record, oldest first."""
+    if not STANDINGS_CSV.exists():
+        return []
+    with STANDINGS_CSV.open(newline="") as f:
+        return sorted({r["SEASON"] for r in csv.DictReader(f) if r.get("PLAYOFF_RESULT") == "Champion"})
+
+
+def checklist(rows, season: str) -> list[list]:
+    """One season's cards as [team, slug, traded], by team, then by points."""
+    by_player: dict[str, list[dict]] = {}
+    for r in rows:
+        if r["SEASON"] == season and r["SLUG"] and re.fullmatch(r"[A-Z]{3}", r["TEAM"]) and _num(r["G"]) > 0:
+            by_player.setdefault(r["SLUG"], []).append(r)
+    cards = []
+    for stints in by_player.values():
+        stints.sort(key=lambda r: (-_num(r["G"]), -_num(r["MIN"])))
+        total = sum(_num(r["G"]) for r in stints)
+        for i, r in enumerate(stints):
+            if _num(r["G"]) >= MIN_GAMES or (i == 0 and total >= MIN_GAMES):
+                cards.append((r["TEAM"], -_num(r["PTS"]), r["SLUG"], i > 0))
+    return [[team, slug, traded] for team, _, slug, traded in sorted(cards)]
+
+
+def _sets() -> dict[str, list[list]]:
+    """Every open season's frozen list. Freezes any season that has finished
+    since. Call it with the lock held. Don't change what it returns."""
+    path = CARDS_DIR / "sets.json"
+    sets = _load_json_shared(path, {})
+    new = [s for s in finished_seasons() if s not in sets]
+    if not new or not PLAYER_SEASONS_CSV.exists():
+        return sets
+    sets = dict(sets)
+    for season in new:
+        with PLAYER_SEASONS_CSV.open(newline="") as f:
+            cards = checklist(csv.DictReader(f), season)
+        if len(cards) >= PACK_SIZE:
+            sets[season] = cards
+            logger.info("cards: froze the %s set at %d cards", season, len(cards))
+    sets = dict(sorted(sets.items()))
+    _save(path, sets)
+    return sets
+
+
+def _key(card) -> str:
+    return f"{card[0]}:{card[1]}"
+
+
+def _hits_path(season: str):
+    return CARDS_DIR / f"hits-{season}.json"
+
+
+def _pulled(hits: list[dict], tier: str) -> Counter:
+    return Counter(h["card"] for h in hits if h["tier"] == tier)
+
+
+# ── Members ──────────────────────────────────────────────────────────────────
+
+def _member_path(name: str):
+    return CARDS_DIR / "members" / f"{quote(name, safe='')}.json"
+
+
+def _member(name: str) -> dict:
+    return {"claimed": None, "packs": [], "base": {}, "last": None, "teams": {},
+            "opened": 0, **_load_json(_member_path(name), {})}
+
+
+def _status(name: str) -> dict:
+    m = _member(name)
+    return {"name": name, "can_claim": m["claimed"] != league_today_str(),
+            "packs": m["packs"], "opened": m["opened"]}
+
+
+def _everyone():
+    """(name, binder) for each current member who has claimed a pack."""
+    members = load_members()
+    for path in sorted((CARDS_DIR / "members").glob("*.json")):
+        name = unquote(path.stem)
+        if name in members:
+            yield name, _member(name)
+
+
+# ── Packs ────────────────────────────────────────────────────────────────────
+
+def roll(cards: list[list], hits: list[dict], rng=_rng) -> tuple[list, Optional[dict]]:
+    """PACK_SIZE different cards, and the hit the last one is, if any."""
+    pack = rng.sample(cards, PACK_SIZE)
+    r = rng.random()
+    tier = "gold" if r < ODDS["gold"] else "silver" if r < ODDS["gold"] + ODDS["silver"] else None
+    if not tier:
+        return pack, None
+    pulled = _pulled(hits, tier)
+    if pulled[_key(pack[-1])] >= RUN[tier]:
+        left = [c for c in cards if c not in pack[:-1] and pulled[_key(c)] < RUN[tier]]
+        if not left:
+            return pack, None
+        pack[-1] = rng.choice(left)
+    card = _key(pack[-1])
+    taken = {h["serial"] for h in hits if h["card"] == card and h["tier"] == tier}
+    serial = rng.choice([n for n in range(1, RUN[tier] + 1) if n not in taken])
+    return pack, {"card": card, "tier": tier, "serial": serial}
+
+
+def _open(name: str, pack_id: str) -> dict:
+    """Open one of a member's packs. Lock held by the caller."""
+    m = _member(name)
+    if m["last"] and m["last"]["id"] == pack_id:
+        return m["last"]   # a retry, or a second tap: the same cards again
+    sealed = next((p for p in m["packs"] if p["id"] == pack_id), None)
+    if not sealed:
+        raise HTTPException(404, "You don't have that pack")
+    season = sealed["season"]
+    cards = _sets()[season]
+    hits = _load_json(_hits_path(season), [])
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    hit = next((h for h in hits if h["pack"] == pack_id), None)
+    if hit:
+        # The last try saved the hit and died. Keep it; the Base never counted.
+        found = next(c for c in cards if _key(c) == hit["card"])
+        pack = _rng.sample([c for c in cards if c != found], PACK_SIZE - 1) + [found]
+    else:
+        pack, hit = roll(cards, hits)
+        if hit:
+            hit = {**hit, "pack": pack_id, "by": name, "owner": name, "at": now}
+            hits.append(hit)
+            _save(_hits_path(season), hits)
+
+    base = m["base"].setdefault(season, {})
+    out = []
+    for i, c in enumerate(pack):
+        key = _key(c)
+        if hit and i == len(pack) - 1:
+            out.append({"card": key, "tier": hit["tier"], "serial": hit["serial"]})
+        else:
+            out.append({"card": key, "tier": "base", "new": key not in base})
+            base[key] = base.get(key, 0) + 1
+    finished = []
+    for team in sorted({c["card"][:3] for c in out if c.get("new")}):
+        if f"{season}:{team}" not in m["teams"] and all(_key(c) in base for c in cards if c[0] == team):
+            m["teams"][f"{season}:{team}"] = now
+            finished.append(team)
+    m["packs"] = [p for p in m["packs"] if p["id"] != pack_id]
+    m["opened"] += 1
+    m["last"] = {"id": pack_id, "season": season, "cards": out, "finished": finished}
+    _save(_member_path(name), m)
+    try:
+        with (CARDS_DIR / "packs.jsonl").open("a") as f:
+            f.write(json.dumps({"at": now, "member": name, **m["last"]}, separators=(",", ":"), ensure_ascii=False) + "\n")
+    except OSError:
+        logger.exception("cards: pack %s opened but not logged", pack_id)
+    return m["last"]
+
+
+# ── Endpoints ────────────────────────────────────────────────────────────────
+
+@router.get("/api/cards")
+def get_cards(authorization: Optional[str] = Header(None)):
+    """The seasons with packs, and where the caller stands if signed in."""
+    me = (_resolve_token(authorization) or {}).get("name")
+    with _cards_lock:
+        sets = _sets()
+    return {"pack_size": PACK_SIZE, "odds": ODDS, "run": RUN,
+            "seasons": [{"season": s, "cards": len(c)} for s, c in sets.items()],
+            "me": _status(me) if me else None}
+
+
+@router.get("/api/cards/sets/{season}")
+def get_set(season: str):
+    """One season's cards in order, and how many copies of each are gone."""
+    with _cards_lock:
+        cards = _sets().get(season)
+    if not cards:
+        raise HTTPException(404, "No packs for that season")
+    hits = _load_json_shared(_hits_path(season), [])
+    return {"season": season, "run": RUN, "cards": cards,
+            "pulled": {t: dict(_pulled(hits, t)) for t in RUN}}
+
+
+@router.get("/api/cards/binder")
+def get_binder(member: str):
+    """One member's cards. Public."""
+    if member not in load_members():
+        raise HTTPException(404, "No member by that name")
+    with _cards_lock:
+        sets = _sets()
+    m = _member(member)
+    hits = [{"season": s, "card": h["card"], "tier": h["tier"], "serial": h["serial"], "at": h["at"]}
+            for s in sets for h in _load_json_shared(_hits_path(s), []) if h["owner"] == member]
+    # Their place among everyone who has completed each team.
+    done: dict[str, list] = {}
+    if m["teams"]:
+        for name, other in _everyone():
+            for k, at in other["teams"].items():
+                done.setdefault(k, []).append((at, name))
+    teams = {k: {"at": at, "place": sorted(done[k]).index((at, member)) + 1} for k, at in m["teams"].items()}
+    return {"member": member, "opened": m["opened"], "base": m["base"], "hits": hits, "teams": teams}
+
+
+@router.get("/api/cards/collectors")
+def get_collectors():
+    """Everyone with an opened pack, most different Base cards first."""
+    with _cards_lock:
+        sets = _sets()
+    held = Counter((h["owner"], h["tier"]) for s in sets for h in _load_json_shared(_hits_path(s), []))
+    rows = [{"member": name, "opened": m["opened"], "base": sum(len(b) for b in m["base"].values()),
+             "silver": held[name, "silver"], "gold": held[name, "gold"], "teams": len(m["teams"])}
+            for name, m in _everyone() if m["opened"]]
+    rows.sort(key=lambda r: (-r["base"], -r["gold"], -r["silver"], r["member"].lower()))
+    return {"total": sum(len(c) for c in sets.values()), "collectors": rows}
+
+
+@router.post("/api/cards/claim")
+def claim(body: ClaimIn, info: dict = Depends(get_token_info)):
+    """Take today's pack, from the season you pick."""
+    name = info["name"]
+    with _cards_lock:
+        if body.season not in _sets():
+            raise HTTPException(404, "No packs for that season")
+        m = _member(name)
+        today = league_today_str()
+        if m["claimed"] == today:
+            raise HTTPException(409, "You already claimed today's pack. The next one is at midnight Eastern.")
+        pack = {"id": secrets.token_hex(6), "season": body.season, "claimed": today}
+        m["claimed"] = today
+        m["packs"].append(pack)
+        _save(_member_path(name), m)
+    log_write(info, f"cards claim {body.season}")
+    return {"pack": pack, "me": _status(name)}
+
+
+@router.post("/api/cards/packs/{pack_id}/open")
+def open_pack(pack_id: str, info: dict = Depends(get_token_info)):
+    """Open a claimed pack. Asking twice returns the same cards."""
+    name = info["name"]
+    with _cards_lock:
+        pack = _open(name, pack_id)
+    log_write(info, f"cards open {pack['season']} {pack_id}")
+    return {**pack, "me": _status(name)}

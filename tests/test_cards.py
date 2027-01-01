@@ -1,0 +1,208 @@
+"""`routers/cards.py` — trading cards. Pins:
+
+  * which cards exist: 20 games for a team, "Traded" for the second team, one
+    card for a player who only gets to 20 across teams
+  * a season's list is frozen once it has a champion, whatever the stats do later
+  * one pack per Eastern day, per member, and a missed day is gone
+  * a pack is its owner's, opens once, and opening it again returns the same cards
+  * a Silver or Gold never repeats a number, and never goes past its run
+  * a sold-out card's hit lands on another card; a sold-out season gives Base
+  * a hit saved by an open that died is kept, not rolled again
+  * the odds and runs match the site's cards/cards.js
+
+Writes go to a temp directory; nothing here touches $DATA_DIR.
+
+    venv/bin/python -m tests.test_cards
+"""
+from __future__ import annotations
+
+import csv
+import json
+import random
+import re
+import sys
+import tempfile
+from collections import Counter
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from fastapi import FastAPI  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+import routers.auth as auth  # noqa: E402
+import routers.cards as cards  # noqa: E402
+
+FAILS = []
+
+
+def check(name, cond):
+    print(f"  [{'ok' if cond else 'FAIL'}] {name}")
+    if not cond:
+        FAILS.append(name)
+
+
+TMP = Path(tempfile.mkdtemp(prefix="nbn-cards-test-"))
+A_TOKEN, B_TOKEN = "a" * 64, "b" * 64
+MEMBERS = {
+    "Alpha": {"token": A_TOKEN, "roles": [], "tenures": []},
+    "Bravo / B": {"token": B_TOKEN, "roles": [], "tenures": []},
+}
+auth.load_members = cards.load_members = lambda: MEMBERS
+cards.CARDS_DIR = TMP / "cards"
+cards.PLAYER_SEASONS_CSV = TMP / "player_seasons.csv"
+cards.STANDINGS_CSV = TMP / "standings-history.csv"
+cards.log_write = lambda info, msg: None
+TODAY = ["2027-01-01"]
+cards.league_today_str = lambda: TODAY[0]
+
+
+def write_csv(path, rows):
+    with path.open("w", newline="") as f:
+        w = csv.DictWriter(f, list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+
+
+def row(slug, team, g, pts=100, season="21-22"):
+    return {"SLUG": slug, "SEASON": season, "TEAM": team, "G": g, "MIN": g * 30, "PTS": pts}
+
+
+STATS = [row(f"mil-{i}", "MIL", 60, 500 - i) for i in range(5)] + [row(f"bos-{i}", "BOS", 60) for i in range(5)] + [
+    row("moved", "MIL", 50), row("moved", "BOS", 25),     # main card MIL, Traded BOS
+    row("split", "BOS", 15), row("split", "MIL", 12),     # 27 games, 20 for nobody
+    row("short", "BOS", 19),
+    row("later", "BOS", 60, season="26-27"),
+]
+write_csv(cards.PLAYER_SEASONS_CSV, STATS)
+write_csv(cards.STANDINGS_CSV, [{"SEASON": "21-22", "PLAYOFF_RESULT": "Champion"}, {"SEASON": "26-27", "PLAYOFF_RESULT": "Missed"}])
+
+app = FastAPI()
+app.include_router(cards.router)
+c = TestClient(app)
+A = {"Authorization": "Bearer " + A_TOKEN}
+B = {"Authorization": "Bearer " + B_TOKEN}
+
+print("sets")
+r = c.get("/api/cards").json()
+check("only a finished season has packs", [s["season"] for s in r["seasons"]] == ["21-22"] and r["me"] is None)
+full = c.get("/api/cards/sets/21-22").json()["cards"]
+check("13 cards, by team then points", len(full) == 13 and full[0][0] == "BOS" and full[7][:2] == ["MIL", "mil-0"])
+check("main and Traded cards", ["MIL", "moved", False] in full and ["BOS", "moved", True] in full)
+check("20 across teams is one card, with the main team", [x for x in full if x[1] == "split"] == [["BOS", "split", False]])
+check("19 games is no card", not any(x[1] == "short" for x in full))
+write_csv(cards.PLAYER_SEASONS_CSV, STATS + [row("new-guy", "MIL", 70)])
+check("a finished set stays frozen", c.get("/api/cards/sets/21-22").json()["cards"] == full)
+check("an unfinished season is a 404", c.get("/api/cards/sets/26-27").status_code == 404)
+
+print("claim")
+check("no token is a 401", c.post("/api/cards/claim", json={"season": "21-22"}).status_code == 401)
+check("unfinished season is a 404 and costs nothing", c.post("/api/cards/claim", json={"season": "26-27"}, headers=A).status_code == 404
+      and c.get("/api/cards", headers=A).json()["me"]["can_claim"])
+first = c.post("/api/cards/claim", json={"season": "21-22"}, headers=A).json()
+check("a claim gives a sealed pack", len(first["me"]["packs"]) == 1 and not first["me"]["can_claim"])
+check("a second the same day is a 409", c.post("/api/cards/claim", json={"season": "21-22"}, headers=A).status_code == 409)
+check("another member still has theirs", c.post("/api/cards/claim", json={"season": "21-22"}, headers=B).status_code == 200)
+TODAY[0] = "2027-01-05"
+me = c.post("/api/cards/claim", json={"season": "21-22"}, headers=A).json()["me"]
+check("missed days don't stack, sealed packs do", len(me["packs"]) == 2 and not me["can_claim"])
+
+print("open")
+url = f"/api/cards/packs/{first['pack']['id']}/open"
+check("someone else's pack is a 404", c.post(url, headers=B).status_code == 404)
+opened = c.post(url, headers=A).json()
+check("8 different cards", len({x["card"] for x in opened["cards"]}) == 8)
+check("only the last can be a hit", all(x["tier"] == "base" for x in opened["cards"][:-1]))
+again = c.post(url, headers=A).json()
+check("opening it again returns the same cards", again["cards"] == opened["cards"] and again["me"]["opened"] == 1)
+binder = c.get("/api/cards/binder", params={"member": "Alpha"}).json()
+check("the binder holds them once", sum(binder["base"]["21-22"].values()) + len(binder["hits"]) == 8)
+check("a stranger's binder is a 404", c.get("/api/cards/binder", params={"member": "Nobody"}).status_code == 404)
+
+print("odds and stock")
+rng = random.Random(7)
+many = Counter((cards.roll(full, [], rng)[1] or {"tier": "base"})["tier"] for _ in range(40_000))
+check("about 1 Silver in 4 packs", abs(many["silver"] / 40_000 - 1 / 4) < 0.01)
+check("about 1 Gold in 40", abs(many["gold"] / 40_000 - 1 / 40) < 0.004)
+saved = dict(cards.ODDS), dict(cards.RUN)
+cards.ODDS.update(gold=1.0, silver=0.0)
+cards.RUN.update(gold=3)
+hits, dry = [], 0
+for _ in range(60):
+    pack, hit = cards.roll(full, hits, rng)
+    if hit:
+        check_last = cards._key(pack[-1]) == hit["card"] and len({cards._key(x) for x in pack}) == 8
+        if not check_last:
+            FAILS.append("hit is the pack's last card")
+        hits.append(hit)
+    else:
+        dry += 1
+stock = Counter(h["card"] for h in hits)
+check("no number twice", len({(h["card"], h["serial"]) for h in hits}) == len(hits))
+check("no card past its run", max(stock.values()) <= 3 and all(1 <= h["serial"] <= 3 for h in hits))
+# Near the end the few cards left can all be among the pack's other seven.
+gone = [{"card": cards._key(x), "tier": "gold", "serial": n} for x in full for n in (1, 2, 3)]
+check("a sold-out season gives Base", cards.roll(full, gone, rng)[1] is None)
+most = [h for h in gone if h["card"] != "MIL:mil-0"]
+got = [cards.roll(full, most, rng)[1] for _ in range(50)]
+check("a sold-out card's hit goes to one with copies left", {h["card"] for h in got if h} == {"MIL:mil-0"})
+
+print("a crash mid-open")
+second = me["packs"][1]["id"]
+real = cards._save
+
+
+def dies(path, data):
+    if path.parent.name == "members":
+        raise OSError("disk full")
+    real(path, data)
+
+
+cards._save = dies
+try:
+    c.post(f"/api/cards/packs/{second}/open", headers=A)
+except OSError:
+    pass
+cards._save = real
+before = json.loads((cards.CARDS_DIR / "hits-21-22.json").read_text())
+retry = c.post(f"/api/cards/packs/{second}/open", headers=A).json()
+after = json.loads((cards.CARDS_DIR / "hits-21-22.json").read_text())
+mine = [h for h in after if h["pack"] == second]
+check("the saved hit is kept, not rolled again", before == after and len(mine) == 1
+      and retry["cards"][-1] == {"card": mine[0]["card"], "tier": "gold", "serial": mine[0]["serial"]})
+check("and the pack still has 8 different cards", len({x["card"] for x in retry["cards"]}) == 8)
+cards.ODDS.update(gold=0.0)
+
+print("finishing a team")
+for name, hdr, day0 in (("Alpha", A, 10), ("Bravo / B", B, 10)):
+    for d in range(18):
+        TODAY[0] = f"2027-02-{day0 + d:02d}"
+        pid = c.post("/api/cards/claim", json={"season": "21-22"}, headers=hdr).json()["pack"]["id"]
+        c.post(f"/api/cards/packs/{pid}/open", headers=hdr)
+b = c.get("/api/cards/binder", params={"member": "Bravo / B"}).json()
+owned = set(b["base"]["21-22"])
+check("a team is finished when every Base card is in", set(b["teams"]) == {
+    f"21-22:{t}" for t in ("BOS", "MIL") if all(cards._key(x) in owned for x in full if x[0] == t)} and b["teams"])
+both = [c.get("/api/cards/binder", params={"member": n}).json()["teams"] for n in MEMBERS]
+check("places are 1 and 2", all(sorted(t[k]["place"] for t in both) == [1, 2] for k in both[0] if k in both[1]))
+board = c.get("/api/cards/collectors").json()
+check("collectors lists both", {x["member"] for x in board["collectors"]} == set(MEMBERS) and board["total"] == 13)
+log = [json.loads(x) for x in (cards.CARDS_DIR / "packs.jsonl").read_text().splitlines()]
+check("every open is logged once", len(log) == sum(x["opened"] for x in board["collectors"]))
+
+print("the site's copy")
+js = next((p for p in (ROOT.parent / "nbn-today-dev/cards/cards.js", ROOT.parent / "nbn-today/cards/cards.js") if p.exists()), None)
+if js:
+    src = js.read_text()
+    check("odds, runs, pack size and floor match cards.js",
+          re.search(r"ODDS = \{ gold: 1 / (\d+), silver: 1 / (\d+) \}", src).groups() == (str(round(1 / saved[0]["gold"])), str(round(1 / saved[0]["silver"])))
+          and re.search(r"RUN = \{ silver: (\d+), gold: (\d+) \}", src).groups() == (str(saved[1]["silver"]), str(saved[1]["gold"]))
+          and f"PACK_SIZE = {cards.PACK_SIZE};" in src and f"MIN_GAMES = {cards.MIN_GAMES};" in src)
+else:
+    print("  [skip] no cards/cards.js beside this checkout")
+
+print()
+if FAILS:
+    print(f"{len(FAILS)} FAILED: {FAILS}")
+    sys.exit(1)
+print("CARDS TESTS PASS")
