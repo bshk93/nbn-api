@@ -246,6 +246,9 @@ VALID_ROLES = {
     # Updates committee: ticks off each change on /ratings-changes once it has
     # been entered into the league's 2K roster file. Grants nothing else.
     "updates",
+    # Recruiting committee: reads the join form's applications (GET /api/join),
+    # without the IP and browser data, which stay admin-only.
+    "recruiter",
 } | {t.lower() for t in VALID_TEAMS}
 
 # Roles that are implicitly granted by holding another role

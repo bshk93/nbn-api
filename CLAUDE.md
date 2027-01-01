@@ -130,8 +130,8 @@ reads members). `get_token_info`, `has_role`, `require_role`,
 `require_any_role` and `require_admin` are in `routers/auth.py`.
 
 Roles are `VALID_ROLES` in `routers/constants.py` (admin, rosters, bod,
-curator, stats, bookie, the PDC roles, streamer, trc, trc_head, updates and
-one per team); `ROLE_IMPLIES` adds the roles a role carries (bod implies
+curator, stats, bookie, the PDC roles, streamer, trc, trc_head, updates,
+recruiter and one per team); `ROLE_IMPLIES` adds the roles a role carries (bod implies
 rosters and curator). `admin` satisfies every check except a TRC ballot. What
 each role may do is the Roles table in nbn-today's CLAUDE.md. A role name not
 in `VALID_ROLES` is refused when a member is created or edited.

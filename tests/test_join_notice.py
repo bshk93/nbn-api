@@ -1,4 +1,4 @@
-"""Regression tests for the join form's Discord notice (routers/misc.py).
+"""Regression tests for the join form's Discord notice and GET /api/join (routers/misc.py).
 
 What must keep being true:
 
@@ -6,7 +6,9 @@ What must keep being true:
   * nothing an applicant types can ping anyone;
   * the social handle is in the notice;
   * a long application is split within Discord's limit with nothing lost, and
-    a huge one is capped rather than flooding the channel.
+    a huge one is capped rather than flooding the channel;
+  * a recruiter reads applications without the IP and browser data, an admin
+    reads everything, and nobody else reads anything.
 
     venv/bin/python -m tests.test_join_notice
 """
@@ -14,7 +16,10 @@ from __future__ import annotations
 
 from unittest import mock
 
-from routers import misc
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from routers import auth, misc
 
 SUB = {
     "flags": [], "discord": "newguy", "reddit": "u/newguy",
@@ -59,6 +64,26 @@ def test_every_message_goes_to_the_shared_queue():
         misc._notify_join_discord({**SUB, "team_plan": "p" * 3000})
     assert send.call_count == len(misc._join_messages({**SUB, "team_plan": "p" * 3000}))
     assert all(c.args[0] == misc._DISCORD_JOIN_CHANNEL for c in send.call_args_list)
+
+
+def _get_join(roles):
+    app = FastAPI()
+    app.include_router(misc.router)
+    if roles is not None:
+        app.dependency_overrides[auth.get_token_info] = lambda: {"name": "X", "roles": roles}
+    stored = [{**SUB, "id": "1", "submitted_at": "2026-06-25T12:00:00Z", "ip": "1.2.3.4",
+               "user_agent": "UA", "referrer": "r", "fingerprint": "f", "time_to_submit_ms": 9}]
+    with mock.patch.object(misc, "_load_json", return_value=stored):
+        return TestClient(app).get("/api/join")
+
+
+def test_who_reads_applications():
+    [s] = _get_join(["recruiter"]).json()
+    assert s["discord"] == "newguy" and s["id"] == "1"
+    assert not {"ip", "user_agent", "referrer", "fingerprint"} & set(s)
+    assert _get_join(["admin"]).json()[0]["ip"] == "1.2.3.4"
+    assert _get_join(["stats", "bod"]).status_code == 403
+    assert _get_join(None).status_code == 401
 
 
 if __name__ == "__main__":

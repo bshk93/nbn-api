@@ -800,7 +800,7 @@ def _join_messages(sub: dict) -> list[dict]:
     )
     chunks = _chunks(content)
     if len(chunks) > _JOIN_MAX_MESSAGES:
-        chunks = chunks[:_JOIN_MAX_MESSAGES - 1] + ["*(Cut here. The full application is saved on the site.)*"]
+        chunks = chunks[:_JOIN_MAX_MESSAGES - 1] + ["*(Cut here. The rest is at https://nbn.today/committees/recruiting/)*"]
     return [{"content": c, "allowed_mentions": {"parse": [], "roles": [] if i else [_RECRUITER_ROLE]}}
             for i, c in enumerate(chunks)]
 
@@ -947,9 +947,20 @@ def post_join(body: JoinSubmission, request: Request):
     return {"ok": True}
 
 
+# What a recruiter may read. The IP, user agent, referrer and fingerprint are
+# left out: `flags` already says what they turned up.
+_JOIN_PUBLIC_FIELDS = (
+    "id", "submitted_at", "flags", "discord", "reddit", "social_platform", "social_handle",
+    "location", "how_found", "teams_interest", "team_plan", "background", "background_notes",
+    "activity_level",
+)
+
 @router.get("/api/join")
-def get_join_submissions(info: dict = Depends(require_admin)):
-    return _load_json(JOIN_SUBMISSIONS_FILE, [])
+def get_join_submissions(info: dict = Depends(require_role("recruiter"))):
+    subs = _load_json(JOIN_SUBMISSIONS_FILE, [])
+    if has_role(info, "admin"):
+        return subs
+    return [{k: s.get(k) for k in _JOIN_PUBLIC_FIELDS} for s in subs]
 
 
 # ── Join blacklist ─────────────────────────────────────────────────────────────
