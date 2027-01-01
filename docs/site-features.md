@@ -375,6 +375,9 @@ Three things to keep:
 - **Each Silver and Gold is its own record with an `owner`**, so copies can be
   sold later. `packs.jsonl` is the log of every pack; append only.
 
+A card is collected in any version: a Silver or Gold fills its place without the
+Base, for the counts and for finishing a team.
+
 No duplicate protection, no trading duplicates in: that is the design, not a gap.
 Pinned by `tests/test_cards.py`, which also checks the run and pack sizes against
 the site's `cards/cards.js`.

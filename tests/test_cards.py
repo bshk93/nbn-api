@@ -169,7 +169,7 @@ retry = c.post(f"/api/cards/packs/{second}/open", headers=A).json()
 after = json.loads((cards.CARDS_DIR / "hits-21-22.json").read_text())
 mine = [h for h in after if h["pack"] == second]
 check("the saved hit is kept, not rolled again", before == after and len(mine) == 1
-      and retry["cards"][-1] == {"card": mine[0]["card"], "tier": "gold", "serial": mine[0]["serial"]})
+      and {k: v for k, v in retry["cards"][-1].items() if k != "new"} == {"card": mine[0]["card"], "tier": "gold", "serial": mine[0]["serial"]})
 check("and the pack still has 8 different cards", len({x["card"] for x in retry["cards"]}) == 8)
 cards.ODDS.update(gold=0.0)
 
@@ -180,8 +180,8 @@ for name, hdr, day0 in (("Alpha", A, 10), ("Bravo / B", B, 10)):
         pid = c.post("/api/cards/claim", json={"season": "21-22"}, headers=hdr).json()["pack"]["id"]
         c.post(f"/api/cards/packs/{pid}/open", headers=hdr)
 b = c.get("/api/cards/binder", params={"member": "Bravo / B"}).json()
-owned = set(b["base"]["21-22"])
-check("a team is finished when every Base card is in", set(b["teams"]) == {
+owned = set(b["base"]["21-22"]) | {h["card"] for h in b["hits"]}
+check("a team is finished when every card is in, in any version", set(b["teams"]) == {
     f"21-22:{t}" for t in ("BOS", "MIL") if all(cards._key(x) in owned for x in full if x[0] == t)} and b["teams"])
 both = [c.get("/api/cards/binder", params={"member": n}).json()["teams"] for n in MEMBERS]
 check("places are 1 and 2", all(sorted(t[k]["place"] for t in both) == [1, 2] for k in both[0] if k in both[1]))
@@ -189,6 +189,24 @@ board = c.get("/api/cards/collectors").json()
 check("collectors lists both", {x["member"] for x in board["collectors"]} == set(MEMBERS) and board["total"] == 13)
 log = [json.loads(x) for x in (cards.CARDS_DIR / "packs.jsonl").read_text().splitlines()]
 check("every open is logged once", len(log) == sum(x["opened"] for x in board["collectors"]))
+
+print("any version counts")
+season, real_roll = "21-22", cards.roll
+mil = [x for x in full if x[0] == "MIL"]
+last = mil[-1]
+cards._save(cards._member_path("Alpha"), {"claimed": None, "packs": [{"id": "p1", "season": season, "claimed": "x"}, {"id": "p2", "season": season, "claimed": "x"}],
+                                          "base": {season: {cards._key(x): 1 for x in mil[:-1]}}})
+cards._save(cards._hits_path(season), [])
+cards.roll = lambda *_: ([x for x in full if x != last][:7] + [last], {"card": cards._key(last), "tier": "silver", "serial": 5})
+r = c.post("/api/cards/packs/p1/open", headers=A).json()
+check("a Silver of a card you lack is new, and finishes the team", r["cards"][-1]["new"] and "MIL" in r["finished"])
+cards.roll = lambda *_: ([x for x in full if x != last][:7] + [last], None)
+r = c.post("/api/cards/packs/p2/open", headers=A).json()
+check("its Base is not new after that", r["cards"][-1]["tier"] == "base" and not r["cards"][-1]["new"] and r["finished"] == [])
+cards.roll = real_roll
+b = c.get("/api/cards/binder", params={"member": "Alpha"}).json()
+row = next(x for x in c.get("/api/cards/collectors").json()["collectors"] if x["member"] == "Alpha")
+check("a card held twice over counts once", row["cards"] == len(set(b["base"][season]) | {h["card"] for h in b["hits"]}))
 
 print("the site's copy")
 js = next((p for p in (ROOT.parent / "nbn-today-dev/cards/cards.js", ROOT.parent / "nbn-today/cards/cards.js") if p.exists()), None)

@@ -14,6 +14,9 @@ is opened. PACK_SIZE different cards, drawn evenly from the whole season, with
 no help for duplicates: it is meant to be a grind. The last card may be a
 Silver (1 in 4 packs) or a Gold (1 in 40).
 
+**Collected** means having any version: a Silver or Gold fills a card's place as
+well as a Base does, for the counts and for finishing a team.
+
 **Stock.** Each Silver and Gold is one numbered copy, and a pull uses it up for
 good. When a card's copies are gone, that hit lands on another card in the
 season that still has some. Base is unlimited.
@@ -220,17 +223,19 @@ def _open(name: str, pack_id: str) -> dict:
             _save(_hits_path(season), hits)
 
     base = m["base"].setdefault(season, {})
+    owned = set(base) | {h["card"] for h in hits if h["owner"] == name and h["pack"] != pack_id}
     out = []
     for i, c in enumerate(pack):
         key = _key(c)
         if hit and i == len(pack) - 1:
-            out.append({"card": key, "tier": hit["tier"], "serial": hit["serial"]})
+            out.append({"card": key, "tier": hit["tier"], "serial": hit["serial"], "new": key not in owned})
         else:
-            out.append({"card": key, "tier": "base", "new": key not in base})
+            out.append({"card": key, "tier": "base", "new": key not in owned})
             base[key] = base.get(key, 0) + 1
+    owned |= {c["card"] for c in out}
     finished = []
-    for team in sorted({c["card"][:3] for c in out if c.get("new")}):
-        if f"{season}:{team}" not in m["teams"] and all(_key(c) in base for c in cards if c[0] == team):
+    for team in sorted({c["card"][:3] for c in out if c["new"]}):
+        if f"{season}:{team}" not in m["teams"] and all(_key(c) in owned for c in cards if c[0] == team):
             m["teams"][f"{season}:{team}"] = now
             finished.append(team)
     m["packs"] = [p for p in m["packs"] if p["id"] != pack_id]
@@ -292,14 +297,18 @@ def get_binder(member: str):
 
 @router.get("/api/cards/collectors")
 def get_collectors():
-    """Everyone with an opened pack, most different Base cards first."""
+    """Everyone with an opened pack, most different cards first."""
     with _cards_lock:
         sets = _sets()
-    held = Counter((h["owner"], h["tier"]) for s in sets for h in _load_json_shared(_hits_path(s), []))
-    rows = [{"member": name, "opened": m["opened"], "base": sum(len(b) for b in m["base"].values()),
+    hits = [(s, h) for s in sets for h in _load_json_shared(_hits_path(s), [])]
+    held = Counter((h["owner"], h["tier"]) for _, h in hits)
+    numbered: dict[str, set] = {}
+    for s, h in hits:
+        numbered.setdefault(h["owner"], set()).add((s, h["card"]))
+    rows = [{"member": name, "opened": m["opened"], "cards": len(numbered.get(name, set()) | {(s, k) for s, b in m["base"].items() for k in b}),
              "silver": held[name, "silver"], "gold": held[name, "gold"], "teams": len(m["teams"])}
             for name, m in _everyone() if m["opened"]]
-    rows.sort(key=lambda r: (-r["base"], -r["gold"], -r["silver"], r["member"].lower()))
+    rows.sort(key=lambda r: (-r["cards"], -r["gold"], -r["silver"], r["member"].lower()))
     return {"total": sum(len(c) for c in sets.values()), "collectors": rows}
 
 
