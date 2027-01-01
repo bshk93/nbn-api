@@ -360,6 +360,7 @@ exist, the daily pack, odds, stock) and the files under `cards/`.
 |---|---|---|
 | `GET /api/cards` | optional | Seasons with packs; `me` has `can_claim`, sealed `packs` and `opened` when signed in |
 | `GET /api/cards/sets/{season}` | public | The season's cards in order, and copies `pulled` of each Silver and Gold |
+| `GET /api/cards/sets/{season}/copies?card=` | public | One card's pulled Silvers and Golds, each with its number and owner |
 | `GET /api/cards/binder?member=` | public | One member's Base counts, Silvers and Golds, and finished teams with their place |
 | `GET /api/cards/collectors` | public | Everyone who has opened a pack |
 | `POST /api/cards/claim` | member | `{season}`: today's pack. 409 if already claimed today (Eastern) |

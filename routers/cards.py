@@ -275,6 +275,19 @@ def get_set(season: str):
             "pulled": {t: dict(_pulled(hits, t)) for t in RUN}}
 
 
+@router.get("/api/cards/sets/{season}/copies")
+def get_copies(season: str, card: str):
+    """Every Silver and Gold pulled of one card, and who has it. Public."""
+    with _cards_lock:
+        cards = _sets().get(season, [])
+    if not any(_key(c) == card for c in cards):
+        raise HTTPException(404, "No such card")
+    copies = [{"tier": h["tier"], "serial": h["serial"], "owner": h["owner"], "at": h["at"]}
+              for h in _load_json_shared(_hits_path(season), []) if h["card"] == card]
+    copies.sort(key=lambda h: (h["tier"] != "gold", h["serial"]))
+    return {"season": season, "card": card, "run": RUN, "copies": copies}
+
+
 @router.get("/api/cards/binder")
 def get_binder(member: str):
     """One member's cards. Public."""

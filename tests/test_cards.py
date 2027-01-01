@@ -173,6 +173,13 @@ check("the saved hit is kept, not rolled again", before == after and len(mine) =
 check("and the pack still has 8 different cards", len({x["card"] for x in retry["cards"]}) == 8)
 cards.ODDS.update(gold=0.0)
 
+print("who has a card")
+got = c.get("/api/cards/sets/21-22/copies", params={"card": mine[0]["card"]}).json()
+check("a pulled copy names its owner", {"tier": "gold", "serial": mine[0]["serial"], "owner": mine[0]["owner"], "at": mine[0]["at"]} in got["copies"])
+check("and only that card's copies", len(got["copies"]) == sum(h["card"] == mine[0]["card"] for h in after))
+check("no such card is a 404", c.get("/api/cards/sets/21-22/copies", params={"card": "MIL:short"}).status_code == 404
+      and c.get("/api/cards/sets/26-27/copies", params={"card": "MIL:mil-0"}).status_code == 404)
+
 print("finishing a team")
 for name, hdr, day0 in (("Alpha", A, 10), ("Bravo / B", B, 10)):
     for d in range(18):
