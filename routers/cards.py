@@ -14,6 +14,10 @@ is opened. PACK_SIZE different cards, drawn evenly from the whole season, with
 no help for duplicates: it is meant to be a grind. The last card may be a
 Silver (1 in 4 packs) or a Gold (1 in 40).
 
+**Gifts.** An admin can give every member one extra sealed pack, with a
+guaranteed Silver or Gold if they like (`POST /api/cards/gift`). Each gift has a
+name, and nobody gets the same one twice. It doesn't touch the daily claim.
+
 **Collected** means having any version: a Silver or Gold fills a card's place as
 well as a Base does, for the counts and for finishing a team.
 
@@ -49,13 +53,14 @@ import secrets
 import threading
 from collections import Counter
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Literal, Optional
 from urllib.parse import quote, unquote
 
 from fastapi import APIRouter, Depends, Header, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from .auth import _resolve_token, get_token_info, load_members
+from . import inbox
+from .auth import _resolve_token, get_token_info, load_members, require_admin
 from .constants import DATA_DIR, DERIVED_DIR, logger
 from .league_time import league_today_str
 from .storage import _atomic_write, _load_json, _load_json_shared, log_write
@@ -77,6 +82,13 @@ _rng = random.SystemRandom()
 
 class ClaimIn(BaseModel):
     season: str
+
+
+class GiftIn(BaseModel):
+    gift: str = Field(min_length=1, max_length=60)   # its name: one per member, ever
+    season: str
+    sure: Optional[Literal["silver", "gold"]] = None
+    message: str = Field(min_length=1, max_length=500)
 
 
 def _num(v) -> float:
@@ -158,7 +170,7 @@ def _member_path(name: str):
 
 def _member(name: str) -> dict:
     return {"claimed": None, "packs": [], "base": {}, "last": None, "teams": {},
-            "opened": 0, **_load_json(_member_path(name), {})}
+            "opened": 0, "gifts": [], **_load_json(_member_path(name), {})}
 
 
 def _status(name: str) -> dict:
@@ -178,11 +190,12 @@ def _everyone():
 
 # ── Packs ────────────────────────────────────────────────────────────────────
 
-def roll(cards: list[list], hits: list[dict], rng=_rng) -> tuple[list, Optional[dict]]:
-    """PACK_SIZE different cards, and the hit the last one is, if any."""
+def roll(cards: list[list], hits: list[dict], rng=_rng, sure: Optional[str] = None) -> tuple[list, Optional[dict]]:
+    """PACK_SIZE different cards, and the hit the last one is, if any. `sure` is
+    the tier a gift pack guarantees."""
     pack = rng.sample(cards, PACK_SIZE)
     r = rng.random()
-    tier = "gold" if r < ODDS["gold"] else "silver" if r < ODDS["gold"] + ODDS["silver"] else None
+    tier = sure or ("gold" if r < ODDS["gold"] else "silver" if r < ODDS["gold"] + ODDS["silver"] else None)
     if not tier:
         return pack, None
     pulled = _pulled(hits, tier)
@@ -216,7 +229,7 @@ def _open(name: str, pack_id: str) -> dict:
         found = next(c for c in cards if _key(c) == hit["card"])
         pack = _rng.sample([c for c in cards if c != found], PACK_SIZE - 1) + [found]
     else:
-        pack, hit = roll(cards, hits)
+        pack, hit = roll(cards, hits, _rng, sealed.get("sure"))
         if hit:
             hit = {**hit, "pack": pack_id, "by": name, "owner": name, "at": now}
             hits.append(hit)
@@ -342,6 +355,31 @@ def claim(body: ClaimIn, info: dict = Depends(get_token_info)):
         _save(_member_path(name), m)
     log_write(info, f"cards claim {body.season}")
     return {"pack": pack, "me": _status(name)}
+
+
+@router.post("/api/cards/gift")
+def gift(body: GiftIn, info: dict = Depends(require_admin)):
+    """Give every member a sealed pack and an inbox message. Sending the same
+    gift again only reaches members who don't have it yet."""
+    given = []
+    with _cards_lock:
+        if body.season not in _sets():
+            raise HTTPException(404, "No packs for that season")
+        for name in load_members():
+            m = _member(name)
+            if body.gift in m["gifts"]:
+                continue
+            pack = {"id": secrets.token_hex(6), "season": body.season, "claimed": league_today_str(), "gift": body.gift}
+            if body.sure:
+                pack["sure"] = body.sure
+            m["packs"].append(pack)
+            m["gifts"].append(body.gift)
+            _save(_member_path(name), m)
+            given.append(name)
+    for name in given:
+        inbox.notify_member(name, body.message, "/cards/")
+    log_write(info, f"cards gift {body.gift!r} {body.season} to {len(given)} members")
+    return {"given": given}
 
 
 @router.post("/api/cards/packs/{pack_id}/open")

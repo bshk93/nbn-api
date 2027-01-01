@@ -215,6 +215,24 @@ b = c.get("/api/cards/binder", params={"member": "Alpha"}).json()
 row = next(x for x in c.get("/api/cards/collectors").json()["collectors"] if x["member"] == "Alpha")
 check("a card held twice over counts once", row["cards"] == len(set(b["base"][season]) | {h["card"] for h in b["hits"]}))
 
+print("gifts")
+sent = []
+cards.inbox.notify_member = lambda name, text, link=None, **kw: sent.append((name, text, link))
+cards._save(cards._hits_path(season), [])
+MEMBERS["Alpha"]["roles"] = ["admin"]
+body = {"gift": "launch", "season": season, "sure": "gold", "message": "Hi"}
+before = {n: c.get("/api/cards", headers=h).json()["me"] for n, h in (("Alpha", A), ("Bravo / B", B))}
+check("only an admin can send one", c.post("/api/cards/gift", json=body, headers=B).status_code == 403
+      and c.post("/api/cards/gift", json=body).status_code == 401)
+check("everyone gets it, and a message", c.post("/api/cards/gift", json=body, headers=A).json()["given"] == list(MEMBERS)
+      and sent == [(n, "Hi", "/cards/") for n in MEMBERS])
+check("sending it again reaches nobody", c.post("/api/cards/gift", json=body, headers=A).json()["given"] == [] and len(sent) == 2)
+me = c.get("/api/cards", headers=B).json()["me"]
+check("it is one more sealed pack, and the daily claim is untouched", len(me["packs"]) == len(before["Bravo / B"]["packs"]) + 1
+      and me["can_claim"] == before["Bravo / B"]["can_claim"])
+r = c.post(f"/api/cards/packs/{me['packs'][-1]['id']}/open", headers=B).json()
+check("its last card is the Gold it promised", [x["tier"] for x in r["cards"]] == ["base"] * 7 + ["gold"])
+
 print("the site's copy")
 js = next((p for p in (ROOT.parent / "nbn-today-dev/cards/cards.js", ROOT.parent / "nbn-today/cards/cards.js") if p.exists()), None)
 if js:

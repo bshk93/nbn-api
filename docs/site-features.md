@@ -364,6 +364,7 @@ exist, the daily pack, odds, stock) and the files under `cards/`.
 | `GET /api/cards/binder?member=` | public | One member's Base counts, Silvers and Golds, and finished teams with their place |
 | `GET /api/cards/collectors` | public | Everyone who has opened a pack |
 | `POST /api/cards/claim` | member | `{season}`: today's pack. 409 if already claimed today (Eastern) |
+| `POST /api/cards/gift` | admin | `{gift, season, sure?, message}`: a sealed pack for every member plus an inbox message. `sure` guarantees a `silver` or `gold`. `gift` is its name: sending it again skips anyone who already got it |
 | `POST /api/cards/packs/{id}/open` | member | Rolls the pack. Asking again returns the same cards |
 
 Three things to keep:
