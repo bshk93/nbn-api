@@ -23,6 +23,8 @@ from .constants import (
     VALID_TEAMS, logger,
 )
 from . import audit
+from . import discord_transport
+from .roster_log_relay import _chunks
 from .storage import _load_json, _save_json, log_write, _current_league_year
 from .auth import (
     get_token_info, has_role, require_role, require_admin,
@@ -774,16 +776,21 @@ _BACKGROUND_OPTIONS = {"gm-league", "2k", "scouting", "stathead", "fan"}
 _SOCIAL_PLATFORMS   = {"Instagram", "Twitter/X", "Facebook", "TikTok", "YouTube", "Twitch", "Other"}
 _JOIN_RATE_LIMIT    = 3   # max submissions per IP per 24h
 
-_DISCORD_BOT_TOKEN   = os.environ.get("DISCORD_BOT_TOKEN", "")
-_DISCORD_JOIN_CHANNEL = "720017805847691458"
+_DISCORD_JOIN_CHANNEL = "720017805847691458"   # #recruiting-committee
+_RECRUITER_ROLE       = "664731951621472256"   # the role that channel is open to
+_JOIN_MAX_MESSAGES    = 5    # per application; the form's long answers have no length limit
+_JOIN_MAX_BURST       = 20   # messages an hour, so a spam run can't ping all night
+_JOIN_BURST_WINDOW    = 3600
 
-def _notify_join_discord(sub: dict):
-    if not _DISCORD_BOT_TOKEN:
-        return
+def _join_messages(sub: dict) -> list[dict]:
+    """The notice as Discord message bodies, split at its 2,000-character limit.
+    Only the first pings, and only Recruiter: the rest is a stranger's text, so
+    an @everyone typed into the form must not fire."""
     flags_str = f"\n⚠️ flags: `{', '.join(sub['flags'])}`" if sub["flags"] else ""
     content = (
-        f"**New join application**{flags_str}\n"
-        f"Discord: `{sub['discord']}` · Reddit: `{sub['reddit']}`\n"
+        f"<@&{_RECRUITER_ROLE}> **New join application**{flags_str}\n"
+        f"Discord: `{sub['discord']}` · Reddit: `{sub['reddit']}` · "
+        f"{sub['social_platform']}: `{sub['social_handle']}`\n"
         f"Location: {sub['location']} · Activity: `{sub['activity_level']}`\n"
         f"Background: {', '.join(sub['background'])}\n"
         f"Notes: {sub['background_notes']}\n\n"
@@ -791,16 +798,18 @@ def _notify_join_discord(sub: dict):
         f"**Team plan:** {sub['team_plan']}\n\n"
         f"**How they found us:**\n{sub['how_found']}"
     )
-    try:
-        httpx.post(
-            f"https://discord.com/api/v10/channels/{_DISCORD_JOIN_CHANNEL}/messages",
-            headers={"Authorization": f"Bot {_DISCORD_BOT_TOKEN}"},
-            json={"content": content},
-            timeout=5,
-        )
-    except Exception:
-        # A join notice is best effort, but a silent failure hid a dead token once.
-        logger.warning("could not post the join notice to Discord", exc_info=True)
+    chunks = _chunks(content)
+    if len(chunks) > _JOIN_MAX_MESSAGES:
+        chunks = chunks[:_JOIN_MAX_MESSAGES - 1] + ["*(Cut here. The full application is saved on the site.)*"]
+    return [{"content": c, "allowed_mentions": {"parse": [], "roles": [] if i else [_RECRUITER_ROLE]}}
+            for i, c in enumerate(chunks)]
+
+def _notify_join_discord(sub: dict):
+    # The shared queue retries a rate limit and logs anything Discord rejects.
+    for payload in _join_messages(sub):
+        discord_transport.send(_DISCORD_JOIN_CHANNEL, payload,
+                               max_burst=_JOIN_MAX_BURST, burst_window=_JOIN_BURST_WINDOW)
+
 _FAST_SUBMIT_MS     = 5_000  # flag if form submitted in under 5 seconds
 
 def _join_ip(request: Request) -> Optional[str]:
