@@ -32,6 +32,10 @@ sealed pack are saved as one step through `wallet.commit`.
 guaranteed Silver or Gold if they like (`POST /api/cards/gift`). Each gift has a
 name, and nobody gets the same one twice. It doesn't touch the daily claim.
 
+**Showcase.** A member can pin up to SHOWCASE cards they own to the top of
+their binder: one copy each, a Base, a numbered Silver, Gold or moment. A pin
+on a copy they no longer have is left out when the binder is read.
+
 **Collected** means having any version: a Silver or Gold fills a card's place as
 well as a Base does, for the counts and for finishing a team.
 
@@ -49,7 +53,8 @@ Files, all under `cards/`:
   hits-{season}.json    every Silver, Gold and moment pulled, one record each, with its
                         owner. One record per copy so copies can change hands.
   members/{name}.json   a member's claim date, sealed packs, Base counts, the
-                        last pack opened, and the team sets finished
+                        last pack opened, the team sets finished, and their
+                        showcase
   packs.jsonl           append-only log of every pack opened
 
 Opening writes the hit, then the member. If it dies between the two, the pack
@@ -95,6 +100,7 @@ MOMENT_ODDS = 1 / 250
 MOMENT_RUN = 10
 PACK_PRICE = 500
 BUY_LIMIT = 2
+SHOWCASE = 5
 
 _cards_lock = threading.Lock()
 _rng = random.SystemRandom()
@@ -109,6 +115,17 @@ class GiftIn(BaseModel):
     season: str
     sure: Optional[Literal["silver", "gold"]] = None
     message: str = Field(min_length=1, max_length=500)
+
+
+class PinIn(BaseModel):
+    season: str
+    card: str
+    tier: Literal["base", "silver", "gold", "moment"]
+    serial: Optional[int] = None
+
+
+class ShowcaseIn(BaseModel):
+    cards: list[PinIn] = Field(max_length=SHOWCASE)
 
 
 def _num(v) -> float:
@@ -216,6 +233,21 @@ def _everyone():
         name = unquote(path.stem)
         if name in members:
             yield name, _member(name)
+
+
+def _owns(name: str, m: dict, pin: dict, hits: list[dict]) -> bool:
+    """Whether a member has the copy a showcase pin names. `hits` is the pin's season's."""
+    if pin["tier"] == "base":
+        return m["base"].get(pin["season"], {}).get(pin["card"], 0) > 0
+    return any(h["owner"] == name and h["card"] == pin["card"] and h["tier"] == pin["tier"]
+               and h["serial"] == pin["serial"] for h in hits)
+
+
+def _showcase(name: str, m: dict) -> list[dict]:
+    """A member's showcase, less any copy they no longer have."""
+    hits: dict[str, list] = {}
+    return [p for p in m.get("showcase", [])
+            if _owns(name, m, p, hits.setdefault(p["season"], _load_json_shared(_hits_path(p["season"]), [])))]
 
 
 # ── Packs ────────────────────────────────────────────────────────────────────
@@ -383,7 +415,8 @@ def get_binder(member: str):
             for k, at in other["teams"].items():
                 done.setdefault(k, []).append((at, name))
     teams = {k: {"at": at, "place": sorted(done[k]).index((at, member)) + 1} for k, at in m["teams"].items()}
-    return {"member": member, "opened": m["opened"], "base": m["base"], "hits": hits, "teams": teams}
+    return {"member": member, "opened": m["opened"], "base": m["base"], "hits": hits, "teams": teams,
+            "showcase": _showcase(member, m)}
 
 
 @router.get("/api/cards/collectors")
@@ -402,6 +435,26 @@ def get_collectors():
             for name, m in _everyone() if m["opened"]]
     rows.sort(key=lambda r: (-r["cards"], -r["moments"], -r["gold"], -r["silver"], r["member"].lower()))
     return {"total": sum(len(c) for c in sets.values()), "collectors": rows}
+
+
+@router.put("/api/cards/showcase")
+def put_showcase(body: ShowcaseIn, info: dict = Depends(get_token_info)):
+    """Set your showcase, in order. Every card in it must be yours."""
+    name = info["name"]
+    pins = [{"season": p.season, "card": p.card, "tier": p.tier, "serial": None if p.tier == "base" else p.serial}
+            for p in body.cards]
+    if len({(p["season"], p["card"], p["tier"], p["serial"]) for p in pins}) < len(pins):
+        raise HTTPException(422, "That card is in your showcase twice")
+    with _cards_lock:
+        sets = _sets()
+        m = _member(name)
+        for p in pins:
+            if p["season"] not in sets or not _owns(name, m, p, _load_json(_hits_path(p["season"]), [])):
+                raise HTTPException(403, "You can only showcase cards you have")
+        m["showcase"] = pins
+        _save(_member_path(name), m)
+    log_write(info, f"cards showcase {len(pins)}")
+    return {"showcase": pins}
 
 
 @router.post("/api/cards/claim")

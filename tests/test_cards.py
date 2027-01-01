@@ -302,6 +302,26 @@ packs = c.get("/api/cards", headers=A).json()["me"]["packs"]
 check("a new day resets the limit, but not the balance: a 402 and no pack",
       r.status_code == 402 and wallet.balance("Alpha") == 200 and not any(p.get("bought") and p["claimed"] == TODAY[0] for p in packs))
 
+print("showcase")
+cards._save(cards._member_path("Alpha"), {"base": {"21-22": {"MIL:mil-0": 1, "MIL:mil-1": 2}}})
+cards._save(cards._hits_path("21-22"), [{"card": "BOS:bos-0", "tier": "gold", "serial": 3, "pack": "s1", "owner": "Alpha", "by": "Alpha", "at": "x"},
+                                        {"card": "BOS:bos-1", "tier": "silver", "serial": 9, "pack": "s2", "owner": "Bravo / B", "by": "Bravo / B", "at": "x"}])
+pins = [{"season": "21-22", "card": "BOS:bos-0", "tier": "gold", "serial": 3}, {"season": "21-22", "card": "MIL:mil-0", "tier": "base", "serial": 7}]
+r = c.put("/api/cards/showcase", json={"cards": pins}, headers=A)
+check("you can showcase your own cards, in order, and a Base has no number", r.status_code == 200
+      and r.json()["showcase"] == [pins[0], {**pins[1], "serial": None}])
+check("the binder shows it", c.get("/api/cards/binder", params={"member": "Alpha"}).json()["showcase"] == r.json()["showcase"])
+check("not a card you don't have", c.put("/api/cards/showcase", json={"cards": [{"season": "21-22", "card": "MIL:mil-2", "tier": "base"}]}, headers=A).status_code == 403)
+check("not someone else's copy", c.put("/api/cards/showcase", json={"cards": [{"season": "21-22", "card": "BOS:bos-1", "tier": "silver", "serial": 9}]}, headers=A).status_code == 403)
+check("not a number you don't hold", c.put("/api/cards/showcase", json={"cards": [{**pins[0], "serial": 4}]}, headers=A).status_code == 403)
+check("not the same copy twice", c.put("/api/cards/showcase", json={"cards": [pins[0], pins[0]]}, headers=A).status_code == 422)
+check("at most five", c.put("/api/cards/showcase", json={"cards": [pins[1]] * 6}, headers=A).status_code == 422)
+check("signed in only", c.put("/api/cards/showcase", json={"cards": []}).status_code in (401, 403))
+cards._save(cards._hits_path("21-22"), [])
+check("a copy you no longer have drops out", c.get("/api/cards/binder", params={"member": "Alpha"}).json()["showcase"] == [{**pins[1], "serial": None}])
+check("an empty showcase clears it", c.put("/api/cards/showcase", json={"cards": []}, headers=A).json()["showcase"] == []
+      and c.get("/api/cards/binder", params={"member": "Alpha"}).json()["showcase"] == [])
+
 print("the site's copy")
 js = next((p for p in (ROOT.parent / "nbn-today-dev/cards/cards.js", ROOT.parent / "nbn-today/cards/cards.js") if p.exists()), None)
 if js:
