@@ -1,9 +1,12 @@
 """Trading cards: a free pack a day, and a binder that fills up over years.
 
 **Which cards exist.** One per player, per team, per finished season, if he
-played MIN_GAMES for that team. The team he played most for has his main card;
-any other is stamped "Traded". A player who only reaches MIN_GAMES across
-several teams gets one card, with the team he played most for. A season's
+played MIN_GAMES for that team. A player who only reaches MIN_GAMES across
+several teams gets one card, with the team he played most for. His **main
+card** is the team he ended the season with, and carries his awards; if that
+team has no card, it is the latest team that does. **Traded** is stamped on
+every card of a team he did not end the season with, however he left: a trade,
+or waived and signed elsewhere. So a main card can be Traded too. A season's
 packs open when it has a champion, and its list is frozen to `sets.json` right
 then: a later stat correction must not add or remove a card people are
 collecting.
@@ -47,7 +50,7 @@ season that still has some. Base is unlimited.
 
 Files, all under `cards/`:
 
-  sets.json             season -> [[team, slug, traded], ...] in card order
+  sets.json             season -> [[team, slug, traded, main], ...] in card order
   moments.json          season -> [{id, slug, team, opp, date, ...}], by hand.
                         Add to it; never take one away once it has been pulled
   hits-{season}.json    every Silver, Gold and moment pulled, one record each, with its
@@ -82,9 +85,11 @@ from pydantic import BaseModel, Field
 
 from . import inbox, wallet
 from .auth import _resolve_token, get_token_info, load_members, require_admin
-from .constants import DATA_DIR, DERIVED_DIR, logger
+from .constants import DATA_DIR, DERIVED_DIR, TRANSACTIONS_FILE, logger
+from .game_highs import iter_raw_files
 from .league_time import league_today_str
 from .storage import _atomic_write, _load_json, _load_json_shared, log_write
+from stats_build.pipeline import PLAYER_FIXES, player_slug
 
 router = APIRouter()
 
@@ -151,20 +156,66 @@ def finished_seasons() -> list[str]:
         return sorted({r["SEASON"] for r in csv.DictReader(f) if r.get("PLAYOFF_RESULT") == "Champion"})
 
 
+def stints(season: str) -> tuple[dict, str]:
+    """When each player played for each team, {(team, slug): [first, last]},
+    playoffs included, and the last day of the regular season."""
+    spans, end = {}, ""
+    for s, playoffs, path in iter_raw_files(DATA_DIR):
+        if s != season:
+            continue
+        with path.open(newline="", encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                day = r["DATE"].strip()
+                span = spans.setdefault((r["TEAM"].strip(), player_slug(PLAYER_FIXES.get(r["PLAYER"], r["PLAYER"]))), [day, day])
+                span[0], span[1] = min(span[0], day), max(span[1], day)
+                if not playoffs:
+                    end = max(end, day)
+    return spans, end
+
+
+def ended_with(spans: dict, end: str) -> dict[str, str]:
+    """{slug: team} at the end of the season: the last team he played for, or
+    the one that traded for him after that, if he never got into a game there."""
+    last: dict[str, tuple[str, str]] = {}
+    for (team, slug), (_, day) in spans.items():
+        last[slug] = max(last.get(slug, ("", "")), (day, team))
+    for t in sorted(_load_json(TRANSACTIONS_FILE, []), key=lambda t: t["date"]):
+        if t.get("type") != "trade" or t["date"] > end:
+            continue
+        for move in t["details"].get("transfers") or []:
+            for a in move.get("assets") or []:
+                day, team = last.get(a.get("slug"), ("", ""))
+                if a.get("type") == "player" and team == move.get("from_team") and t["date"] >= day:
+                    last[a["slug"]] = (t["date"], move["to_team"])
+    return {slug: team for slug, (_, team) in last.items()}
+
+
+def flag(cards, season: str) -> list[list]:
+    """(team, slug) pairs as [team, slug, traded, main], in the order given."""
+    spans, end = stints(season)
+    final = ended_with(spans, end)
+    main: dict[str, str] = {}
+    for team, slug in cards:
+        day = spans.get((team, slug), ("", ""))[1]
+        if slug not in main or day > spans.get((main[slug], slug), ("", ""))[1]:
+            main[slug] = team
+    return [[team, slug, final.get(slug, team) != team, main[slug] == team] for team, slug in cards]
+
+
 def checklist(rows, season: str) -> list[list]:
-    """One season's cards as [team, slug, traded], by team, then by points."""
+    """One season's cards as [team, slug, traded, main], by team, then by points."""
     by_player: dict[str, list[dict]] = {}
     for r in rows:
         if r["SEASON"] == season and r["SLUG"] and re.fullmatch(r"[A-Z]{3}", r["TEAM"]) and _num(r["G"]) > 0:
             by_player.setdefault(r["SLUG"], []).append(r)
     cards = []
-    for stints in by_player.values():
-        stints.sort(key=lambda r: (-_num(r["G"]), -_num(r["MIN"])))
-        total = sum(_num(r["G"]) for r in stints)
-        for i, r in enumerate(stints):
+    for teams in by_player.values():
+        teams.sort(key=lambda r: (-_num(r["G"]), -_num(r["MIN"])))
+        total = sum(_num(r["G"]) for r in teams)
+        for i, r in enumerate(teams):
             if _num(r["G"]) >= MIN_GAMES or (i == 0 and total >= MIN_GAMES):
-                cards.append((r["TEAM"], -_num(r["PTS"]), r["SLUG"], i > 0))
-    return [[team, slug, traded] for team, _, slug, traded in sorted(cards)]
+                cards.append((r["TEAM"], -_num(r["PTS"]), r["SLUG"]))
+    return flag([(team, slug) for team, _, slug in sorted(cards)], season)
 
 
 def _sets() -> dict[str, list[list]]:

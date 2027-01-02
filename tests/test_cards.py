@@ -1,7 +1,7 @@
 """`routers/cards.py` — trading cards. Pins:
 
-  * which cards exist: 20 games for a team, "Traded" for the second team, one
-    card for a player who only gets to 20 across teams
+  * which cards exist: 20 games for a team, "Traded" on a team he didn't end the
+    season with, his main card, and one card for a player who only gets to 20 across teams
   * a season's list is frozen once it has a champion, whatever the stats do later
   * one pack per Eastern day, per member, and a missed day is gone
   * a pack is its owner's, opens once, and opening it again returns the same cards
@@ -74,11 +74,37 @@ def row(slug, team, g, pts=100, season="21-22"):
 
 
 STATS = [row(f"mil-{i}", "MIL", 60, 500 - i) for i in range(5)] + [row(f"bos-{i}", "BOS", 60) for i in range(5)] + [
-    row("moved", "MIL", 50), row("moved", "BOS", 25),     # main card MIL, Traded BOS
+    row("moved", "MIL", 50), row("moved", "BOS", 25),     # traded BOS -> MIL
     row("split", "BOS", 15), row("split", "MIL", 12),     # 27 games, 20 for nobody
     row("short", "BOS", 19),
     row("later", "BOS", 60, season="26-27"),
+    row("sold", "BOS", 50), row("sold", "MIL", 25),       # traded after most of his games
+    row("waived", "BOS", 30), row("waived", "MIL", 30),   # released, then signed
+    row("brief", "BOS", 40), row("brief", "MIL", 3),      # ended where he has no card
+    row("unused", "BOS", 40),                             # traded, never played for MIL
+    row("back", "BOS", 40),                               # traded, came back
 ]
+
+
+def day(player, team, *dates):
+    return [{"PLAYER": player, "TEAM": team, "DATE": d} for d in dates]
+
+
+def deal(date, slug, a, b):
+    return {"type": "trade", "date": date, "details": {"transfers": [{"from_team": a, "to_team": b, "assets": [{"type": "player", "slug": slug}]}]}}
+
+
+cards.DATA_DIR = TMP
+cards.TRANSACTIONS_FILE = TMP / "transactions.json"
+write_csv(TMP / "allstats-21-22.csv", day("MOVED", "BOS", "2021-10-20", "2021-12-01") + day("MOVED", "MIL", "2021-12-05", "2022-04-10")
+          + day("SOLD", "BOS", "2021-10-20", "2022-02-01") + day("SOLD", "MIL", "2022-02-05", "2022-04-10")
+          + day("WAIVED", "MIL", "2021-10-20", "2022-01-01") + day("WAIVED", "BOS", "2022-01-20", "2022-04-10")
+          + day("BRIEF", "BOS", "2021-10-20", "2022-02-01") + day("BRIEF", "MIL", "2022-02-05", "2022-04-10")
+          + day("UNUSED", "BOS", "2021-10-20", "2022-02-01") + day("BACK", "BOS", "2021-10-20", "2022-04-10"))
+cards.TRANSACTIONS_FILE.write_text(json.dumps([
+    deal("2021-12-03", "moved", "BOS", "MIL"), deal("2022-02-03", "unused", "BOS", "MIL"), deal("2022-02-03", "back", "BOS", "MIL"),
+    deal("2022-06-20", "sold", "MIL", "BOS"),             # after the season: changes nothing
+]))
 write_csv(cards.PLAYER_SEASONS_CSV, STATS)
 write_csv(cards.STANDINGS_CSV, [{"SEASON": "21-22", "PLAYOFF_RESULT": "Champion"}, {"SEASON": "26-27", "PLAYOFF_RESULT": "Missed"}])
 
@@ -92,9 +118,14 @@ print("sets")
 r = c.get("/api/cards").json()
 check("only a finished season has packs", [s["season"] for s in r["seasons"]] == ["21-22"] and r["me"] is None)
 full = c.get("/api/cards/sets/21-22").json()["cards"]
-check("13 cards, by team then points", len(full) == 13 and full[0][0] == "BOS" and full[7][:2] == ["MIL", "mil-0"])
-check("main and Traded cards", ["MIL", "moved", False] in full and ["BOS", "moved", True] in full)
-check("20 across teams is one card, with the main team", [x for x in full if x[1] == "split"] == [["BOS", "split", False]])
+teams = [x[0] for x in full]
+check("20 cards, by team then points", len(full) == 20 and teams == sorted(teams) and full[teams.index("MIL")][1] == "mil-0")
+check("Traded is the team he left, main the one he ended with", ["MIL", "moved", False, True] in full and ["BOS", "moved", True, False] in full)
+check("even if he played more for the first", ["BOS", "sold", True, False] in full and ["MIL", "sold", False, True] in full)
+check("waived and signed counts as well", ["MIL", "waived", True, False] in full and ["BOS", "waived", False, True] in full)
+check("his last team has no card: the latest that does", [x for x in full if x[1] == "brief"] == [["BOS", "brief", True, True]])
+check("traded and never played again is stamped, traded and back is not", ["BOS", "unused", True, True] in full and ["BOS", "back", False, True] in full)
+check("20 across teams is one card, with the main team", [x for x in full if x[1] == "split"] == [["BOS", "split", False, True]])
 check("19 games is no card", not any(x[1] == "short" for x in full))
 write_csv(cards.PLAYER_SEASONS_CSV, STATS + [row("new-guy", "MIL", 70)])
 check("a finished set stays frozen", c.get("/api/cards/sets/21-22").json()["cards"] == full)
@@ -198,7 +229,7 @@ check("a team is finished when every card is in, in any version", set(b["teams"]
 both = [c.get("/api/cards/binder", params={"member": n}).json()["teams"] for n in MEMBERS]
 check("places are 1 and 2", all(sorted(t[k]["place"] for t in both) == [1, 2] for k in both[0] if k in both[1]))
 board = c.get("/api/cards/collectors").json()
-check("collectors lists both", {x["member"] for x in board["collectors"]} == set(MEMBERS) and board["total"] == 13)
+check("collectors lists both", {x["member"] for x in board["collectors"]} == set(MEMBERS) and board["total"] == 20)
 log = [json.loads(x) for x in (cards.CARDS_DIR / "packs.jsonl").read_text().splitlines()]
 check("every open is logged once", len(log) == sum(x["opened"] for x in board["collectors"]))
 feed = c.get("/api/cards/feed").json()["pulls"]

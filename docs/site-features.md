@@ -371,7 +371,8 @@ Three things to keep:
 
 - **A season's list is frozen in `sets.json`** when it gets a champion. Never
   rebuild it from the stats: a correction would add or remove a card people are
-  collecting.
+  collecting. The Traded and main flags can be corrected (`flag()`), as they
+  were on 2027-01-02; the cards and their order can't.
 - **The roll stays on the server and at opening.** A pack rolled at the claim
   would use up stock while it sits sealed.
 - **Each Silver and Gold is its own record with an `owner`**, so copies can be
