@@ -1,7 +1,8 @@
 """Card game engine: two lineups of five trading cards play one game.
 
-No endpoint, no storage. Give it two lists of five cards and a seed, and it
-plays a full game one possession at a time and returns the box score.
+Give it two lists of five cards and a seed, and it plays a full game one
+possession at a time and returns the box score. `POST /api/cards/game` plays
+one for the test page (`/cards/game/`): public, read-only, no storage.
 
 **A card's player is his season.** Each card is (season, team, slug, tier),
 and the player plays like his real stat line for that team that season:
@@ -38,8 +39,9 @@ its rebound, assist, steal and block rates go up, and its turnover rate goes
 down, by TIER_BOOST. His DBPM goes up by TIER_DBPM times the same share. Big enough to matter, small enough that a good Base
 card beats a bad Gold.
 
-**Length.** Possessions per team come from the season's league pace (the
-first card's season sets it for both sides). Each side plays five men for 48
+**Length.** Possessions per team come from league pace. Each player is
+measured against his own season's league, and the game is played at the pace
+and scoring of the season most of the ten cards are from. Each side plays five men for 48
 minutes: there is no bench, and nobody fouls out. A tie goes to five-minute
 overtimes.
 """
@@ -48,10 +50,18 @@ from __future__ import annotations
 import csv
 import math
 import random
+import threading
+from collections import Counter
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Literal, Optional
 
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from . import cards
 from .constants import DERIVED_DIR
+
+router = APIRouter()
 
 PLAYER_SEASONS_CSV = DERIVED_DIR / "players" / "player_seasons.csv"
 PLAYER_VALUE_CSV = DERIVED_DIR / "players" / "player-value.csv"
@@ -201,8 +211,9 @@ class Seasons:
     player per team per season."""
 
     def __init__(self, path=PLAYER_SEASONS_CSV, value_path=PLAYER_VALUE_CSV):
+        keep = ("PLAYER", "SLUG", "SEASON", "TEAM", "G", "MIN", "PTS", *BOX_KEYS[1:])
         with open(path, newline="") as f:
-            self.rows = [r for r in csv.DictReader(f) if r.get("SLUG")]
+            self.rows = [{k: r[k] for k in keep} for r in csv.DictReader(f) if r.get("SLUG")]
         self.dbpm: dict[tuple, float] = {}
         try:
             with open(value_path, newline="") as f:
@@ -221,6 +232,8 @@ class Seasons:
 
     def card(self, season: str, team: str, slug: str, tier: str = "base") -> Player:
         row = self._index.get((season, team, slug))
+        if row is None and tier == "moment":   # a moment's team can be a playoff stint
+            row = next((r for r in self.rows if r["SEASON"] == season and r["SLUG"] == slug), None)
         if row is None:
             raise KeyError(f"no {season} {team} row for {slug}")
         return player(row, self.league(season), tier, self.dbpm.get((season, team, slug), 0.0))
@@ -370,3 +383,79 @@ def play(home: list[Player], away: list[Player], lg: League, seed=None, log: boo
         "winner": "home" if h.score > a.score else "away",
         **({"log": events} if log else {}),
     }
+
+
+# ── Endpoint ─────────────────────────────────────────────────────────────────
+
+MAX_GAMES = 100
+_seasons: Optional[Seasons] = None
+_seasons_at: tuple = ()
+_seasons_lock = threading.Lock()
+
+
+def _loaded() -> Seasons:
+    """The season rows, read again only when either file changes. One copy."""
+    global _seasons, _seasons_at
+    at = tuple(p.stat().st_mtime if p.exists() else 0 for p in (PLAYER_SEASONS_CSV, PLAYER_VALUE_CSV))
+    with _seasons_lock:
+        if _seasons is None or at != _seasons_at:
+            _seasons, _seasons_at = None, ()
+            _seasons, _seasons_at = Seasons(), at
+        return _seasons
+
+
+class CardIn(BaseModel):
+    season: str = Field(max_length=8)
+    card: str = Field(max_length=80)   # "MIL:antetokounmpo-giannis", or a moment's id
+    tier: Literal["base", "silver", "gold", "moment"] = "base"
+
+
+class GameIn(BaseModel):
+    home: list[CardIn] = Field(min_length=5, max_length=5)
+    away: list[CardIn] = Field(min_length=5, max_length=5)
+    seed: Optional[int] = None
+    games: int = Field(1, ge=1, le=MAX_GAMES)
+
+
+def _resolve(c: CardIn) -> tuple[str, str]:
+    """(team, slug) for a card that exists in that season's set."""
+    if c.tier == "moment":
+        m = next((m for m in cards._moments().get(c.season, []) if m["id"] == c.card), None)
+        if not m:
+            raise HTTPException(404, f"No moment {c.card} in {c.season}")
+        return m["team"], m["slug"]
+    with cards._cards_lock:
+        listed = cards._sets().get(c.season, [])
+    if not any(cards._key(x) == c.card for x in listed):
+        raise HTTPException(404, f"No card {c.card} in {c.season}")
+    team, slug = c.card.split(":", 1)
+    return team, slug
+
+
+@router.post("/api/cards/game")
+def post_game(body: GameIn):
+    """Play two fives. `games` > 1 plays that many and adds a tally; the box
+    score returned is the first game's."""
+    S = _loaded()
+    picks = [(c, *_resolve(c)) for c in body.home + body.away]
+    era = Counter(c.season for c, _, _ in picks).most_common(1)[0][0]
+    try:
+        lg = S.league(era)
+
+        def lineups():
+            made = [S.card(c.season, team, slug, c.tier) for c, team, slug in picks]
+            return made[:5], made[5:]
+        seed = body.seed if body.seed is not None else random.randrange(2**31)
+        first = play(*lineups(), lg, seed=seed, log=True)
+        if body.games > 1:
+            rest = [play(*lineups(), lg, seed=seed + i) for i in range(1, body.games)]
+            every = [first, *rest]
+            first["tally"] = {
+                "games": body.games,
+                "home_wins": sum(g["winner"] == "home" for g in every),
+                "home_avg": round(sum(g["home"]["score"] for g in every) / body.games, 1),
+                "away_avg": round(sum(g["away"]["score"] for g in every) / body.games, 1),
+            }
+    except (KeyError, ValueError) as e:
+        raise HTTPException(422, str(e).strip("'\""))
+    return {**first, "seed": seed, "era": era}

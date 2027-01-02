@@ -7,6 +7,8 @@
   * rarity helps: an all-Gold five beats its own Base copy, but not every time
   * a better defence (DBPM) holds the same offence to fewer points
   * five players who never shoot are forced to, and shoot worse for it
+  * POST /api/cards/game: plays cards from a season's set, refuses one that
+    isn't in it, tallies several games, and a moment plays as its player
 
     venv/bin/python -m tests.test_card_game
 """
@@ -126,6 +128,37 @@ ghosts = cg._Side(five("ghost"), LG)
 stars = cg._Side(five("star"), LG)
 check("five non-shooters shoot worse", ghosts.fit < 0)
 check("five stars get a small lift, capped", 0 < stars.fit <= cg.USAGE_CAP)
+
+print("the endpoint")
+from fastapi import FastAPI  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+import routers.cards as cards  # noqa: E402
+
+SET = [["AAA", r["SLUG"], False] for r in ROWS]
+cards._sets = lambda: {"21-22": SET}
+cards._moments = lambda: {"21-22": [{"id": "star-0-50", "slug": "star-0", "team": "AAA"}]}
+cg._loaded = lambda: S
+app = FastAPI()
+app.include_router(cg.router)
+c = TestClient(app)
+body = {"home": [{"season": "21-22", "card": f"AAA:star-{i}"} for i in range(5)],
+        "away": [{"season": "21-22", "card": f"AAA:avg-{i}", "tier": "gold"} for i in range(5)], "seed": 7}
+r = c.post("/api/cards/game", json=body)
+check("a game is played", r.status_code == 200 and r.json()["seed"] == 7 and r.json()["away"]["players"][0]["tier"] == "gold")
+check("same seed, same game", c.post("/api/cards/game", json=body).json() == r.json())
+t = c.post("/api/cards/game", json={**body, "games": 20}).json()
+check("a tally of 20", t["tally"]["games"] == 20 and 0 <= t["tally"]["home_wins"] <= 20
+      and {k: t[k] for k in ("home", "away")} == {k: r.json()[k] for k in ("home", "away")})
+bad = {**body, "home": body["home"][:4] + [{"season": "21-22", "card": "BBB:star-4"}]}
+check("a card not in the set is refused", c.post("/api/cards/game", json=bad).status_code == 404)
+dup = {**body, "home": body["home"][:4] + [{"season": "21-22", "card": "AAA:star-0", "tier": "silver"}]}
+check("the same player twice is refused", c.post("/api/cards/game", json=dup).status_code == 422)
+four = {**body, "home": body["home"][:4]}
+check("four cards are refused", c.post("/api/cards/game", json=four).status_code == 422)
+check("too many games are refused", c.post("/api/cards/game", json={**body, "games": 101}).status_code == 422)
+mo = {**body, "home": body["home"][1:] + [{"season": "21-22", "card": "star-0-50", "tier": "moment"}]}
+m = c.post("/api/cards/game", json=mo)
+check("a moment plays as its player", m.status_code == 200 and m.json()["home"]["players"][4]["slug"] == "star-0")
 
 print()
 if FAILS:
