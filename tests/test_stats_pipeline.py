@@ -163,6 +163,8 @@ check("no book-title small-word list: R would write 'Smith, per'",
       pipeline.title_case("SMITH, PER") == "Smith, Per")
 check("slug drops punctuation", pipeline.player_slug("Towns, Karl-Anthony") == "towns-karl-anthony")
 check("slug of a suffix name", pipeline.player_slug("Smith Jr., Nolan") == "smith-jr-nolan")
+check("a corrected name keeps the bio's permanent slug",
+      pipeline.player_slug("Steinbach, Hannes") == "steinback-hannes")
 
 po = [
     {"SEASON": "25-26 Playoffs", "TEAM": "ATL", "DATE": f"2026-05-{d:02d}", "WL": "W", "PLAYER": "A"}

@@ -705,12 +705,21 @@ def title_case(name: str) -> str:
     return re.sub(r"(^|[ -])([a-z])", lambda m: m.group(1) + m.group(2).upper(), name.lower())
 
 
+# A slug is permanent, so a bio created under a misspelled name keeps the
+# misspelled slug after the name is fixed. Name's slug -> the bio's real one.
+# Without an entry here the player's stats split off from his bio.
+SLUG_FIXES = {
+    "steinbach-hannes": "steinback-hannes",
+}
+
+
 # Cached: called once per box-score row over a few thousand distinct names.
 @functools.cache
 def player_slug(name: str) -> str:
-    """`Curry, Stephen` -> `curry-stephen`."""
+    """`Curry, Stephen` -> `curry-stephen`, or its `SLUG_FIXES` entry."""
     s = name.lower().replace(", ", "-").replace(" ", "-")
-    return re.sub(r"[^a-z0-9-]", "", s)
+    s = re.sub(r"[^a-z0-9-]", "", s)
+    return SLUG_FIXES.get(s, s)
 
 
 def _champion_team_seasons(playoff_rows: list[dict]) -> set[tuple[str, str]]:
