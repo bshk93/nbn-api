@@ -375,15 +375,37 @@ Three things to keep:
   were on 2027-01-02; the cards and their order can't.
 - **The roll stays on the server and at opening.** A pack rolled at the claim
   would use up stock while it sits sealed.
-- **Each Silver and Gold is its own record with an `owner`**, so copies can be
-  sold later. `packs.jsonl` is the log of every pack; append only.
+- **Each Silver and Gold is its own record with an `owner`**, so copies can
+  be sold; `by` stays whoever pulled it. `packs.jsonl` is the log of every pack; append only.
 
 A card is collected in any version: a Silver or Gold fills its place without the
 Base, for the counts and for finishing a team.
 
-No duplicate protection, no trading duplicates in: that is the design, not a gap.
+No duplicate protection: that is the design, not a gap.
 Pinned by `tests/test_cards.py`, which also checks the run and pack sizes against
 the site's `cards/cards.js`.
+
+### The card market (`routers/card_market.py`)
+
+Members sell each other cards for NB¥. The module docstring has the rules and
+files. Every price is NB¥ 10 or more, the seller pays a 5% fee that nobody
+receives (at least 1), and both sides need 5 opened packs to start.
+
+| Endpoint | Auth | What |
+|---|---|---|
+| `GET /api/cards/market?season=&card=` | optional | Listings and the newest sales; with a card, every sale of it. Offers show only to their buyer and the seller. `me` has the balance and `can_trade` |
+| `POST /api/cards/market` | member | `{season, card, tier, serial?, price}`: list a copy you own |
+| `DELETE /api/cards/market/{id}` | seller | Take it down |
+| `POST /api/cards/market/{id}/buy` | member | `{price}`: buy at the listed price |
+| `POST /api/cards/market/{id}/offer` | member | `{price, buyer?}`: a buyer's offer, or the seller's counter to `buyer` |
+| `POST /api/cards/market/{id}/accept` | whoever's turn it is | `{price, buyer?}`: take the other side's price, which is the sale |
+| `POST /api/cards/market/{id}/decline` | either side | `{buyer?}`: end that offer |
+
+`buy` and `accept` send the price the member was shown, and get a 409 if it has
+changed. A sale is one `wallet.commit`: two ledger lines with the same `ref`
+(`card_buy`, `card_sell`), both binders, the copy's owner, the listing and the
+row in `sales.json`. **Never trim `sales.json`**: it is every copy's history.
+Pinned by `tests/test_card_market.py`.
 
 ## Arena naming rights (`routers/arenas.py`)
 

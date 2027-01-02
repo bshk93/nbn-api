@@ -35,6 +35,8 @@ sealed pack are saved as one step through `wallet.commit`.
 guaranteed Silver or Gold if they like (`POST /api/cards/gift`). Each gift has a
 name, and nobody gets the same one twice. It doesn't touch the daily claim.
 
+**Selling.** Members sell each other cards for NB¥: `card_market.py`.
+
 **Showcase.** A member can pin up to SHOWCASE cards they own to the top of
 their binder: one copy each, a Base, a numbered Silver, Gold or moment. A pin
 on a copy they no longer have is left out when the binder is read.
@@ -337,6 +339,15 @@ def roll_moment(moments: list[dict], hits: list[dict], rng=_rng) -> Optional[dic
     return {"card": card, "tier": "moment", "serial": rng.choice([n for n in range(1, MOMENT_RUN + 1) if n not in taken])}
 
 
+def finish_teams(m: dict, season: str, cards: list[list], owned: set, teams, now: str) -> list[str]:
+    """Record which of `teams` a member has just completed, and return them."""
+    done = [t for t in sorted(teams) if f"{season}:{t}" not in m["teams"]
+            and all(_key(c) in owned for c in cards if c[0] == t)]
+    for t in done:
+        m["teams"][f"{season}:{t}"] = now
+    return done
+
+
 def _open(name: str, pack_id: str) -> dict:
     """Open one of a member's packs. Lock held by the caller."""
     m = _member(name)
@@ -382,11 +393,7 @@ def _open(name: str, pack_id: str) -> dict:
     owned |= {c["card"] for c in out}
     if moment:
         out.append({"card": moment["card"], "tier": "moment", "serial": moment["serial"], "new": moment["card"] not in owned})
-    finished = []
-    for team in sorted({c["card"][:3] for c in out if c["new"] and c["tier"] != "moment"}):
-        if f"{season}:{team}" not in m["teams"] and all(_key(c) in owned for c in cards if c[0] == team):
-            m["teams"][f"{season}:{team}"] = now
-            finished.append(team)
+    finished = finish_teams(m, season, cards, owned, {c["card"][:3] for c in out if c["new"] and c["tier"] != "moment"}, now)
     m["packs"] = [p for p in m["packs"] if p["id"] != pack_id]
     m["opened"] += 1
     m["last"] = {"id": pack_id, "season": season, "cards": out, "finished": finished}
@@ -443,7 +450,7 @@ def get_copies(season: str, card: str):
         cards = _sets().get(season, [])
     if not cards or not (any(_key(c) == card for c in cards) or any(m["id"] == card for m in _moments().get(season, []))):
         raise HTTPException(404, "No such card")
-    copies = [{"tier": h["tier"], "serial": h["serial"], "owner": h["owner"], "at": h["at"]}
+    copies = [{"tier": h["tier"], "serial": h["serial"], "owner": h["owner"], "by": h.get("by") or h["owner"], "at": h["at"]}
               for h in _load_json_shared(_hits_path(season), []) if h["card"] == card]
     copies.sort(key=lambda h: (h["tier"] != "gold", h["serial"]))
     return {"season": season, "card": card, "run": RUN, "copies": copies}

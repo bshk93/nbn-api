@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from etag import ETagMiddleware
 
 from routers import audit as audit_ctx
-from routers import auth, players, roster_picks, picks_structure, pick_history, trade_tree, transactions, boxscores, game_highs, player_insights, playoff_odds, bets, proposals, misc, tips, perry, poeltl, strikes, draft, invest, news, og, discord, trade_finder, picks_preview, suggestions, google_sheets, free_agency, roster_log_relay, waivers, inbox, poext, themes, cap_history, poopoo, schedule, coaching_settings, coaching_history, streaming_days, donations, nbnfl, irl, trade_requests, nbyen, markets, lore, game_starters, on_this_day, fair_value, stream_live, game_day, stream_notify, pickem, player_of_week, youtube_vods, injuries, tetris, headshots, quadrants, tweets, arenas, bird_rights, home, stream_sim, stream_planner, roster_entry, years_of_service, tonight, tonight_card, parse_request, picks_resolve, nfl_accounts, nfl_bets, results_post, trade_locks, negotiation, fo_notify, wallet, client_log, trade_votes, staffing, prospects, cards, card_game
+from routers import auth, players, roster_picks, picks_structure, pick_history, trade_tree, transactions, boxscores, game_highs, player_insights, playoff_odds, bets, proposals, misc, tips, perry, poeltl, strikes, draft, invest, news, og, discord, trade_finder, picks_preview, suggestions, google_sheets, free_agency, roster_log_relay, waivers, inbox, poext, themes, cap_history, poopoo, schedule, coaching_settings, coaching_history, streaming_days, donations, nbnfl, irl, trade_requests, nbyen, markets, lore, game_starters, on_this_day, fair_value, stream_live, game_day, stream_notify, pickem, player_of_week, youtube_vods, injuries, tetris, headshots, quadrants, tweets, arenas, bird_rights, home, stream_sim, stream_planner, roster_entry, years_of_service, tonight, tonight_card, parse_request, picks_resolve, nfl_accounts, nfl_bets, results_post, trade_locks, negotiation, fo_notify, wallet, client_log, trade_votes, staffing, prospects, cards, card_game, card_market
 from routers.picks_scheduler import start_picks_horizon_scheduler
 from routers.roster_log_relay import start_roster_log_relay
 from routers.youtube_vods import start_youtube_vods
@@ -156,6 +156,7 @@ app.include_router(pickem.router)           # /pickem: daily six-man fantasy lin
 app.include_router(injuries.router)         # the 2K injury report: upload, parse, /injuries, #injury-report
 app.include_router(tetris.router)           # homepage Tetris card's leaderboard: members' best scores
 app.include_router(cards.router)            # trading cards: the daily pack, pulls, stock and binders
+app.include_router(card_market.router)      # trading cards: members selling each other cards for NB¥
 app.include_router(card_game.router)        # trading cards: two fives play a game (the test page)
 app.include_router(headshots.router)        # same-origin square headshots, so /frivolities can export a PNG
 app.include_router(quadrants.router)        # saved quadrant charts — the /frivolities#quadrant gallery

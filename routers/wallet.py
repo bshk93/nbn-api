@@ -100,6 +100,9 @@ KINDS: dict[str, bool] = {
     "avatar":          True,
     # Trading card packs past the free one a day (routers/cards.py), 2027-01-01
     "card_pack":       True,
+    # One member buying a card from another, less the fee (routers/card_market.py), 2027-01-02
+    "card_buy":        True,
+    "card_sell":       True,
     # Paused at the reset — see the module docstring
     "tip":             False,
     "achievement":     False,

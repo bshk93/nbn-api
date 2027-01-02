@@ -33,6 +33,7 @@ KINDS: dict[str, str] = {
     "news": "News",
     "suggestions": "Suggestions",
     "finances": "Finances",
+    "cards": "Trading cards",
     "committees": "Committees",
     "account": "Account",
     "other": "Other",
@@ -60,6 +61,7 @@ _LINK_KINDS: list[tuple[str, str]] = [
     ("/news", "news"),
     ("/suggestions", "suggestions"),
     ("/finances", "finances"),
+    ("/cards", "cards"),
     ("/committees", "committees"),
     ("/members", "account"),
 ]
