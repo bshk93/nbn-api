@@ -138,6 +138,8 @@ check("countered", act(S, gold, "offer", buyer="Bob", price=600).status_code == 
 check("the seller waits", act(S, gold, "accept", buyer="Bob", price=300).status_code == 409)
 check("offering the counter back is a yes, not an offer", act(B, gold, "offer", price=600).status_code == 422)
 check("countered again", act(B, gold, "offer", price=500).status_code == 200)
+check("having passed on a counter, offering it is allowed", act(B, gold, "offer", price=600).status_code == 200
+      and act(B, gold, "offer", price=500).status_code == 200)
 check("an old price is not taken", act(S, gold, "accept", buyer="Bob", price=300).status_code == 409)
 wallet.debit("Bob", 400, "admin", "test")
 check("the buyer spent it since", act(S, gold, "accept", buyer="Bob", price=500).status_code == 402

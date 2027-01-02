@@ -323,15 +323,15 @@ def offer(listing_id: str, body: PriceIn, info: dict = Depends(get_token_info)):
             o.update(ask=price, turn="buyer", at=_stamp())
         else:
             _need_packs(name)
-            top = (o or {}).get("ask") or x["price"]
+            top = o["ask"] if o and o["turn"] == "buyer" else x["price"]
             if price >= top:
                 raise HTTPException(422, f"You can have it for {top:,} NB¥. Offer less than that, or take it.")
             if wallet.balance(name) < price:
                 raise HTTPException(402, f"You have {wallet.balance(name):,.0f} NB¥")
             if not o:
-                o = {"buyer": name, "ask": None}
+                o = {"buyer": name}
                 x["offers"].append(o)
-            o.update(bid=price, turn="seller", at=_stamp())
+            o.update(bid=price, ask=None, turn="seller", at=_stamp())
         cards._save(_market_path(), listings)
         _log("counter" if name == x["seller"] else "offer", name, x, buyer=buyer, price=price)
     _answered(name, x, buyer)
